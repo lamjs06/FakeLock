@@ -670,14 +670,17 @@ $tick = {
   $now = Get-Date
   (& $f DateText).Text = $now.ToString('dddd, d MMMM')
   (& $f TimeText).Text = $now.ToString('HH:mm')
+  if (Get-Command Sync-Settings -ErrorAction SilentlyContinue) { Sync-Settings }
 }
 & $tick
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(1); $timer.Add_Tick($tick); $timer.Start()
 
-# ---------- Customisable style (right-click the lock screen), saved in style.json ----------
+# ---------- Customisable style (settings.ps1), saved in style.json ----------
 $styleFile = Join-Path $PSScriptRoot 'style.json'
+# feature switches (settings.ps1 writes them; missing = on)
 $style = @{ font = 'Rounded'; weight = 'SemiBold'; color = 'Glass'; box = 'Frosted' }
+function On([string]$k) { $style[$k] -ne $false }
 if (Test-Path $styleFile) {
   try { (Get-Content $styleFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $style[$_.Name] = $_.Value } }
   catch { Write-Log "style.json unreadable, using defaults: $_" }
@@ -740,112 +743,31 @@ function Apply-Style {
   }
   if ($vGlass) { $vGlass.Visibility = $blur.Visibility }   # live-video glass follows the box style
 }
-function New-Chip($text, [bool]$on, $onClick) {
-  $b = New-Object Windows.Controls.Border
-  $b.CornerRadius = 13; $b.Padding = '13,5'; $b.Margin = '0,0,8,8'; $b.Cursor = 'Hand'
-  $b.Background = if ($on) { [Windows.Media.Brushes]::White } else { New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x24) }
-  $t = New-Object Windows.Controls.TextBlock; $t.Text = $text; $t.FontSize = 12.5; $t.FontWeight = 'SemiBold'
-  $t.FontFamily = New-Object Windows.Media.FontFamily 'SF Pro Text, Segoe UI'
-  $t.Foreground = if ($on) { [Windows.Media.Brushes]::Black } else { [Windows.Media.Brushes]::White }
-  $b.Child = $t; $b.Add_MouseLeftButtonUp($onClick); $b
-}
-function Add-Title($rows, $text) {
-  $t = New-Object Windows.Controls.TextBlock; $t.Text = $text; $t.FontSize = 11.5; $t.Margin = '2,6,0,6'
-  $t.Foreground = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x8C)
-  $t.FontFamily = New-Object Windows.Media.FontFamily 'SF Pro Text, Segoe UI'; [void]$rows.Children.Add($t)
-}
-function Build-Custom {
-  $rows = & $f CustomRows; $rows.Children.Clear()
-  $head = New-Object Windows.Controls.TextBlock; $head.Text = 'Customise Lock Screen'; $head.FontSize = 17; $head.FontWeight = 'Bold'
-  $head.Foreground = [Windows.Media.Brushes]::White; $head.Margin = '2,0,0,6'
-  $head.FontFamily = New-Object Windows.Media.FontFamily 'SF Pro Display, Segoe UI'; [void]$rows.Children.Add($head)
-  foreach ($sec in @(@('Clock font', 'font', @($fonts.Keys)), @('Thickness', 'weight', $weights), @('Password box', 'box', $boxes))) {
-    Add-Title $rows $sec[0]
-    $wrap = New-Object Windows.Controls.WrapPanel
-    foreach ($opt in $sec[2]) {
-      $chip = New-Chip $opt ($style[$sec[1]] -eq $opt) { $style[$this.Tag[0]] = $this.Tag[1]; Apply-Style; Build-Custom }
-      $chip.Tag = @($sec[1], $opt)
-      [void]$wrap.Children.Add($chip)
-    }
-    [void]$rows.Children.Add($wrap)
-  }
-  Add-Title $rows 'Clock colour'
-  $wrap = New-Object Windows.Controls.WrapPanel
-  foreach ($name in $colors.Keys) {
-    $e = New-Object Windows.Shapes.Ellipse; $e.Width = 28; $e.Height = 28; $e.Margin = '0,0,10,8'; $e.Cursor = 'Hand'; $e.ToolTip = $name
-    $e.Fill = if ($name -eq 'Glass') { New-Grad (New-Color '#FFFFFF' 0xCC) (New-Color '#FFFFFF' 0x40) } else { New-Object Windows.Media.SolidColorBrush (New-Color $colors[$name] 0xFF) }
-    $e.Stroke = if ($style.color -eq $name) { [Windows.Media.Brushes]::White } else { New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x30) }
-    $e.StrokeThickness = if ($style.color -eq $name) { 3 } else { 1 }
-    $e.Tag = $name
-    $e.Add_MouseLeftButtonUp({ $style['color'] = $this.Tag; Apply-Style; Build-Custom })
-    [void]$wrap.Children.Add($e)
-  }
-  [void]$rows.Children.Add($wrap)
-  Add-Title $rows 'Profile picture'
-  $wrap = New-Object Windows.Controls.WrapPanel
-  [void]$wrap.Children.Add((New-Chip 'Choose photo...' $false { Select-Avatar }))
-  [void]$wrap.Children.Add((New-Chip 'Use initial' (-not (Test-Path $avatar)) {
-    Remove-Item $avatar -Force -ErrorAction SilentlyContinue; Apply-Avatar; Build-Custom }))
-  [void]$rows.Children.Add($wrap)
-  Add-Title $rows 'Face ID'
-  $wrap = New-Object Windows.Controls.WrapPanel
-  if ($faceOk) {
-    $enrolled = [FaceCam]::Enrolled
-    if ($enrolled) { [void]$wrap.Children.Add((New-Chip 'Test' $false { Close-Custom; Start-Face })) }   # a match unlocks, like the real thing
-    # the panel opens on the lock screen, so adding or removing a face needs the password first
-    if ($script:faceAuth -or -not (Test-Path $pwFile)) {
-      [void]$wrap.Children.Add((New-Chip $(if ($enrolled) { 'Set up again' } else { 'Set up Face ID' }) $false { Close-Custom; Start-Enroll }))
-      if ($enrolled) { [void]$wrap.Children.Add((New-Chip 'Reset' $false { Stop-Face; [FaceCam]::Reset(); Reset-Card; Build-Custom })) }
-    } else {
-      [void]$rows.Children.Add($wrap); $wrap = New-Object Windows.Controls.WrapPanel
-      $tip = New-Object Windows.Controls.TextBlock; $tip.Text = 'Enter password to set up or reset Face ID'; $tip.FontSize = 12; $tip.Margin = '0,0,0,6'
-      $tip.Foreground = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x8C); [void]$rows.Children.Add($tip)
-      # the same frosted glass pill as the lock screen's password box
-      $gb = New-Object Windows.Controls.Border; $gb.Width = 220; $gb.Height = 32; $gb.Margin = New-Object Windows.Thickness 0, 0, 0, 8; $gb.HorizontalAlignment = 'Left'
-      $gb.CornerRadius = New-Object Windows.CornerRadius 16; $gb.BorderThickness = New-Object Windows.Thickness 1
-      $gb.Background = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x22); $gb.BorderBrush = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x40)
-      $gg = New-Object Windows.Controls.Grid
-      $hint = New-Object Windows.Controls.TextBlock; $hint.Text = 'Password'; $hint.FontSize = 13; $hint.VerticalAlignment = 'Center'; $hint.Margin = New-Object Windows.Thickness 14, 0, 0, 0
-      $hint.Foreground = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x80); $hint.IsHitTestVisible = $false
-      $fp = New-Object Windows.Controls.PasswordBox; $fp.Background = [Windows.Media.Brushes]::Transparent; $fp.BorderThickness = New-Object Windows.Thickness 0
-      $fp.Foreground = [Windows.Media.Brushes]::White; $fp.CaretBrush = [Windows.Media.Brushes]::White; $fp.FontSize = 13
-      $fp.VerticalContentAlignment = 'Center'; $fp.Padding = New-Object Windows.Thickness 10, 0, 10, 0; $fp.Tag = $hint
-      $fp.Add_PasswordChanged({
-        $this.Tag.Visibility = if ($this.Password) { 'Hidden' } else { 'Visible' }
-        if ($this.Password -and (Get-Hash $this.Password) -eq (Get-Content $pwFile -Raw).Trim()) { $script:faceAuth = $true; Build-Custom }
-      })
-      [void]$gg.Children.Add($hint); [void]$gg.Children.Add($fp); $gb.Child = $gg
-      [void]$wrap.Children.Add($gb)
-      $fp.Dispatcher.BeginInvoke([Action]{ [void]$fp.Focus() }.GetNewClosure(), [Windows.Threading.DispatcherPriority]::Input) | Out-Null   # ready to type straight away
-    }
-  } else {
-    $na = New-Object Windows.Controls.TextBlock; $na.Text = 'Not available (needs ffmpeg and a camera)'; $na.FontSize = 12
-    $na.Foreground = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x8C); [void]$wrap.Children.Add($na)
-  }
-  [void]$rows.Children.Add($wrap)
-  $done = New-Chip 'Done' $true { Close-Custom }
-  $done.HorizontalAlignment = 'Right'; $done.Margin = '0,8,0,8'; [void]$rows.Children.Add($done)
-}
-function Select-Avatar {
-  $dlg = New-Object Microsoft.Win32.OpenFileDialog
-  $dlg.Title = 'Choose a profile picture'
-  $dlg.Filter = 'Pictures|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp|All files|*.*'
-  $dlg.InitialDirectory = [Environment]::GetFolderPath('MyPictures')
-  $script:dialogOpen = $true           # stop the focus grab from pulling the lock screen over the dialog
-  try { $ok = $dlg.ShowDialog($win) } finally { $script:dialogOpen = $false }
-  if ($ok) {
-    # copy (any picture type; it loads by content, not by extension) so the original can be moved or deleted
-    Copy-Item $dlg.FileName $avatar -Force
-    Apply-Avatar; Build-Custom
-  }
-}
-function Close-Custom {
-  (& $f Custom).Visibility = 'Collapsed'
-  $script:faceAuth = $false           # ask again next time the panel opens
-  try { $style | ConvertTo-Json | Set-Content $styleFile -Encoding utf8 } catch { Write-Log "style save failed: $_" }
-  [void]$pw.Focus()
-}
 Apply-Style
+# Sync-Settings: picks up changes saved by settings.ps1 (style.json, name.txt, avatar) and its
+# one-shot requests in request.txt (faceSetup / faceTest / faceReset / lock).
+$reqFile = Join-Path $PSScriptRoot 'request.txt'
+function Sync-Settings {
+  $stamp = (@($styleFile, $nameFile, $avatar) | ForEach-Object { if (Test-Path $_) { (Get-Item $_).LastWriteTimeUtc.Ticks } }) -join ','
+  if ($script:setStamp -and $stamp -ne $script:setStamp) {
+    try {
+      if (Test-Path $styleFile) { (Get-Content $styleFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $style[$_.Name] = $_.Value } }
+      Apply-Style; Apply-Avatar
+      if (Test-Path $nameFile) { $script:name = (Get-Content $nameFile -Raw).Trim(); (& $f NameText).Text = $script:name }
+      Write-Log 'settings reloaded'
+    } catch { Write-Log "settings reload failed: $_" }
+  }
+  $script:setStamp = $stamp
+  if (-not (Test-Path $reqFile)) { return }
+  $req = (Get-Content $reqFile -Raw).Trim(); Remove-Item $reqFile -ErrorAction SilentlyContinue
+  Write-Log "settings request: $req"
+  switch ($req) {
+    'faceReset' { if ($faceOk) { [FaceCam]::Reset() } }
+    'faceSetup' { if ($faceOk) { if (-not $win.IsVisible) { Show-Lock }; Start-Enroll } }
+    'faceTest'  { if ($faceOk) { if (-not $win.IsVisible) { Show-Lock }; Start-Face } }
+    'lock'      { if (-not $win.IsVisible) { Show-Lock } }
+  }
+}
 
 # ---------- Live wallpaper (wallpaper.mp4) in its own plain window under the lock ----------
 # Playing video inside the transparent (layered) lock window made it redraw and copy the whole screen
@@ -893,7 +815,7 @@ $vid.Add_MediaOpened({ Set-VidLive })
 # than video inside the layered window) and lines up a live blurred copy behind the password box.
 # Does nothing when there is no video, the lock is hidden, or an unlock is running.
 function Start-Video {
-  if (-not (Test-Path $video) -or -not $win.IsVisible -or $script:unlocking -or $vidWin.IsVisible) { return }
+  if (-not (On 'liveWallpaper') -or -not (Test-Path $video) -or -not $win.IsVisible -or $script:unlocking -or $vidWin.IsVisible) { return }
   # line the glass up with the password box (both windows cover the screen from 0,0)
   $pt = $box.TransformToVisual($win).Transform((New-Object Windows.Point 0, 0))
   $bw = $box.ActualWidth; $bh = $box.ActualHeight; $rr = $bh / 2 - 1
@@ -942,11 +864,6 @@ function Stop-Video {
     $vc.Add_Tick({ $this.Stop(); if (-not $vidWin.IsVisible) { $vid.Stop(); $vid.Close(); $vid.Source = $null } }); $vc.Start()
   } else { $vid.Stop(); $vid.Close(); $vid.Source = $null }
 }
-
-$win.Add_MouseRightButtonUp({
-  $c = & $f Custom
-  if ($c.Visibility -eq 'Visible') { Close-Custom } else { Build-Custom; $c.Visibility = 'Visible' }
-})
 
 $pw = & $f Pwd
 $pw.Add_PasswordChanged({
@@ -1304,7 +1221,7 @@ function Hand-RecToLock {
     (& $f IslandLock).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,0), @(90,0), @(220,1,$o))))
     foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) {
       (& $f LockScale).BeginAnimation($p, (New-Keys @(@(0,0.4), @(90,0.4), @(520,1,$pop)))) }
-    $canFace = $faceOk -and -not $env:FAKELOCK_NOTCHTEST -and -not $env:FAKELOCK_LOCKDEMO -and [FaceCam]::Enrolled
+    $canFace = $faceOk -and -not $env:FAKELOCK_NOTCHTEST -and -not $env:FAKELOCK_LOCKDEMO -and [FaceCam]::Enrolled -and (On 'faceId')
     if ($canFace) { Start-Face }   # the Face ID notch opening is the expand
     else {
       $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$islW), @(170,($islW * 1.1),$o), @(620,$islW,$spring))))
@@ -1456,7 +1373,7 @@ function Show-Lock([switch]$Instant) {
       }
     }
     (& $f TopMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim (-$H * 0.025) 0 650 80 $spring))
-    if (-not $handoff) { Start-Face }   # recording: Hand-RecToLock starts it once the pill has shrunk
+    if (-not $handoff -and (On 'faceId')) { Start-Face }   # recording: Hand-RecToLock starts it once the pill has shrunk
   }
 }
 
@@ -2344,7 +2261,7 @@ function Get-WorkingAgent {
   if ($w.Count) { @{ Name = $w[0].Key; Since = $w[0].Value.Since; Count = $w.Count } } else { $null }
 }
 # working: logo on the left, elapsed time on the right (orange, like the WacOS timer), a thin shimmer underneath
-function Show-AgentWorking($wa) {
+function Show-AgentWorking($wa) { if (-not (On 'agents')) { return };
   $script:aiWa = $wa
   Show-Activity "ai-work-$($wa.Name)" ($islW * 1.27) $islH {
     param($b)
@@ -2374,7 +2291,7 @@ function Show-AgentWorking($wa) {
   } 0
 }
 # approval: orange, a little taller, soft pulse; stays until the agent moves on
-function Show-AgentApproval([string]$name, [string]$text = 'Needs approval', [string]$col = '#FF9F0A') {
+function Show-AgentApproval([string]$name, [string]$text = 'Needs approval', [string]$col = '#FF9F0A') { if (-not (On 'agents')) { return };
   $script:aiAn = $name; $script:aiApTxt = $text; $script:aiApCol = $col
   Show-Activity "ai-appr-$name-$col" ($islW * 1.45) ($islH * 1.15) {
     param($b)
@@ -2399,7 +2316,7 @@ $attnTimer.Add_Tick({
   if ([WinL]::IdleSeconds() -ge 45) { $script:attnLeft--; Write-Log "attention chime (away), $($script:attnLeft) left"; Play-Chime }
 })
 function Start-Attention { Play-Chime; $script:attnLeft = 5; $attnTimer.Stop(); $attnTimer.Start() }
-function Show-AgentDone([string]$name, [string]$text = 'Done') {
+function Show-AgentDone([string]$name, [string]$text = 'Done') { if (-not (On 'agents')) { return };
   $script:aiAn = $name; $script:aiTxt = $text
   Show-Activity "ai-done-$name" ($islW * 1.27) $islH {
     param($b)
@@ -2491,7 +2408,7 @@ function Get-ProgTop {
 }
 # Show-Progress: opens (or just updates) the green progress-ring pill for the top running copy, zip,
 # extract or download job.
-function Show-Progress {
+function Show-Progress { if (-not (On 'progress')) { return };
   $top = Get-ProgTop; if (-not $top) { return }
   $script:pgTop = $top
   $same = $script:actOpen -and $script:actKind -eq 'prog'
@@ -2777,7 +2694,7 @@ function New-ActText([string]$t, [string]$color) {
   $x = New-Object Windows.Controls.TextBlock; $x.Text = $t; $x.FontFamily = $actTextFont; $x.FontSize = $islH * 0.37; $x.FontWeight = 'SemiBold'
   $x.Foreground = New-Brush $color; $x
 }
-function Show-Copied([string]$kind) {
+function Show-Copied([string]$kind) { if (-not (On 'clipboard')) { return };
   $spec = switch ($kind) {
     'screenshot' { @([char]0xE722, '#FFFFFF', 'Screenshot copied', 1.3) }
     'file'       { @([char]0xE8D5, '#34C759', 'Copied', 1.22) }
@@ -2786,14 +2703,14 @@ function Show-Copied([string]$kind) {
   $script:cpSpec = $spec
   Show-Activity "copy-$kind" ($islW * $spec[3]) $islH { param($b) New-ActRow $b $script:cpSpec[0] $script:cpSpec[1] (New-ActText $script:cpSpec[2] '#FFFFFF') } 1700
 }
-function Show-Caps([bool]$on) {
+function Show-Caps([bool]$on) { if (-not (On 'keyboard')) { return };
   $script:capsOn = $on
   $c = if ($on) { '#34C759' } else { '#8E8E93' }; $script:capsC = $c
   Show-Activity $(if ($on) { 'caps-on' } else { 'caps-off' }) ($islW * 1.3) $islH {
     param($b) New-ActRow $b ([string][char]0xE765) $script:capsC (New-ActText $(if ($script:capsOn) { 'Caps Lock' } else { 'Caps Lock off' }) $script:capsC) } 1500
 }
 # volume / brightness: icon left, a bar on the right that springs to the level and stretches a little at 0 or 100
-function Show-Level([string]$kind, [string]$glyph, [double]$v) {
+function Show-Level([string]$kind, [string]$glyph, [double]$v) { if (-not (On 'volume')) { return };
   if ($win.IsVisible) { return }
   $v = [math]::Max([double]0, [math]::Min([double]1, $v)); $barW = $islW * 0.6
   $script:lvGlyph = $glyph; $script:lvBarW = $barW
@@ -2916,7 +2833,7 @@ function Get-MediaPos { if (-not $script:mdEnd) { return 0 }; $p = $script:mdPos
 function Format-Secs([double]$s) { '{0}:{1:00}' -f [math]::Floor($s / 60), [math]::Floor($s % 60) }
 # expanded player (Apple Music style): cover, title / artist and a live waveform; elapsed, progress bar, remaining;
 # previous, play/pause, next and the output button. Concentric: padding $xpP, the cover's corners follow the pill's.
-function Show-MediaPlayer {
+function Show-MediaPlayer { if (-not (On 'media')) { return };
   Show-Activity 'media-x' ($islW * 2.3) ($islH * 4.3) {
     param($b)
     $outer = New-Object Windows.Controls.Grid; $outer.Margin = New-Object Windows.Thickness $xpP, ($islH * 0.62), $xpP, ($xpP * 0.8)
@@ -3003,7 +2920,7 @@ $actPill.Add_MouseLeave({
     if ($script:mdPlaying -and $script:mdIcon) { Show-Media $script:mdIcon } else { Close-Activity } }); $script:mdLeaveT.Start()
 })
 # Show-Media [img]: the "now playing" pill, showing the song cover (or the player app's icon).
-function Show-Media($img) {
+function Show-Media($img) { if (-not (On 'media')) { return };
   $script:mdImg = $img; if ($img) { $script:mdIcon = $img }
   Show-Activity 'media' ($islW * 1.27) $islH {
     param($b)
@@ -3062,7 +2979,7 @@ $mdPoll.Add_Tick({
 $mdPoll.Start()
 
 # ----- devices: Bluetooth earbuds / phone connect and disconnect -----
-function Show-Device([string]$glyph, [string]$name, [string]$right, [string]$rc) {
+function Show-Device([string]$glyph, [string]$name, [string]$right, [string]$rc) { if (-not (On 'devices')) { return };
   $script:dvSpec = @($glyph, $name, $right, $rc)
   Show-Activity "dev-$name-$right" ($islW * 1.45) $islH {
     param($b)
@@ -3087,7 +3004,7 @@ function Add-GlowEdge($b, [string]$color, [double]$h) {
   $e.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,0), @(160,1), @(1000,1), @(1400,0))))
 }
 # Silent / Ring (mute flip): the bell swings from its top and settles; silent = red crossed bell with one knock
-function Show-Silent([bool]$muted) {
+function Show-Silent([bool]$muted) { if (-not (On 'volume')) { return };
   $script:slMuted = $muted
   Show-Activity $(if ($muted) { 'silent-on' } else { 'silent-off' }) ($islW * 1.3) $islH {
     param($b)
@@ -3126,7 +3043,7 @@ function Get-InputWidth([string]$label) {
   [math]::Max($islW * 1.3, $islH * 0.5 * 2 + $islH * 0.56 + $islH * 0.45 + $m.DesiredSize.Width)
 }
 # Show-Input info: keyboard-language pill. If it is already open, rolls the glyph and swaps the name in place.
-function Show-Input($info) {
+function Show-Input($info) { if (-not (On 'keyboard')) { return };
   $script:inInfo = $info; $w = Get-InputWidth $info.Label
   $settle = New-Object SpringSettle; $YP = [Windows.Media.TranslateTransform]::YProperty; $OP = [Windows.UIElement]::OpacityProperty
   if ($script:actOpen -and $script:actKind -eq 'input' -and $script:inHost) {
@@ -3180,7 +3097,7 @@ function New-BatteryShape([double]$pct, [string]$col, [bool]$fillIn) {
   $script:btFill = $f; $g
 }
 # Show-Battery mode pct: battery pill ('charging' green, 'low' red, otherwise white) with glyph and percentage.
-function Show-Battery([string]$mode, [int]$pct) {
+function Show-Battery([string]$mode, [int]$pct) { if (-not (On 'battery')) { return };
   $script:btMode = $mode; $script:btPct = $pct
   Show-Activity "battery-$mode" ($islW * 1.4) $islH {
     param($b)
@@ -3196,7 +3113,7 @@ function Show-Battery([string]$mode, [int]$pct) {
   } $(if ($script:btMode -eq 'low') { 3500 } else { 2200 })
 }
 # Wi-Fi / VPN: connected (blue Wi-Fi + network name / green shield) or dropped (grey), with a matching glow
-function Show-Net([string]$kind, [bool]$up, [string]$name) {
+function Show-Net([string]$kind, [bool]$up, [string]$name) { if (-not (On 'network')) { return };
   $script:ntSpec = @($kind, $up, $name)
   Show-Activity "net-$kind-$up" ($islW * 1.45) $islH {
     param($b)
@@ -3247,7 +3164,7 @@ $pmLook = @{
   224 = @{ Name = 'Extreme';     Glyph = [string][char]0xEC4A; Color = '#FF453A' }
   255 = @{ Name = 'Custom';      Glyph = [string][char]0xE9F5; Color = '#BF5AF2' }
 }
-function Show-PowerMode([int]$mode) {
+function Show-PowerMode([int]$mode) { if (-not (On 'battery')) { return };
   $script:pmMode = $mode
   Show-Activity "pmode-$mode" ($islW * 1.45) $islH {
     param($b)
@@ -3329,7 +3246,7 @@ function Get-BudsFrames {
   }
   $script:budsFrames
 }
-function Show-Buds([bool]$on, $bat) {
+function Show-Buds([bool]$on, $bat) { if (-not (On 'devices')) { return };
   $script:bdOn = $on; $script:bdBat = $bat
   Show-Activity $(if ($on) { 'buds-on' } else { 'buds-off' }) ($islW * 1.27) $islH {
     param($b)
@@ -3543,7 +3460,7 @@ $nHold.Add_Tick({ $nHold.Stop()
   } else { Hide-NotifBall } })
 # Show-NotifBall img [-Persist]: pops a new notification's app icon into a small ball beside the notch
 # (-Persist remembers it so it stays).
-function Show-NotifBall($img, [switch]$Persist) {
+function Show-NotifBall($img, [switch]$Persist) { if (-not (On 'notifications')) { return };
   if ($win.IsVisible -or ($script:actOpen -and $script:actKind -ne 'media')) { return }   # lock screen / a flash owns the notch
   if ($Persist) { $script:nPersist = $img }
   $spring = New-Object Spring; $out = New-Object Windows.Media.Animation.CubicEase; $out.EasingMode = 'EaseOut'
@@ -4352,13 +4269,7 @@ if ($env:FAKELOCK_DONETEST) {
     } catch { Write-Log "done-test error: $_"; [Environment]::Exit(1) }
   })
   $dt.Start()
-}# self-test: FAKELOCK_STYLETEST=1 opens the customise panel for 5 s, then exits
-if ($env:FAKELOCK_STYLETEST) {
-  Build-Custom; (& $f Custom).Visibility = 'Visible'
-  $st = New-Object Windows.Threading.DispatcherTimer; $st.Interval = [TimeSpan]::FromSeconds(5)
-  $st.Add_Tick({ Write-Log 'style-test: done'; [Environment]::Exit(0) }); $st.Start()
-}
-# self-test: FAKELOCK_RECTEST=1 records ~4 s, stops, logs memory use and exits
+}# self-test: FAKELOCK_RECTEST=1 records ~4 s, stops, logs memory use and exits
 if ($env:FAKELOCK_RECTEST) {
   $script:rtN = 0
   $rt = New-Object Windows.Threading.DispatcherTimer; $rt.Interval = [TimeSpan]::FromSeconds(1)

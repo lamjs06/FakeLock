@@ -56,10 +56,10 @@ An iPhone-style setup card with a mirrored live camera preview. Look straight ah
 
 ![Face ID setup card with live preview and progress ticks](assets/face-id-setup.png)
 
-### 5. Customise panel
-Right-click the lock screen to change the clock font, weight and colour, the password box style (Frosted / Clear / Dark), your profile picture, and to set up, test or reset Face ID.
+### 5. Settings app
+Run `settings.ps1` to change your name, profile picture, clock font, weight and colour, the password box style (Frosted / Clear / Dark) and your password; to set up, test or reset Face ID; and to switch each feature on or off (Face ID scan, live wallpaper, volume, now playing, earbuds, battery, Wi-Fi, progress, AI agents, notifications). Changes apply to the running FakeLock within a second.
 
-![Right-click Customise panel](assets/customise-panel.png)
+![Settings](assets/customise-panel.png)
 
 ### 6. Screen recorder
 Press **Ctrl + Alt + R** to record the screen with ffmpeg (hardware NVENC encoding). The notch shows a red dot and timer; click it or press the shortcut again to stop. Videos are saved to `Videos\Recordings`.
@@ -157,10 +157,10 @@ powershell -ExecutionPolicy Bypass -File .\fix.ps1
 
 1. **Lock:** press **Win + L** (after running `fix.ps1`) or wake the PC from sleep. FakeLock does not lock at sign-in.
 2. **Unlock with a password:** start typing. It unlocks as soon as the password matches.
-3. **Set up Face ID:** right-click the lock screen → **Face ID → Set up**. Look straight at the camera, then slowly move your head up, right, down and left until the ring is full.
+3. **Set up Face ID:** open `settings.ps1` → **Face ID → Set up**. Look straight at the camera, then slowly move your head up, right, down and left until the ring is full.
    - If your webcam is not called `Integrated Camera`, list cameras with `ffmpeg -list_devices true -f dshow -i dummy` and put your camera's name in `Device = "..."` near the top of `facecam.cs`. FakeLock recompiles it on the next start.
 4. **Unlock with Face ID:** the scan starts when the lock appears. After the green tick, press any key or click. If it gives up, click the notch (or the hint) to scan again.
-5. **Customise:** right-click the lock screen. Choices are saved to `style.json`. Put `avatar.jpg`, `wallpaper.jpg` or `wallpaper.mp4` next to `lock.ps1` to use your own pictures; `name.txt` holds the shown name.
+5. **Settings:** `powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\settings.ps1`. Choices are saved to `style.json`. Put `avatar.jpg`, `wallpaper.jpg` or `wallpaper.mp4` next to `lock.ps1` to use your own pictures; `name.txt` holds the shown name.
 6. **Record the screen:** **Ctrl + Alt + R** to start and stop, or click the red pill to stop. A desktop shortcut to `record-toggle.vbs` also toggles recording.
 7. **Live activities:** nothing to do — pills appear on their own while unlocked. When several things run at once (e.g. music and a download), click the small side ball to swap which one sits in the notch.
 8. **AI agent status (optional):** FakeLock watches `agents\<name>.state` files containing `working`, `approval`, `input` or `done`. For Claude Code, add hooks to `~/.claude/settings.json` that write those words, replacing `C:/path/to/FakeLock` with your folder:
@@ -186,7 +186,7 @@ powershell -ExecutionPolicy Bypass -File .\fix.ps1
 |---|---|
 | `password.txt` | SHA-256 hash of your password |
 | `face.dat` | Your Face ID data |
-| `name.txt`, `style.json` | Shown name, Customise choices |
+| `name.txt`, `style.json` | Shown name, Settings choices |
 | `log.txt` | Log |
 | `WinL.dll`, `FaceCam.dll` | Compiled helpers (rebuilt automatically when missing or when `facecam.cs` changes) |
 

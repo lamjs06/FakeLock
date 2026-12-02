@@ -13,7 +13,9 @@ avatar.jpg
 log.txt
 *.log
 rec.toggle
-# your Customise-panel choices (defaults are used when missing)
+# your settings.ps1 choices + its one-shot request file
+request.txt
+# (defaults are used when missing)
 style.json
 # wallpaper overrides and the auto-made first-frame still
 wallpaper.jpg
