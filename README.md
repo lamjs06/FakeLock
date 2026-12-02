@@ -9,7 +9,9 @@
 ![ffmpeg](https://img.shields.io/badge/ffmpeg-required-007808?logo=ffmpeg&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
-[DRAG_AND_DROP_DEMO_VIDEO_HERE]
+
+https://github.com/user-attachments/assets/de993089-9775-44c3-a72c-5a9eac85ed39
+
 
 **Tech stack:** Windows PowerShell 5.1 · WPF / XAML · C# (compiled on first run with the built-in .NET Framework `csc.exe`) · Windows `FaceDetector` (WinRT) · ffmpeg (webcam, screen recording, video wallpaper) · optional Remotion / React promo video in `promo/app`.
 
