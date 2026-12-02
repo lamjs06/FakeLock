@@ -76,3 +76,7 @@ desktop.ini
 *.tmp
 .vscode/
 .idea/
+
+# installer build output (attach dist/FakeLock.exe to a GitHub release)
+dist/
+installer/obj/

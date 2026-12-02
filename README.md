@@ -121,6 +121,19 @@ No `npm install` or `pip install` is needed for the app itself. (The optional pr
 
 ## Installation
 
+### Easy way: FakeLock.exe
+
+1. Download **FakeLock.exe** from the [latest release](https://github.com/lamjs06/FakeLock/releases/latest).
+2. Double-click it. Windows SmartScreen may say *"Windows protected your PC"* because the exe is not signed: click **More info → Run anyway**.
+3. Click **OK** to install. It goes to `%LOCALAPPDATA%\FakeLock`, needs no admin rights, and adds **FakeLock** to the Start menu.
+4. The **Get started** page walks you through the rest: start FakeLock, set a password, install ffmpeg, set up Face ID, start with Windows and take over **Win + L**.
+
+Open **FakeLock** from the Start menu any time to change settings. Running a newer FakeLock.exe updates in place and keeps your password, Face ID and pictures. Remove it from **Settings → Apps → Installed apps**, or **About → Uninstall** in FakeLock.
+
+To build the exe yourself: `powershell -ExecutionPolicy Bypass -File .\installeruild.ps1` (writes `dist\FakeLock.exe`).
+
+### Manual way (from source)
+
 Run these in **PowerShell**:
 
 ```powershell
@@ -155,10 +168,10 @@ powershell -ExecutionPolicy Bypass -File .\fix.ps1
 
 ## How It Works / Usage
 
-1. **Lock:** press **Win + L** (after running `fix.ps1`) or wake the PC from sleep. FakeLock does not lock at sign-in.
+1. **Lock:** press **Win + L** (after turning on **Use Win + L for FakeLock** in Settings, or running `fix.ps1`) or wake the PC from sleep. FakeLock does not lock at sign-in.
 2. **Unlock with a password:** start typing. It unlocks as soon as the password matches.
 3. **Set up Face ID:** open `settings.ps1` → **Face ID → Set up**. Look straight at the camera, then slowly move your head up, right, down and left until the ring is full.
-   - If your webcam is not called `Integrated Camera`, list cameras with `ffmpeg -list_devices true -f dshow -i dummy` and put your camera's name in `Device = "..."` near the top of `facecam.cs`. FakeLock recompiles it on the next start.
+   - Pick your webcam under **Face ID → Camera** in Settings.
 4. **Unlock with Face ID:** the scan starts when the lock appears. After the green tick, press any key or click. If it gives up, click the notch (or the hint) to scan again.
 5. **Settings:** `powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\settings.ps1`. Choices are saved to `style.json`. Put `avatar.jpg`, `wallpaper.jpg` or `wallpaper.mp4` next to `lock.ps1` to use your own pictures; `name.txt` holds the shown name.
 6. **Record the screen:** **Ctrl + Alt + R** to start and stop, or click the red pill to stop. A desktop shortcut to `record-toggle.vbs` also toggles recording.

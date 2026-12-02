@@ -308,6 +308,8 @@ try {
   if (Test-Path $fcDll) {
     Add-Type -Path $fcDll
     [FaceCam]::DataFile = Join-Path $PSScriptRoot 'face.dat'
+    # fresh PATH from the registry: ffmpeg may have been installed (Settings > Get started) after Explorer started
+    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     $ffExe = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
     if ($ffExe) { [FaceCam]::Ffmpeg = $ffExe; $faceOk = $true }
   }
@@ -685,6 +687,7 @@ if (Test-Path $styleFile) {
   try { (Get-Content $styleFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $style[$_.Name] = $_.Value } }
   catch { Write-Log "style.json unreadable, using defaults: $_" }
 }
+if ($faceOk -and $style.camera) { [FaceCam]::Device = $style.camera }   # webcam picked in settings.ps1
 $fonts = [ordered]@{ Rounded = 'SF Pro Rounded, Segoe UI Variable Display'; Display = 'SF Pro Display, Segoe UI Variable Display'
                      Serif = 'New York, Georgia'; Mono = 'SF Mono, Cascadia Mono, Consolas' }
 $weights = 'Light', 'Regular', 'SemiBold', 'Bold'
@@ -753,6 +756,7 @@ function Sync-Settings {
     try {
       if (Test-Path $styleFile) { (Get-Content $styleFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $style[$_.Name] = $_.Value } }
       Apply-Style; Apply-Avatar
+      if ($faceOk -and $style.camera) { [FaceCam]::Device = $style.camera }
       if (Test-Path $nameFile) { $script:name = (Get-Content $nameFile -Raw).Trim(); (& $f NameText).Text = $script:name }
       Write-Log 'settings reloaded'
     } catch { Write-Log "settings reload failed: $_" }
