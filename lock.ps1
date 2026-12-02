@@ -201,6 +201,11 @@ public static class WinL {
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
   // WacOS's own notch ("Ilha Dinamica"): hidden while ours animates, so it never peeks out or jumps in front
   public static void WacNotch(bool show) { var h = FindWindow("ShellIlha", null); if (h != IntPtr.Zero) ShowWindow(h, show ? 8 : 0); }
+  [StructLayout(LayoutKind.Sequential)] struct WRECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out WRECT r);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  // WacOS menu bar height as a fraction of the screen height (0 if WacOS is not running); same pixel space for both
+  public static double MenuBarRatio() { var h = FindWindow("ShellBarraDeMenus", null); WRECT r; if (h == IntPtr.Zero || !GetWindowRect(h, out r)) return 0; int cy = GetSystemMetrics(1); return cy > 0 ? (r.B - r.T) / (double)cy : 0; }
   [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
   [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint msg; public IntPtr w, l; public uint t; public int x, y; }
   // The hook lives on its own thread with its own message loop, so it answers Windows instantly even
@@ -286,8 +291,9 @@ public class SpringSettle : System.Windows.Media.Animation.EasingFunctionBase {
   protected override double EaseInCore(double t) { double w = 8; return (1 - (1 + w * t) * Math.Exp(-w * t)) / (1 - 9 * Math.Exp(-8)); }
   protected override System.Windows.Freezable CreateInstanceCore() { return new SpringSettle(); } }
 '@
-# compile once and reuse, so startup is faster (delete WinL.dll if the C# above changes)
+# compile once and reuse, so startup is faster; rebuilt when lock.ps1 is newer (updates change the C# above)
 $dll = Join-Path $PSScriptRoot 'WinL.dll'
+if ((Test-Path $dll) -and (Get-Item $dll).LastWriteTimeUtc -lt (Get-Item $PSCommandPath).LastWriteTimeUtc) { try { Remove-Item $dll -Force -ErrorAction Stop } catch { } }
 if (-not (Test-Path $dll)) { Add-Type -TypeDefinition $winlSrc -ReferencedAssemblies PresentationCore, WindowsBase, System.Management, UIAutomationClient, UIAutomationTypes -OutputAssembly $dll }
 Add-Type -Path $dll
 Mark 'hook'
@@ -608,6 +614,9 @@ $d = $H * 0.05
 # notch size measured from your WacOS notch at 1920x1080: 215 x 38 px, opens to ~400 px wide
 $W = [Windows.SystemParameters]::PrimaryScreenWidth
 $islH = $H * 0.035; $islH2 = $H * 0.044; $islW = $W * 0.112; $islW2 = $W * 0.155
+# other screens / scaling: match the WacOS menu bar height instead, keeping the same proportions
+$mbr = [WinL]::MenuBarRatio()
+if ($mbr -gt 0.01 -and $mbr -lt 0.1) { $islH = $H * $mbr; $islH2 = $islH * 1.257; $islW = $islH * 5.69; $islW2 = $islH * 7.87 }
 $isl = & $f Island
 $isl.Width = $islW; $isl.Height = $islH
 $r = $islH * 0.35; $isl.CornerRadius = New-Object Windows.CornerRadius 0, 0, $r, $r   # square top, rounded bottom
@@ -1734,7 +1743,9 @@ $keyTimer.Interval = [TimeSpan]::FromMilliseconds(100)
 $keyTimer.Add_Tick({
   if ([WinL]::Pressed) { [WinL]::Pressed = $false; Write-Log 'Win+L caught'; Show-Lock }
   if ($actWin -and -not $win.IsVisible) {
-    $fs = [WinL]::FullScreen()
+    # desktop / shell / Alt+Tab can report "busy" for a moment: ignore them and wait 1 s so the notch never blinks
+    $fs = [WinL]::FullScreen() -and [WinL]::FgProcess() -notmatch '^(explorer|WacOS.*|ShellExperienceHost|SearchHost|StartMenuExperienceHost|powershell|FakeLock)$'
+    if ($fs) { if (-not $script:fsSince) { $script:fsSince = Get-Date }; $fs = ((Get-Date) - $script:fsSince).TotalMilliseconds -ge 1000 } else { $script:fsSince = $null }
     if ($fs -ne [bool]$script:fsHidden) {
       $script:fsHidden = $fs; Write-Log "fullscreen: $fs"
       $o = if ($fs) { 0 } else { 1 }
@@ -1756,7 +1767,8 @@ $keyTimer.Add_Tick({
   }
   # while our recording notch is up (or the lock with recording), WacOS's notch steps out of the way
   $wantWac = $false   # our own notch is always drawn
-  if ($script:actShown) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) }
+  # the idle notch too: the WacOS menu bar is topmost and would otherwise cover it
+  if ($script:actShown -or (-not $win.IsVisible -and -not $script:fsHidden)) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) }
   # WacOS re-shows its notch on focus changes, so keep it hidden every tick while ours is up
   if ($wantWac -ne $script:wacShown -or -not $wantWac) { [WinL]::WacNotch($wantWac); $script:wacShown = $wantWac }
   # a 100 ms timer that missed 10 s+ means the PC slept: wake up on the lock screen

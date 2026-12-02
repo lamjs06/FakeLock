@@ -51,6 +51,11 @@ static class Sys
         catch { }
         return r;
     }
+    public static bool Off;   // "Use FakeLock" switched off: nothing may start the lock
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string title);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    // lock.ps1 hides the WacOS notch ("Ilha Dinamica") and draws its own; give it back when FakeLock stops
+    public static void WacNotch(bool show) { var h = FindWindow("ShellIlha", null); if (h != IntPtr.Zero) ShowWindow(h, show ? 8 : 0); }
     public static void StartLock() { Process.Start(IOPath.Combine(System32, "wscript.exe"), "\"" + P("launcher.vbs") + "\""); }
     public static void StopLock()
     {
@@ -59,6 +64,7 @@ static class Sys
     }
     public static void Request(string r)
     {
+        if (Off) return;
         if (LockPids().Count == 0) StartLock();   // lock.ps1 reads request.txt once it is up
         File.WriteAllText(P("request.txt"), r, Encoding.ASCII);
     }
@@ -357,7 +363,7 @@ class SettingsUi
         F<Ellipse>("CloseBtn").MouseLeftButtonUp += delegate { win.Close(); };
         F<Ellipse>("MinBtn").MouseLeftButtonUp += delegate { win.WindowState = WindowState.Minimized; };
         F<Border>("Side").MouseLeftButtonDown += (o, e) => { if (!(e.OriginalSource is Ellipse)) try { win.DragMove(); } catch { } };
-        F<TextBlock>("Ver").Text = "Version " + version;
+        F<TextBlock>("Ver").Text = "Version " + version.Split('+')[0];
         try
         {
             var ico = new BitmapImage(); ico.BeginInit(); ico.StreamSource = Assembly.GetExecutingAssembly().GetManifestResourceStream("icon.png"); ico.CacheOption = BitmapCacheOption.OnLoad; ico.EndInit();
@@ -365,7 +371,8 @@ class SettingsUi
         }
         catch { }
 
-        BuildStart(); BuildLook(); BuildFace(); BuildIsland(); BuildPassword(); BuildAbout();
+        Sys.Off = !On("enabled");
+        BuildStart(); bootSw.IsEnabled = winlSw.IsEnabled = !Sys.Off; BuildLook(); BuildFace(); BuildIsland(); BuildPassword(); BuildUpdates(); BuildAbout();
         UpdateWall(); UpdateAvatars(); UpdatePreview();
         var tm = new DispatcherTimer(); tm.Interval = TimeSpan.FromSeconds(3);
         tm.Tick += delegate { RefreshStatus(); pTime.Text = DateTime.Now.ToString("HH:mm"); }; tm.Start();
@@ -389,9 +396,13 @@ class SettingsUi
     void BuildStart()
     {
         var p = Page("start", 0xE768, "Get started", "Welcome to FakeLock", "A Mac-style lock screen and Dynamic Island for Windows. Finish these steps and you are set.");
-        var c = Card(p, "Setup");
+        var c = Card(p, null);
+        enabledSw = Switch(On("enabled"), sw => SetEnabled(sw.IsChecked == true));
+        AddRow(c, "Use FakeLock", "Off stops FakeLock, gives Win + L back to the Windows lock screen, stops it starting with Windows and brings back the WacOS notch. On puts it all back.", enabledSw, Icon(0xE7E8, "#FF9F0A"));
+        c = Card(p, "Setup");
         Action<string, string, string, Button> step = (key, title, hint, btn) => { var d = Dot(); AddRow(c, title, hint, btn, d); dots[key] = d; stepBtns[key] = btn; };
         step("run", "FakeLock is running", "It waits quietly in the background and appears when you lock.", Btn("Start", () => {
+            if (Sys.Off) { Say("Turn on Use FakeLock first"); return; }
             if (Sys.LockPids().Count > 0) { Sys.StopLock(); Say("Restarting FakeLock..."); } else Say("Starting FakeLock...");
             Sys.StartLock(); RefreshStatus(); }));
         step("pw", "Set a lock password", "Without a password, any key opens the lock.", Btn("Set password", () => { ShowPage("password"); newPw.Focus(); }));
@@ -406,13 +417,36 @@ class SettingsUi
         step("face", "Set up Face ID", "Unlock by looking at your webcam.", Btn("Set up", () => ShowPage("face")));
 
         c = Card(p, "Startup");
-        AddRow(c, "Start with Windows", "Run FakeLock in the background when you sign in.", Switch(Sys.StartsWithWindows(), sw => {
+        AddRow(c, "Start with Windows", "Run FakeLock in the background when you sign in.", bootSw = Switch(Sys.StartsWithWindows(), sw => {
             Sys.SetStartup(sw.IsChecked == true); sw.IsChecked = Sys.StartsWithWindows(); Say("Start with Windows: " + (sw.IsChecked == true ? "on" : "off")); }), Icon(0xE7E8, "#30D158"));
-        AddRow(c, "Use Win + L for FakeLock", "Turns off Windows' own lock so Win + L shows FakeLock instead. Restart FakeLock after changing.", Switch(Sys.WinL(), sw => {
+        AddRow(c, "Use Win + L for FakeLock", "Turns off Windows' own lock so Win + L shows FakeLock instead. Restart FakeLock after changing.", winlSw = Switch(Sys.WinL(), sw => {
             Sys.SetWinL(sw.IsChecked == true); sw.IsChecked = Sys.WinL(); Say("Win + L: " + (sw.IsChecked == true ? "FakeLock" : "Windows lock")); }), Icon(0xE765, "#0A84FF"));
-        var lockBtn = Btn("Lock now", () => { Sys.Request("lock"); Say("Locking..."); }, "Accent");
+        var lockBtn = Btn("Lock now", () => { if (Sys.Off) { Say("Turn on Use FakeLock first"); return; } Sys.Request("lock"); Say("Locking..."); }, "Accent");
         lockBtn.Margin = new Thickness(0, 22, 0, 0); lockBtn.Padding = new Thickness(22, 9, 22, 9); lockBtn.HorizontalAlignment = HorizontalAlignment.Left;
         p.Children.Add(lockBtn);
+    }
+
+    CheckBox enabledSw, bootSw, winlSw;
+    // off: remember what was on, then undo everything FakeLock changed; on: put it back (missing = on)
+    void SetEnabled(bool on)
+    {
+        if (!on)
+        {
+            style["wasStartup"] = Sys.StartsWithWindows(); style["wasWinL"] = Sys.WinL(); style["enabled"] = false; Save();
+            Sys.Off = true; Sys.StopLock(); Sys.SetStartup(false); if (Sys.WinL()) Sys.SetWinL(false); Sys.WacNotch(true);
+            Say("FakeLock is off. Win + L uses the Windows lock screen.");
+        }
+        else
+        {
+            style["enabled"] = true; Save(); Sys.Off = false;
+            if (On("wasStartup")) Sys.SetStartup(true);
+            if (On("wasWinL")) Sys.SetWinL(true);
+            if (Sys.LockPids().Count == 0) Sys.StartLock();
+            Say("FakeLock is on.");
+        }
+        enabledSw.IsChecked = on; bootSw.IsChecked = Sys.StartsWithWindows(); winlSw.IsChecked = Sys.WinL();
+        bootSw.IsEnabled = winlSw.IsEnabled = on;
+        RefreshStatus();
     }
 
     void BuildLook()
@@ -579,6 +613,73 @@ class SettingsUi
         n.Margin = new Thickness(6, 14, 0, 0); p.Children.Add(n);
     }
 
+    // ---------------- updates: GitHub Releases ----------------
+    TextBlock updText, updNotes; Button updBtn; string updUrl;
+    void BuildUpdates()
+    {
+        var p = Page("updates", 0xE895, "Updates", "Updates", "Get the newest FakeLock from GitHub.");
+        var c = Card(p, null);
+        var row = AddRow(c, "FakeLock " + version.Split('+')[0], "Checking for updates...", null, Icon(0xE895, "#0A84FF"));
+        updText = row.Hint; updText.Visibility = Visibility.Visible;
+        updBtn = Btn("Check again", () => CheckUpdate(), "Btn");
+        updBtn.Margin = new Thickness(16, 0, 0, 0); updBtn.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(updBtn, 2); row.Grid.Children.Add(updBtn);
+        updNotes = Tx("", 12, "#C7C7CC"); updNotes.Margin = new Thickness(6, 16, 0, 0); p.Children.Add(updNotes);
+        var n = Tx("Updating keeps your password, Face ID, pictures and settings.", 11.5, "#8E8E93"); n.Margin = new Thickness(6, 12, 0, 0); p.Children.Add(n);
+        navs["updates"].Checked += delegate { if (updUrl == null) CheckUpdate(); };
+    }
+    static Version NumVer(string v) { Version r; return Version.TryParse(Regex.Replace(v ?? "", "^[vV]|[+-].*$", ""), out r) ? r : null; }
+    void CheckUpdate()
+    {
+        if (version == "dev") { updText.Text = "Running from the source folder: update it with git pull, then run installer\\build.ps1."; updBtn.Visibility = Visibility.Collapsed; return; }
+        updText.Text = "Checking for updates..."; updBtn.IsEnabled = false;
+        Task.Run(() => {
+            string tag = null, notes = "", url = null, err = null;
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                using (var wc = new System.Net.WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "FakeLock-Updater"); wc.Encoding = Encoding.UTF8;
+                    var rel = json.Deserialize<Dictionary<string, object>>(wc.DownloadString("https://api.github.com/repos/lamjs06/FakeLock/releases/latest"));
+                    tag = rel["tag_name"] as string; notes = rel.ContainsKey("body") ? rel["body"] as string ?? "" : "";
+                    foreach (Dictionary<string, object> a in (System.Collections.ArrayList)rel["assets"])
+                        if (string.Equals(a["name"] as string, "FakeLock.exe", StringComparison.OrdinalIgnoreCase)) url = a["browser_download_url"] as string;
+                }
+            }
+            catch (Exception e) { err = e.Message; }
+            win.Dispatcher.BeginInvoke(new Action(() => {
+                updBtn.IsEnabled = true;
+                Version cur = NumVer(version), latest = NumVer(tag);
+                if (err != null) { updText.Text = "Could not check: " + err; return; }
+                if (url == null || latest == null || cur == null || latest <= cur)
+                { updText.Text = "You have the latest version" + (tag != null ? " (" + tag + ")." : "."); updNotes.Text = ""; SetUpdBtn("Check again", () => CheckUpdate(), "Btn"); return; }
+                updUrl = url; updText.Text = "FakeLock " + tag + " is available.";
+                updNotes.Text = Regex.Replace(notes, @"(?m)^#+\s*|\*\*|`|^>\s*|🤖.*$", "").Trim();
+                SetUpdBtn("Update now", () => InstallUpdate(), "Accent");
+            }));
+        });
+    }
+    void SetUpdBtn(string text, Action click, string kind)
+    {
+        var g = (Grid)updBtn.Parent; g.Children.Remove(updBtn);
+        updBtn = Btn(text, click, kind); updBtn.Margin = new Thickness(16, 0, 0, 0); updBtn.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(updBtn, 2); g.Children.Add(updBtn);
+    }
+    void InstallUpdate()
+    {
+        updBtn.IsEnabled = false; updText.Text = "Downloading...";
+        string tmp = IOPath.Combine(IOPath.GetTempPath(), "FakeLock-update.exe"); string url = updUrl;
+        Task.Run(() => {
+            string err = null;
+            try { using (var wc = new System.Net.WebClient()) { wc.Headers.Add("User-Agent", "FakeLock-Updater"); wc.DownloadFile(url, tmp); } }
+            catch (Exception e) { err = e.Message; }
+            win.Dispatcher.BeginInvoke(new Action(() => {
+                if (err != null) { updText.Text = "Download failed: " + err; updBtn.IsEnabled = true; return; }
+                // the new exe installs over this one (it waits for us to exit), restarts the lock and reopens Settings
+                Process.Start(tmp); Application.Current.Shutdown();
+            }));
+        });
+    }
+
     void BuildAbout()
     {
         const string repo = "https://github.com/lamjs06/FakeLock";
@@ -604,7 +705,7 @@ class SettingsUi
             List<string> cams = needCams ? Sys.Cameras() : null;
             win.Dispatcher.BeginInvoke(new Action(() => {
                 refreshing = false;
-                F<Ellipse>("RunDot").Fill = Br(run ? "#34C759" : "#8E8E93"); F<TextBlock>("RunText").Text = run ? "FakeLock is running" : "FakeLock is stopped";
+                F<Ellipse>("RunDot").Fill = Br(run ? "#34C759" : "#8E8E93"); F<TextBlock>("RunText").Text = run ? "FakeLock is running" : Sys.Off ? "FakeLock is off" : "FakeLock is stopped";
                 SetDot(dots["run"], run); stepBtns["run"].Content = run ? "Restart" : "Start";
                 SetDot(dots["pw"], pw); stepBtns["pw"].Content = pw ? "Change" : "Set password";
                 SetDot(dots["ff"], ff); stepBtns["ff"].Visibility = ff ? Visibility.Collapsed : Visibility.Visible;

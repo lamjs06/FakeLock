@@ -53,13 +53,15 @@ static class Program
                 Directory.CreateDirectory(Dir);
                 Extract();
                 string exe = Path.Combine(Dir, "FakeLock.exe");
-                if (!inDir) File.Copy(self, exe, true);
+                if (!inDir) CopyRetry(self, exe);
                 File.WriteAllText(verFile, ver);
                 Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"), exe, "");
                 Register(exe, ver);
                 if (wasRunning) StartLock();   // update: bring the lock back on the new files
             }
             if (quiet) return 0;
+            // ran from Downloads / temp: open the installed copy, so the taskbar, pins and later updates use it
+            if (!inDir && !uninstall) { Process.Start(Path.Combine(Dir, "FakeLock.exe")); return 0; }
             if (uninstall) { Sys.Root = Dir; Sys.Uninstall(); return 0; }
             Sys.Root = Dir;
             SettingsUi.Run(ver);
@@ -69,6 +71,16 @@ static class Program
         {
             MessageBox.Show("FakeLock could not start:\n\n" + e.Message, "FakeLock", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 2;
+        }
+    }
+
+    // an update started from Settings: the old FakeLock.exe is still closing, so retry for a few seconds
+    static void CopyRetry(string from, string to)
+    {
+        for (int i = 0; ; i++)
+        {
+            try { File.Copy(from, to, true); return; }
+            catch (IOException) { if (i >= 40) throw; System.Threading.Thread.Sleep(250); }
         }
     }
 

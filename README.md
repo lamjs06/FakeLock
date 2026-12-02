@@ -57,7 +57,7 @@ An iPhone-style setup card with a mirrored live camera preview. Look straight ah
 ![Face ID setup card with live preview and progress ticks](assets/face-id-setup.png)
 
 ### 5. Settings app
-Open **FakeLock** from the Start menu (or run `FakeLock.exe`) to change your name, profile picture, clock font, weight and colour, the password box style (Frosted / Clear / Dark) and your password; to set up, test or reset Face ID; and to switch each feature on or off (Face ID scan, live wallpaper, volume, now playing, earbuds, battery, Wi-Fi, progress, AI agents, notifications). Changes apply to the running FakeLock within a second.
+Open **FakeLock** from the Start menu (or run `FakeLock.exe`) to change your name, profile picture, clock font, weight and colour, the password box style (Frosted / Clear / Dark) and your password; to set up, test or reset Face ID; and to switch each feature on or off (Face ID scan, live wallpaper, volume, now playing, earbuds, battery, Wi-Fi, progress, AI agents, notifications). Changes apply to the running FakeLock within a second. **Use FakeLock** switches it all off (Windows lock screen and Win + L come back) and on again, and **Updates** installs new releases from GitHub in one click.
 
 ![FakeLock Settings app: Get started checklist](assets/settings-app.png)
 
