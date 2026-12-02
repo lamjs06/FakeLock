@@ -40,7 +40,7 @@ foreach ($b in $pngs) { $w.Write($b) }; $w.Flush(); [IO.File]::WriteAllBytes("$o
 # ---- app.zip: only the files the app needs (never user data) ----
 $stamp = Get-Date -Format 'yyyyMMddHHmm'
 Set-Content "$obj\version.txt" "$Version+$stamp" -NoNewline -Encoding ASCII
-$files = @('lock.ps1', 'settings.ps1', 'facecam.cs', 'launcher.vbs', 'record-toggle.vbs', 'buds.png', 'LICENSE', 'agents\chime.wav', 'agents\claude-statusline.sh') +
+$files = @('lock.ps1', 'facecam.cs', 'launcher.vbs', 'record-toggle.vbs', 'buds.png', 'LICENSE', 'agents\chime.wav', 'agents\claude-statusline.sh') +
          @(Get-ChildItem "$repo\buds3d" -File | ForEach-Object { "buds3d\$($_.Name)" })
 $zipPath = "$obj\app.zip"; $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
 try {
@@ -52,7 +52,11 @@ try {
 $fw = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
 $out = & "$fw\csc.exe" /nologo /target:winexe /optimize "/out:$dist\FakeLock.exe" "/win32icon:$obj\icon.ico" `
   "/resource:$zipPath,app.zip" "/resource:$obj\version.txt,version.txt" `
-  /r:System.Windows.Forms.dll /r:System.Management.dll /r:System.IO.Compression.dll "$PSScriptRoot\FakeLock.cs"
+  "/resource:$PSScriptRoot\Settings.xaml,Settings.xaml" "/resource:$obj\icon.png,icon.png" "/win32manifest:$PSScriptRoot\app.manifest" "/lib:$fw\WPF" `
+  /r:System.Windows.Forms.dll /r:System.Management.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll `
+  /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll /r:System.Xaml.dll /r:System.Xml.dll `
+  "$PSScriptRoot\FakeLock.cs" "$PSScriptRoot\Settings.cs"
 if ($LASTEXITCODE) { throw "csc failed:`n$out" }
 $exe = Get-Item "$dist\FakeLock.exe"
+Copy-Item $exe.FullName (Join-Path $repo 'FakeLock.exe') -Force   # dev copy next to lock.ps1 (gitignored)
 "Built $($exe.FullName) ($([math]::Round($exe.Length / 1MB, 1)) MB), version $Version+$stamp"

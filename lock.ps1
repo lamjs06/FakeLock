@@ -678,16 +678,16 @@ $tick = {
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(1); $timer.Add_Tick($tick); $timer.Start()
 
-# ---------- Customisable style (settings.ps1), saved in style.json ----------
+# ---------- Customisable style (FakeLock.exe Settings), saved in style.json ----------
 $styleFile = Join-Path $PSScriptRoot 'style.json'
-# feature switches (settings.ps1 writes them; missing = on)
+# feature switches (FakeLock.exe Settings writes them; missing = on)
 $style = @{ font = 'Rounded'; weight = 'SemiBold'; color = 'Glass'; box = 'Frosted' }
 function On([string]$k) { $style[$k] -ne $false }
 if (Test-Path $styleFile) {
   try { (Get-Content $styleFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $style[$_.Name] = $_.Value } }
   catch { Write-Log "style.json unreadable, using defaults: $_" }
 }
-if ($faceOk -and $style.camera) { [FaceCam]::Device = $style.camera }   # webcam picked in settings.ps1
+if ($faceOk -and $style.camera) { [FaceCam]::Device = $style.camera }   # webcam picked in FakeLock.exe Settings
 $fonts = [ordered]@{ Rounded = 'SF Pro Rounded, Segoe UI Variable Display'; Display = 'SF Pro Display, Segoe UI Variable Display'
                      Serif = 'New York, Georgia'; Mono = 'SF Mono, Cascadia Mono, Consolas' }
 $weights = 'Light', 'Regular', 'SemiBold', 'Bold'
@@ -747,7 +747,7 @@ function Apply-Style {
   if ($vGlass) { $vGlass.Visibility = $blur.Visibility }   # live-video glass follows the box style
 }
 Apply-Style
-# Sync-Settings: picks up changes saved by settings.ps1 (style.json, name.txt, avatar) and its
+# Sync-Settings: picks up changes saved by FakeLock.exe Settings (style.json, name.txt, avatar) and its
 # one-shot requests in request.txt (faceSetup / faceTest / faceReset / lock).
 $reqFile = Join-Path $PSScriptRoot 'request.txt'
 function Sync-Settings {

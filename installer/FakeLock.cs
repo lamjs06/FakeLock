@@ -1,7 +1,7 @@
 // FakeLock.exe: one-file installer + launcher. Built by installer\build.ps1 with the .NET Framework csc
 // (C# 5, no newer syntax). The app files ride along as an embedded zip ("app.zip").
 //   First run / newer version: copies the app to %LOCALAPPDATA%\FakeLock, adds a Start menu shortcut
-//   and an Apps & features entry, then opens Settings (settings.ps1, no console window).
+//   and an Apps & features entry, then opens the Settings window (Settings.cs).
 //   Later runs: just opens Settings.   /uninstall: Settings' uninstall flow.   /quiet: install or update only.
 using System;
 using System.Diagnostics;
@@ -34,6 +34,14 @@ static class Program
             string installed = File.Exists(verFile) ? File.ReadAllText(verFile).Trim() : null;
             bool inDir = string.Equals(Path.GetDirectoryName(self).TrimEnd('\\'), Dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
 
+            string exeDir = Path.GetDirectoryName(self);
+            // dev / portable: an exe sitting next to lock.ps1 (outside the install dir) uses that folder, no install
+            if (!inDir && !quiet && File.Exists(Path.Combine(exeDir, "lock.ps1")))
+            {
+                Sys.Root = exeDir;
+                if (uninstall) Sys.Uninstall(); else SettingsUi.Run("dev");
+                return 0;
+            }
             if (!uninstall && installed != ver)
             {
                 if (installed == null && !quiet && MessageBox.Show(
@@ -52,11 +60,9 @@ static class Program
                 if (wasRunning) StartLock();   // update: bring the lock back on the new files
             }
             if (quiet) return 0;
-            string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-            var psi = new ProcessStartInfo(ps, "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
-                Path.Combine(Dir, "settings.ps1") + "\"" + (uninstall ? " -Uninstall" : ""));
-            psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WorkingDirectory = Dir;
-            Process.Start(psi);
+            if (uninstall) { Sys.Root = Dir; Sys.Uninstall(); return 0; }
+            Sys.Root = Dir;
+            SettingsUi.Run(ver);
             return 0;
         }
         catch (Exception e)

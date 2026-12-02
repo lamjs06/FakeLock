@@ -57,7 +57,7 @@ An iPhone-style setup card with a mirrored live camera preview. Look straight ah
 ![Face ID setup card with live preview and progress ticks](assets/face-id-setup.png)
 
 ### 5. Settings app
-Run `settings.ps1` to change your name, profile picture, clock font, weight and colour, the password box style (Frosted / Clear / Dark) and your password; to set up, test or reset Face ID; and to switch each feature on or off (Face ID scan, live wallpaper, volume, now playing, earbuds, battery, Wi-Fi, progress, AI agents, notifications). Changes apply to the running FakeLock within a second.
+Open **FakeLock** from the Start menu (or run `FakeLock.exe`) to change your name, profile picture, clock font, weight and colour, the password box style (Frosted / Clear / Dark) and your password; to set up, test or reset Face ID; and to switch each feature on or off (Face ID scan, live wallpaper, volume, now playing, earbuds, battery, Wi-Fi, progress, AI agents, notifications). Changes apply to the running FakeLock within a second.
 
 ![Settings](assets/customise-panel.png)
 
@@ -170,10 +170,10 @@ powershell -ExecutionPolicy Bypass -File .\fix.ps1
 
 1. **Lock:** press **Win + L** (after turning on **Use Win + L for FakeLock** in Settings, or running `fix.ps1`) or wake the PC from sleep. FakeLock does not lock at sign-in.
 2. **Unlock with a password:** start typing. It unlocks as soon as the password matches.
-3. **Set up Face ID:** open `settings.ps1` → **Face ID → Set up**. Look straight at the camera, then slowly move your head up, right, down and left until the ring is full.
+3. **Set up Face ID:** open FakeLock Settings → **Face ID → Set up**. Look straight at the camera, then slowly move your head up, right, down and left until the ring is full.
    - Pick your webcam under **Face ID → Camera** in Settings.
 4. **Unlock with Face ID:** the scan starts when the lock appears. After the green tick, press any key or click. If it gives up, click the notch (or the hint) to scan again.
-5. **Settings:** `powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\settings.ps1`. Choices are saved to `style.json`. Put `avatar.jpg`, `wallpaper.jpg` or `wallpaper.mp4` next to `lock.ps1` to use your own pictures; `name.txt` holds the shown name.
+5. **Settings:** open **FakeLock** from the Start menu. From source, build it with `installer\build.ps1` and run the `FakeLock.exe` it puts next to `lock.ps1`. Choices are saved to `style.json`. Put `avatar.jpg`, `wallpaper.jpg` or `wallpaper.mp4` next to `lock.ps1` to use your own pictures; `name.txt` holds the shown name.
 6. **Record the screen:** **Ctrl + Alt + R** to start and stop, or click the red pill to stop. A desktop shortcut to `record-toggle.vbs` also toggles recording.
 7. **Live activities:** nothing to do — pills appear on their own while unlocked. When several things run at once (e.g. music and a download), click the small side ball to swap which one sits in the notch.
 8. **AI agent status (optional):** FakeLock watches `agents\<name>.state` files containing `working`, `approval`, `input` or `done`. For Claude Code, add hooks to `~/.claude/settings.json` that write those words, replacing `C:/path/to/FakeLock` with your folder:
