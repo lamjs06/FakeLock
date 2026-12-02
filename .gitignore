@@ -1,0 +1,76 @@
+# ---- Secrets / local config ----
+.env
+.env.*
+!.env.example
+
+# ---- Personal data FakeLock writes next to lock.ps1 (never publish) ----
+# password.txt = SHA256 of your lock password (unsalted, can be brute-forced)
+# face.dat     = your saved Face ID data (biometric)
+password.txt
+face.dat
+name.txt
+avatar.jpg
+log.txt
+*.log
+rec.toggle
+# your Customise-panel choices (defaults are used when missing)
+style.json
+# wallpaper overrides and the auto-made first-frame still
+wallpaper.jpg
+wallpaper.mp4
+*wallpaper*.jpg
+# live Claude Code / Gemini CLI state + usage snapshot
+agents/*.state
+agents/*.json
+
+# ---- Private notes and tool caches ----
+HANDOFF.md
+.impeccable/
+.claude/
+# Windows shortcuts embed absolute paths
+*.lnk
+
+# ---- Build output (lock.ps1 rebuilds WinL.dll / FaceCam.dll itself) ----
+*.dll
+*.pdb
+bin/
+obj/
+dist/
+build/
+out/
+
+# ---- Node / Python ----
+node_modules/
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# ---- Large media (keep the repo small; host the demo video on GitHub instead) ----
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.wav
+# small notification sound the app plays
+!agents/chime.wav
+
+# ---- Personal screenshots / likeness ----
+# notch-concentric.png shows a real chat contact's name; promo/app/public holds your avatar,
+# wallpaper and raw clips (large and personal)
+notch-concentric.png
+promo/app/public/
+
+# ---- Promo video workspace leftovers ----
+promo/*.txt
+promo/splice*/
+*.md5
+
+# ---- OS / editor junk ----
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+.vscode/
+.idea/

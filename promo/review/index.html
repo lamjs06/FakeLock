@@ -1,0 +1,70 @@
+<title>FakeLock Promo Review</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* layout: player on top, scene strip under it, notes list below; one column, phone-safe */
+:root{--bg:#f4f4f6;--panel:#ffffff;--fg:#17171c;--mute:#6b6b78;--line:#e2e2e8;--accent:#2f6bff;--done:#1f9d55;--on-accent:#ffffff;
+--f-ui:"Inter",system-ui,"Segoe UI",sans-serif;--f-mono:"JetBrains Mono",ui-monospace,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e0e12;--panel:#17171d;--fg:#ececf1;--mute:#9a9aa8;--line:#2a2a33;--accent:#6b95ff;--done:#3ccf7d;--on-accent:#0e0e12;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e0e12;--panel:#17171d;--fg:#ececf1;--mute:#9a9aa8;--line:#2a2a33;--accent:#6b95ff;--done:#3ccf7d;--on-accent:#0e0e12;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--f-ui);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:20px 40px}
+.wrap{max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+h1{font-size:20px;margin:0;font-weight:600}
+.sub{color:var(--mute);font-size:13px}
+video{width:100%;max-width:100%;border-radius:10px;background:#000;display:block}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.now{font-family:var(--f-mono);font-variant-numeric:tabular-nums;font-size:13px;color:var(--mute)}
+.scenes{display:flex;gap:4px;overflow-x:auto;padding-bottom:4px}
+.scene{flex:0 0 auto;border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:6px;padding:6px 9px;font-size:12px;cursor:pointer;white-space:nowrap}
+.scene.on{border-color:var(--accent);color:var(--accent);font-weight:600}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px}
+textarea{width:100%;box-sizing:border-box;min-height:70px;font:inherit;font-size:14px;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);resize:vertical}
+button.primary{background:var(--accent);color:var(--on-accent);border:0;border-radius:8px;padding:9px 16px;font:inherit;font-weight:600;cursor:pointer}
+button.ghost{background:none;border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:6px 10px;font:inherit;font-size:12px;cursor:pointer}
+button:focus-visible,.scene:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.notes{display:flex;flex-direction:column;gap:8px}
+.note{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:start;border-top:1px solid var(--line);padding-top:8px}
+.note .t{font-family:var(--f-mono);font-size:12px;color:var(--accent);cursor:pointer;font-variant-numeric:tabular-nums}
+.note .txt{min-width:0;white-space:pre-wrap;word-wrap:break-word;font-size:14px}
+.note .meta{font-size:11px;color:var(--mute)}
+.note.done .txt{color:var(--mute);text-decoration:line-through}
+.empty{color:var(--mute);font-size:13px}
+.msg{font-size:12px;color:var(--mute)}
+</style>
+<div class="wrap">
+  <div><h1>FakeLock promo, C3 v3</h1><div class="sub">Pause where something's off, write a note, save. Each note keeps its exact frame, so only that scene gets re-rendered.</div></div>
+  <video id="v" src="promo.mp4" controls playsinline preload="metadata"></video>
+  <div class="bar"><span class="now" id="now">0:00.00 · frame 0 · Meet</span></div>
+  <div class="scenes" id="scenes"></div>
+  <div class="box">
+    <label for="note" class="sub">Note at the current frame</label>
+    <textarea id="note" placeholder="e.g. the ball wobble is too strong here"></textarea>
+    <div class="bar"><button class="primary" id="save">Save note at 0:00.00</button><span class="msg" id="msg"></span></div>
+  </div>
+  <div class="box"><div class="sub">Notes</div><div class="notes" id="notes"><div class="empty">Loading notes…</div></div></div>
+</div>
+<script>
+const FPS=30;
+const SCENES=[["Meet",0,45],["Music",45,132],["Volume",132,214],["Power",214,303],["Player",303,437],["Quick Share",437,773],["Language",773,910],["English",910,978],["Quiet",978,1053],["Balance",1053,1133],["Performance",1133,1189],["Custom",1189,1266],["Rec",1266,1391],["Camera",1391,1473],["Saved",1473,1541],["Everything",1541,1661],["Lock it",1661,1706],["Win+L",1706,1778],["Not you",1778,1850],["You",1850,1958],["Unlocked",1958,2018],["Face ID setup",2018,2176],["Or just type",2176,2236],["End card",2236,2356]];
+const v=document.getElementById('v'),now=document.getElementById('now'),sc=document.getElementById('scenes'),saveB=document.getElementById('save'),ta=document.getElementById('note'),msg=document.getElementById('msg'),list=document.getElementById('notes');
+const fmt=t=>{const m=Math.floor(t/60),s=(t%60).toFixed(2).padStart(5,'0');return m+':'+s};
+const sceneOf=f=>(SCENES.find(s=>f>=s[1]&&f<s[2])||SCENES[SCENES.length-1])[0];
+SCENES.forEach(([n,a])=>{const b=document.createElement('button');b.className='scene';b.textContent=n;b.onclick=()=>{v.currentTime=a/FPS+0.001;v.pause()};sc.appendChild(b)});
+function tick(){const f=Math.floor(v.currentTime*FPS+1e-6),n=sceneOf(f);now.textContent=fmt(v.currentTime)+' · frame '+f+' · '+n;saveB.textContent='Save note at '+fmt(v.currentTime);
+  [...sc.children].forEach((b,i)=>b.classList.toggle('on',SCENES[i][0]===n))}
+v.addEventListener('timeupdate',tick);v.addEventListener('seeked',tick);
+let db=null,user=null,rows=[];
+function render(){list.textContent='';if(!rows.length){const e=document.createElement('div');e.className='empty';e.textContent=db?'No notes yet. Pause the video and add the first one.':'Notes need you to be signed in to Claude.';list.appendChild(e);return}
+  rows.sort((a,b)=>a.frame-b.frame).forEach(r=>{const d=document.createElement('div');d.className='note'+(r.status==='done'?' done':'');
+    const t=document.createElement('div');t.className='t';t.textContent=fmt(r.frame/FPS);t.title='Jump here';t.onclick=()=>{v.currentTime=r.frame/FPS+0.001;v.pause()};
+    const x=document.createElement('div');const tx=document.createElement('div');tx.className='txt';tx.textContent=r.text;const m=document.createElement('div');m.className='meta';m.textContent=r.scene+' · frame '+r.frame+(r.status==='done'?' · fixed':'');x.append(tx,m);
+    const del=document.createElement('button');del.className='ghost';del.textContent='Delete';del.onclick=async()=>{try{await db.doc('notes/'+r.id).delete()}catch(e){msg.textContent='Could not delete: '+(e.code||e.message)}};
+    d.append(t,x,del);list.appendChild(d)})}
+saveB.onclick=async()=>{const text=ta.value.trim();if(!text){msg.textContent='Write a note first.';return}if(!db){msg.textContent='Sign in to Claude to save notes.';return}
+  const f=Math.floor(v.currentTime*FPS+1e-6),id=Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  try{await db.doc('notes/'+id).set({frame:f,time:+v.currentTime.toFixed(3),scene:sceneOf(f),text,status:'open',by:user?await user.id():null,at:new Date().toISOString()});ta.value='';msg.textContent='Saved.'}catch(e){msg.textContent='Could not save: '+(e.code||e.message)}};
+(async()=>{const timer=setTimeout(()=>{if(!rows.length)render()},10000);
+  db=await claude.use('db');user=await claude.use('user');
+  if(!db){clearTimeout(timer);render();return}
+  db.collection('notes').onSnapshot(s=>{clearTimeout(timer);rows=s.docs.map(d=>({id:d.id,...d.data()}));render()},e=>{clearTimeout(timer);list.textContent='';const x=document.createElement('div');x.className='empty';x.textContent='Could not load notes ('+(e.code||e.message)+').';list.appendChild(x)})})();
+tick();
+</script>
