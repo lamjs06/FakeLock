@@ -130,7 +130,7 @@ No `npm install` or `pip install` is needed for the app itself. (The optional pr
 
 Open **FakeLock** from the Start menu any time to change settings. Running a newer FakeLock.exe updates in place and keeps your password, Face ID and pictures. Remove it from **Settings → Apps → Installed apps**, or **About → Uninstall** in FakeLock.
 
-To build the exe yourself: `powershell -ExecutionPolicy Bypass -File .\installeruild.ps1` (writes `dist\FakeLock.exe`).
+To build the exe yourself: `powershell -ExecutionPolicy Bypass -File .\installer\build.ps1` (writes `dist\FakeLock.exe`).
 
 ### Manual way (from source)
 
