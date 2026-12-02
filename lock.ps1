@@ -1741,7 +1741,10 @@ Write-Log "started; hook=$([WinL]::Start()) windowsLockDisabled=$lockOff"
 $keyTimer = New-Object Windows.Threading.DispatcherTimer
 $keyTimer.Interval = [TimeSpan]::FromMilliseconds(100)
 $keyTimer.Add_Tick({
-  if ([WinL]::Pressed) { [WinL]::Pressed = $false; Write-Log 'Win+L caught'; Show-Lock }
+  if ([WinL]::Pressed) { [WinL]::Pressed = $false; Write-Log 'Win+L caught'; if (On 'lockScreen') { Show-Lock } }   # lockScreen off = Dynamic Island only (Windows / WacOS lock screen locks)
+  # Settings "Dynamic Island" switch off: no notch at all on the desktop (the lock screen keeps its own)
+  if ($actWin) { $nv = if (On 'notch') { 'Visible' } else { 'Hidden' }
+    if ($actWin.Visibility -ne $nv) { $actWin.Visibility = $nv; Write-Log "notch: $nv" } }
   if ($actWin -and -not $win.IsVisible) {
     # desktop / shell / Alt+Tab can report "busy" for a moment: ignore them and wait 1 s so the notch never blinks
     $fs = [WinL]::FullScreen() -and [WinL]::FgProcess() -notmatch '^(explorer|WacOS.*|ShellExperienceHost|SearchHost|StartMenuExperienceHost|powershell|FakeLock)$'
@@ -1768,12 +1771,12 @@ $keyTimer.Add_Tick({
   # while our recording notch is up (or the lock with recording), WacOS's notch steps out of the way
   $wantWac = $false   # our own notch is always drawn
   # the idle notch too: the WacOS menu bar is topmost and would otherwise cover it
-  if ($script:actShown -or (-not $win.IsVisible -and -not $script:fsHidden)) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) }
+  if ((On 'notch') -and ($script:actShown -or (-not $win.IsVisible -and -not $script:fsHidden))) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) }
   # WacOS re-shows its notch on focus changes, so keep it hidden every tick while ours is up
   if ($wantWac -ne $script:wacShown -or -not $wantWac) { [WinL]::WacNotch($wantWac); $script:wacShown = $wantWac }
   # a 100 ms timer that missed 10 s+ means the PC slept: wake up on the lock screen
   $now = Get-Date
-  if ($script:lastTick -and ($now - $script:lastTick).TotalSeconds -gt 10 -and -not $win.IsVisible) { Write-Log 'woke from sleep'; Show-Lock }
+  if ($script:lastTick -and ($now - $script:lastTick).TotalSeconds -gt 10 -and -not $win.IsVisible -and (On 'lockScreen')) { Write-Log 'woke from sleep'; Show-Lock }
   $script:lastTick = $now
   Face-Poll
   # Ctrl+Alt+R, or the "Screen Recording" shortcut (it drops a rec.toggle file here)
@@ -3592,7 +3595,12 @@ $nPoll.Add_Tick({
   } catch { Write-Log "notification poll: $_"; $script:nTask = $null; $script:nLogoTask = $null }
 })
 if ($script:nOk) { $nPoll.Start() }
-if (Get-ChildItem env:FAKELOCK_* -ErrorAction SilentlyContinue) { Show-Lock -Instant } else { (Get-Process -Id $PID).PriorityClass = 'Normal'; Write-Log 'started in background (no lock at logon)' }
+# logonLock: opt-in (missing = off), lock right after Windows sign-in. FakeLock.exe --logon covers the
+# desktop with the wallpaper until then: tell it the lock is drawn so it can close
+if ((Get-ChildItem env:FAKELOCK_* -ErrorAction SilentlyContinue) -or ($style['logonLock'] -eq $true -and (On 'lockScreen'))) {
+  Show-Lock -Instant
+  [void]$win.Dispatcher.BeginInvoke([Action]{ try { [void][Threading.EventWaitHandle]::OpenExisting('Local\FakeLockCover').Set(); Write-Log 'logon cover released' } catch { } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+} else { (Get-Process -Id $PID).PriorityClass = 'Normal'; Write-Log 'started in background (no lock at logon)' }
 # self-test: FAKELOCK_VIDEOTEST=1 (needs wallpaper.mp4, camera off) logs CPU/RAM with the live wallpaper, unlocks, exits
 if ($env:FAKELOCK_VIDEOTEST) {
   Stop-Face; $faceOk = $false

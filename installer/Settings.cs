@@ -1,4 +1,4 @@
-// FakeLock Settings window (WPF, inside FakeLock.exe). Edits style.json, name.txt, avatar.jpg,
+﻿// FakeLock Settings window (WPF, inside FakeLock.exe). Edits style.json, name.txt, avatar.jpg,
 // wallpaper.*, password.txt next to lock.ps1; the running lock.ps1 picks changes up within a second
 // (Sync-Settings). Face ID / lock actions go to it as one-word requests in request.txt.
 // C# 5 only (built with the .NET Framework csc).
@@ -111,7 +111,13 @@ static class Sys
     public static bool StartsWithWindows() { return File.Exists(StartLnk) || HasTask(); }
     public static void SetStartup(bool on)
     {
-        if (on) { if (!HasTask()) Shortcut(StartLnk, IOPath.Combine(System32, "wscript.exe"), "\"" + P("launcher.vbs") + "\"", Root); }
+        if (on && !HasTask())
+        {
+            // FakeLock.exe --logon starts the lock and, with Show FakeLock at logon, covers the desktop until it is up
+            Shortcut(StartLnk, System.Windows.Forms.Application.ExecutablePath, "--logon", Root);
+            // Windows holds Startup-folder apps back a few seconds after sign-in: no wait for this user
+            try { using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize")) k.SetValue("StartupDelayInMSec", 0, RegistryValueKind.DWord); } catch { }
+        }
         else { try { File.Delete(StartLnk); } catch { } if (HasTask()) Run("schtasks.exe", "/delete /tn FakeLock /f", true); }
     }
     const string PolKey = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
@@ -421,6 +427,14 @@ class SettingsUi
             Sys.SetStartup(sw.IsChecked == true); sw.IsChecked = Sys.StartsWithWindows(); Say("Start with Windows: " + (sw.IsChecked == true ? "on" : "off")); }), Icon(0xE7E8, "#30D158"));
         AddRow(c, "Use Win + L for FakeLock", "Turns off Windows' own lock so Win + L shows FakeLock instead. Restart FakeLock after changing.", winlSw = Switch(Sys.WinL(), sw => {
             Sys.SetWinL(sw.IsChecked == true); sw.IsChecked = Sys.WinL(); Say("Win + L: " + (sw.IsChecked == true ? "FakeLock" : "Windows lock")); }), Icon(0xE765, "#0A84FF"));
+        AddRow(c, "FakeLock lock screen", "Off keeps only the Dynamic Island: Win + L and waking from sleep show the Windows lock screen (or WacOS's Mac one) instead.", Switch(On("lockScreen"), sw => {
+            bool on = sw.IsChecked == true; style["lockScreen"] = on; Save();
+            if (!on && Sys.WinL()) { Sys.SetWinL(false); winlSw.IsChecked = false; }   // give Win + L back to the real lock screen
+            Say("Lock screen: " + (on ? "FakeLock" : "Windows / WacOS")); }), Icon(0xE72E, "#FF9F0A"));
+        AddRow(c, "Show FakeLock at logon", "Locks right after Windows signs you in. With Windows auto sign-in this makes FakeLock the only screen at restart, but it is cosmetic: Ctrl + Alt + Del still gets past it. Needs Start with Windows.", Switch(style.ContainsKey("logonLock") && style["logonLock"] is bool && (bool)style["logonLock"], sw => {
+            bool on = sw.IsChecked == true; style["logonLock"] = on; Save();
+            if (on) { Sys.SetStartup(true); bootSw.IsChecked = Sys.StartsWithWindows(); }   // also moves an older shortcut to FakeLock.exe --logon
+            Say("Show FakeLock at logon: " + (on ? "on" : "off")); }), Icon(0xE7E8, "#5E5CE6"));
         var lockBtn = Btn("Lock now", () => { if (Sys.Off) { Say("Turn on Use FakeLock first"); return; } Sys.Request("lock"); Say("Locking..."); }, "Accent");
         lockBtn.Margin = new Thickness(0, 22, 0, 0); lockBtn.Padding = new Thickness(22, 9, 22, 9); lockBtn.HorizontalAlignment = HorizontalAlignment.Left;
         p.Children.Add(lockBtn);
@@ -567,7 +581,10 @@ class SettingsUi
     void BuildIsland()
     {
         var p = Page("island", 0xE8A1, "Dynamic Island", "Dynamic Island", "Pick what the notch shows while you use your PC.");
-        var c = Card(p, "Live activities");
+        var c = Card(p, null);
+        AddRow(c, "Dynamic Island", "Off hides the whole notch on the desktop. The lock screen keeps its own.", Switch(On("notch"), s => {
+            style["notch"] = s.IsChecked == true; Save(); Say("Dynamic Island: " + (s.IsChecked == true ? "on" : "off")); }), Icon(0xE8A1, "#FFFFFF"));
+        c = Card(p, "Live activities");
         object[][] feats = {
             new object[] { "volume", "Volume and brightness", "Level pills, Silent / Ring", 0xE767, "#0A84FF" },
             new object[] { "media", "Now playing", "Song, cover art and controls", 0xE8D6, "#FF2D55" },

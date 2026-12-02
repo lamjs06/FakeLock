@@ -1,4 +1,4 @@
-// FakeLock.exe: one-file installer + launcher. Built by installer\build.ps1 with the .NET Framework csc
+﻿// FakeLock.exe: one-file installer + launcher. Built by installer\build.ps1 with the .NET Framework csc
 // (C# 5, no newer syntax). The app files ride along as an embedded zip ("app.zip").
 //   First run / newer version: copies the app to %LOCALAPPDATA%\FakeLock, adds a Start menu shortcut
 //   and an Apps & features entry, then opens the Settings window (Settings.cs).
@@ -7,6 +7,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Management;
 using System.Reflection;
 using System.Windows.Forms;
@@ -27,6 +28,7 @@ static class Program
         try
         {
             string arg = args.Length > 0 ? args[0].TrimStart('/', '-').ToLowerInvariant() : "";
+            if (arg == "logon") { Logon(); return 0; }   // Start with Windows: skips the install checks, starts as fast as possible
             bool uninstall = arg == "uninstall", quiet = arg == "quiet";   // quiet: install/update only, no prompt, no window
             string self = Assembly.GetExecutingAssembly().Location;
             string ver = ReadResText("version.txt");
@@ -126,6 +128,48 @@ static class Program
     {
         Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wscript.exe"),
             "\"" + Path.Combine(Dir, "launcher.vbs") + "\"");
+    }
+
+    // Start with Windows. Starting the lock (wscript > PowerShell > WPF) takes seconds, so with
+    // "Show FakeLock at logon" on, the wallpaper covers the desktop at once until lock.ps1 signals it is drawn.
+    static void Logon()
+    {
+        string root = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        Func<string, string> p = n => Path.Combine(root, n);
+        Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wscript.exe"), "\"" + p("launcher.vbs") + "\"");
+        string st = File.Exists(p("style.json")) ? File.ReadAllText(p("style.json")) : "";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(st, "\"logonLock\"\\s*:\\s*true") ||
+            System.Text.RegularExpressions.Regex.IsMatch(st, "\"lockScreen\"\\s*:\\s*false")) return;   // same rule as lock.ps1
+        using (var ready = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.ManualReset, @"Local\FakeLockCover"))
+        {
+            // same pick as Get-WallpaperPath in lock.ps1
+            string img = new[] { p("wallpaper.jpg"), p("wallpaper-frame.jpg"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper") }
+                .FirstOrDefault(File.Exists);
+            var f = new CoverForm();
+            f.FormBorderStyle = FormBorderStyle.None; f.StartPosition = FormStartPosition.Manual; f.Bounds = Screen.PrimaryScreen.Bounds;
+            f.TopMost = true; f.ShowInTaskbar = false; f.BackColor = System.Drawing.Color.Black;
+            try { if (img != null) using (var fs = File.OpenRead(img)) f.Img = System.Drawing.Image.FromStream(new MemoryStream(ReadAll(fs))); } catch { }
+            var t = new Timer { Interval = 50 }; var started = DateTime.Now;
+            // fail-safe: never leave a cover with no lock behind it for more than 30 s
+            t.Tick += (s, e) => { if (ready.WaitOne(0) || (DateTime.Now - started).TotalSeconds > 30) { t.Stop(); f.Close(); } };
+            t.Start();
+            Application.Run(f);
+        }
+    }
+    static byte[] ReadAll(Stream s) { var m = new MemoryStream(); s.CopyTo(m); return m.ToArray(); }
+    class CoverForm : Form
+    {
+        public System.Drawing.Image Img;
+        protected override bool ShowWithoutActivation { get { return true; } }   // the lock takes the keyboard, not the cover
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            e.Graphics.Clear(System.Drawing.Color.Black);
+            if (Img == null) return;
+            float k = Math.Max((float)Width / Img.Width, (float)Height / Img.Height);   // fill and crop, like the lock's UniformToFill
+            float w = Img.Width * k, h = Img.Height * k;
+            e.Graphics.DrawImage(Img, (Width - w) / 2, (Height - h) / 2, w, h);
+        }
     }
 
     static void Shortcut(string lnk, string target, string arguments)
