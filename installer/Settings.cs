@@ -153,6 +153,7 @@ static class Sys
 
 class SettingsUi
 {
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
     Window win;
     Dictionary<string, object> style;
     JavaScriptSerializer json = new JavaScriptSerializer();
@@ -350,6 +351,8 @@ class SettingsUi
         catch { }
 
         using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) win = (Window)XamlReader.Load(s);
+        win.SourceInitialized += delegate {   // Windows 11 rounded corners + shadow (ignored on Windows 10)
+            int round = 2; DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(win).Handle, 33, ref round, 4); };
         nav = F<StackPanel>("Nav"); pageHost = F<Grid>("Pages");
         F<Ellipse>("CloseBtn").MouseLeftButtonUp += delegate { win.Close(); };
         F<Ellipse>("MinBtn").MouseLeftButtonUp += delegate { win.WindowState = WindowState.Minimized; };
