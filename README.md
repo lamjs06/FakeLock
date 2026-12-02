@@ -18,6 +18,14 @@ https://github.com/user-attachments/assets/de993089-9775-44c3-a72c-5a9eac85ed39
 > [!WARNING]
 > FakeLock is a **cosmetic** lock screen, not real security. The password is stored as an unsalted SHA-256 hash in `password.txt`, Face ID is 2D with no liveness check (a photo can unlock it), and `Ctrl+Alt+Del` still works. The optional setup scripts (`fix.ps1`, `autologon.ps1`) turn **off** Windows' own lock and sign-in password. Only use them on a personal machine where that is acceptable.
 
+## 🍎 Built for WacOS
+
+FakeLock was built on top of **[WacOS](https://github.com/renzyxx/WacOS)** by [@renzyxx](https://github.com/renzyxx), the macOS-style desktop for Windows (dock, menu bar, notch and more). WacOS gives you the Mac desktop; FakeLock adds the lock screen, Face ID and the live Dynamic-Island activities on top of WacOS's notch.
+
+**If you like FakeLock, please go star and support [WacOS](https://github.com/renzyxx/WacOS) ⭐. It's the base this project grew from.**
+
+FakeLock also runs without WacOS (it draws its own notch), but it was designed, tuned and tested alongside it. It's an independent, fan-made add-on, not an official WacOS project.
+
 ---
 
 ## Overview
@@ -84,7 +92,10 @@ Bluetooth earbuds show a turning earbuds image and a battery ring when they conn
 ![Earbuds connected with battery ring](assets/earbuds-battery.png)
 
 ### 12. Notifications and more
-New notifications bud a small ball off the notch with the app's icon. Other pills: clipboard "Copied", keyboard language, Caps Lock, charging / low battery, Wi-Fi and VPN changes, Silent mode, power mode, and a camera / microphone privacy dot.
+New notifications bud a small ball off the notch with the app's icon. Other pills: clipboard "Copied", keyboard language, Caps Lock, charging / low battery, Wi-Fi and VPN changes, Silent mode, power mode (Quiet / Balance / Performance), and a camera / microphone privacy dot.
+
+> [!NOTE]
+> The **power mode** pill (Lenovo **Fn + Q**) and the automatic **charger GPU switching** (NVIDIA when plugged in, AMD on battery) have only been tested on a **Lenovo LOQ** laptop. They rely on Lenovo's own WMI events and on a laptop with both an AMD iGPU and an NVIDIA dGPU, so on other laptops they may not work, or may need changes.
 
 ![Notification ball beside the notch](assets/notification-ball.png)
 
@@ -96,12 +107,15 @@ New notifications bud a small ball off the notch with the app's icon. Other pill
 
 | Requirement | Why | Notes |
 |---|---|---|
-| Windows 10 or 11 | WPF, WinRT face detector | Tested on Windows 11, 1920x1080 at 125 % scaling |
+| Windows 10 or 11 | WPF, WinRT face detector | Tested on Windows 11, 1920x1080 at 125 % scaling, Lenovo LOQ only |
+| [WacOS](https://github.com/renzyxx/WacOS) | macOS-style desktop FakeLock is built for | Recommended; FakeLock still works without it |
 | Windows PowerShell 5.1 | Runs `lock.ps1` | Built into Windows. Not PowerShell 7 |
 | .NET Framework 4.x | Compiles the C# helpers on first run | Built into Windows |
 | [ffmpeg](https://ffmpeg.org/) on `PATH` | Face ID camera, screen recording, video wallpaper still | `winget install Gyan.FFmpeg` |
 | Webcam | Face ID | Optional |
 | NVIDIA GPU | Screen recorder uses `h264_nvenc` | Optional; only for recording |
+
+> **Tested hardware:** so far FakeLock has only been tested on one laptop, a **Lenovo LOQ** (AMD iGPU + NVIDIA dGPU). Other laptops should work for the core lock screen and notch, but the power-mode and GPU-switching features are Lenovo-specific. Reports from other machines are welcome in [Issues](https://github.com/lamjs06/FakeLock/issues).
 
 No `npm install` or `pip install` is needed for the app itself. (The optional promo video tools have their own dependencies — see [Promo video](#promo-video-optional).)
 
