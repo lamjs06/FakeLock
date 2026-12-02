@@ -2146,7 +2146,9 @@ $actPill.Width = $islW; $actPill.Height = $islH
 (& $af ActBallLIcon).Width = $ballD * 0.78; (& $af ActBallLIcon).Height = $ballD * 0.78
 $bi78 = $ballD * 0.78; (& $af ActBallLIcon).Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, $bi78, $bi78), ($bi78 * 0.3), ($bi78 * 0.3)   # a square cover reads as a rounded tile inside the ball
 # square top like the notch; the bottom corners grow rounder as the pill gets taller
-$actPill.Add_SizeChanged({ $r = Get-PillR $actPill.ActualHeight ([math]::Min($actPill.ActualHeight * 0.42, $islH * 0.95)); $actPill.CornerRadius = New-PillCR $r })
+$actPill.Add_SizeChanged({ $r = Get-PillR $actPill.ActualHeight ([math]::Min($actPill.ActualHeight * 0.42, $islH * 0.95)); $actPill.CornerRadius = New-PillCR $r
+  if ($script:nOn -and -not ($script:rec -and $recWin.IsVisible) -and $script:nShownAt -and ((Get-Date) - $script:nShownAt).TotalMilliseconds -gt 650) {
+    $nm = & $af NBallMove; $nm.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null); $nm.X = $actPill.ActualWidth / 2 + (& $af ActPillMove).X + $ballGap + $ballD / 2 } })
 $actWin.Add_SourceInitialized({ [WinL]::NoActivate((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) })
 $script:actOpen = $false; $script:actKind = ''; $script:actBall = $false; $script:actShown = $false
 # the window stays shown (empty and click-through): a freshly shown window misses its first frames
@@ -2159,6 +2161,8 @@ function Set-IdleNotch {
 Set-IdleNotch; $actWin.Show()
 $actTimer = New-Object Windows.Threading.DispatcherTimer
 $actTimer.Add_Tick({ $actTimer.Stop()
+  if ($script:nTick -and $script:doneUntil -and ($script:doneUntil - (Get-Date)).TotalSeconds -gt 1 -and -not $win.IsVisible) { Hide-NotifBall
+    $rt = New-Object Windows.Threading.DispatcherTimer; $rt.Interval = [TimeSpan]::FromMilliseconds(560); $rt.Add_Tick({ $this.Stop(); if (-not $win.IsVisible) { Show-AgentDone $script:aiAn -Resume } }); $rt.Start(); return }
   # a flash over something still running: morph straight back to it (crossfade), no empty notch in between
   $o = @(Get-OngoingOrder)
   if ($o.Count -and $o[0] -ne 'rec' -and -not $win.IsVisible -and -not $script:fsHidden) {
@@ -2215,11 +2219,11 @@ function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill
   $XP = [Windows.Media.TranslateTransform]::XProperty
   $wasOpen = $script:actOpen
   # a live activity starts while "Done" is up: Done steps aside as the tick ball for the rest of its 10 s
-  $toBall = $wasOpen -and $script:actKind -like 'ai-done-*' -and $script:doneAt -and ($kind -in 'media', 'prog' -or $kind -like 'ai-work-*')
-  if ($toBall) { $left = 10000 - ((Get-Date) - $script:doneAt).TotalMilliseconds; $script:doneAt = $null
+  $toBall = $wasOpen -and $script:actKind -like 'ai-done-*' -and $script:doneUntil -and $kind -notlike 'ai-done-*'   # anything new: a flash or a live activity
+  if ($toBall) { $left = ($script:doneUntil - (Get-Date)).TotalMilliseconds
     if ($left -gt 1500) { $script:tickLeft = [int]$left
       $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(450)
-      $t.Add_Tick({ $this.Stop(); if ($win.IsVisible) { return }; Show-NotifBall (New-TickImage)
+      $t.Add_Tick({ $this.Stop(); if ($win.IsVisible) { return }; Show-NotifBall (New-TickImage) -Keep
         if ($script:nOn) { $nHold.Stop(); $nHold.Interval = [TimeSpan]::FromMilliseconds($script:tickLeft); $nHold.Start()
           $r = New-Object Windows.Threading.DispatcherTimer; $r.Interval = [TimeSpan]::FromMilliseconds($script:tickLeft + 200); $r.Add_Tick({ $this.Stop(); $nHold.Interval = [TimeSpan]::FromMilliseconds(3000) }); $r.Start() } })
       $t.Start() } }
@@ -2263,7 +2267,7 @@ function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill
     else { $actPill.BeginAnimation($HP, (New-Keys @(@(0,$actPill.ActualHeight), @(120,($islH + ($h - $islH) * 0.3),$out), @(560,$h,$pop)))) }
   }
   $script:actOpen = $true
-  if ($script:nOn -and $kind -ne 'media') {
+  if ($script:nOn -and $kind -ne 'media' -and -not $script:nTick) {   # the Done tick stays beside whatever comes next
     $script:nOn = $false; $nHold.Stop(); $nb = & $af NBall
     $nb.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $nb.Opacity 0 120)); $nb.Visibility = 'Collapsed'
     if ($script:nGooOn) { $nGoo.Data = $null; $script:nGooOn = $false }
@@ -2483,7 +2487,8 @@ $attnTimer.Add_Tick({
   if ([WinL]::IdleSeconds() -ge 45) { $script:attnLeft--; Write-Log "attention chime (away), $($script:attnLeft) left"; Play-Chime }
 })
 function Start-Attention { Play-Chime; $script:attnLeft = 5; $attnTimer.Stop(); $attnTimer.Start() }
-function Show-AgentDone([string]$name, [string]$text = 'Done') { if (-not (On 'agents')) { return };
+# -Resume: Done comes back into the notch after something showed over it (no chime, keeps its 15 s)
+function Show-AgentDone([string]$name, [string]$text = 'Done', [switch]$Resume) { if (-not (On 'agents')) { return };
   $script:aiAn = $name; $script:aiTxt = $text
   Show-Activity "ai-done-$name" ($islWA * 1.27) $islH {
     param($b)
@@ -2494,9 +2499,9 @@ function Show-AgentDone([string]$name, [string]$text = 'Done') { if (-not (On 'a
     $ck.Foreground = New-Brush '#34C759'; $ck.VerticalAlignment = 'Center'; $ck.Margin = New-Object Windows.Thickness 0, 0, ($islH * 0.22), 0
     [void]$sp.Children.Add($ck); [void]$sp.Children.Add((New-ActText $script:aiTxt '#FFFFFF'))
     [void]$g.Children.Add($lg); [void]$g.Children.Add($sp); [void]$b.Children.Add($g)
-  } 10000   # the full "Done" stays 10 s so you can see it; a new live activity turns it into the tick ball (Show-Activity)
-  if ($text -eq 'Done') { $script:doneAt = Get-Date }
-  if ($text -eq 'Done') { Play-Chime }   # the chime on every finished AI task
+  } $(if ($Resume) { [int][math]::Max(500, ($script:doneUntil - (Get-Date)).TotalMilliseconds) } else { 15000 })   # the full "Done" stays 15 s; anything new turns it into the tick ball (Show-Activity)
+  if ($Resume) { return }; $script:doneUntil = if ($text -eq 'Done') { (Get-Date).AddSeconds(15) } else { $null }
+  if ($text -eq 'Done' -and -not $Resume) { Play-Chime }   # the chime on every finished AI task
 }
 # usage (Ctrl+Alt+U): what Claude Code's status line last reported (cost and context used)
 function Show-AgentUsage {
@@ -3909,8 +3914,9 @@ function Show-NotifPill($img) {
 }
 # Show-NotifBall img [-Persist]: pops a new notification's app icon into a small ball beside the notch
 # (-Persist remembers it so it stays).
-function Show-NotifBall($img, [switch]$Persist) { if (-not (On 'notifications')) { return };
-  if ($win.IsVisible -or ($script:actOpen -and $script:actKind -notin 'media', 'notif', 'prog' -and $script:actKind -notlike 'ai-work-*')) { return }   # lock screen / a flash owns the notch (ongoing pills take the ball beside them)
+# -Keep: the Done tick, which sits beside whatever pill is open (a flash too) and is not a notification
+function Show-NotifBall($img, [switch]$Persist, [switch]$Keep) { if (-not $Keep -and -not (On 'notifications')) { return };
+  if ($win.IsVisible) { return }; if (-not $Keep -and ($script:actOpen -and $script:actKind -notin 'media', 'notif', 'prog' -and $script:actKind -notlike 'ai-work-*')) { return }   # lock screen / a flash owns the notch (ongoing pills take the ball beside them)
   # nothing else live: the notch itself widens to show icon + message; the side ball only sits beside another activity
   if (-not $Persist -and -not $script:nOn -and (-not $script:actOpen -or $script:actKind -eq 'notif') -and -not @(Get-OngoingOrder).Count) { Show-NotifPill $img; return }
   if ($Persist) { $script:nPersist = $img } else { $img = Trim-Icon $img }
@@ -3924,7 +3930,8 @@ function Show-NotifBall($img, [switch]$Persist) { if (-not (On 'notifications'))
     foreach ($p in $SXp, $SYp) { (& $af NIconScale).BeginAnimation($p, (New-Keys @(@(0,0.6), @(380,1,$spring)))) }
     $nHold.Stop(); $nHold.Start(); return
   }
-  $rec = ($script:rec -and $recWin.IsVisible) -or ($script:actOpen -and ($script:actKind -in 'media', 'prog' -or $script:actKind -like 'ai-work-*'))   # hangs off an existing pill
+  $rec = ($script:rec -and $recWin.IsVisible) -or ($script:actOpen -and ($Keep -or $script:actKind -in 'media', 'prog' -or $script:actKind -like 'ai-work-*'))   # hangs off an existing pill
+  $script:nShownAt = Get-Date; $script:nTick = [bool]$Keep
   if (-not $rec) {
     # our pill stands in as the notch (WacOS's notch steps aside while actShown)
     $actPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, $null); $actPill.BeginAnimation([Windows.FrameworkElement]::HeightProperty, $null)
@@ -3954,17 +3961,28 @@ function Show-NotifBall($img, [switch]$Persist) { if (-not (On 'notifications'))
   $nHold.Stop(); if (-not $Persist) { $nHold.Start() }
 }
 function Hide-NotifBall {
+  $tick = $script:nTick; $script:nTick = $false
   if (-not $script:nOn) { return }
   $flow = New-Object Windows.Media.Animation.SineEase; $flow.EasingMode = 'EaseInOut'; $spring = New-Object Spring
   $out = New-Object Windows.Media.Animation.CubicEase; $out.EasingMode = 'EaseOut'
   $XP = [Windows.Media.TranslateTransform]::XProperty
-  $rec = ($script:rec -and $recWin.IsVisible) -or ($script:actOpen -and $script:actKind -eq 'media')
+  $rec = ($script:rec -and $recWin.IsVisible) -or ($script:actOpen -and ($tick -or $script:actKind -eq 'media'))
   $edge = if ($rec) { Get-NEdge } else { $islW / 2 }
   (& $af NIcon).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim (& $af NIcon).Opacity 0 160 0 $out))
   if ($rec) {
-    (& $af NBallMove).BeginAnimation($XP, (New-Keys @(@(0,(& $af NBallMove).X), @(440,($edge - $ballD / 2 - 2),$flow))))
-    foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) {
-      (& $af NBallScale).BeginAnimation($p, (New-Keys @(@(0,1), @(440,0.7,$flow)))) }
+    # suck-back, like a droplet into a big drop: a tiny pull away, then it accelerates in, stretching toward the pill
+    # (the goo neck re-forms by itself as it nears), is swallowed at the edge, and the pill's edge bulges once and settles
+    $in = New-Object Windows.Media.Animation.CubicEase; $in.EasingMode = 'EaseIn'
+    $x0 = (& $af NBallMove).X; $xe = $edge - $ballD * 0.15
+    (& $af NBallMove).BeginAnimation($XP, (New-Keys @(@(0,$x0), @(90,($x0 + 2),$out), @(400,$xe,$in))))
+    (& $af NBallScale).BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, (New-Keys @(@(0,1), @(90,0.96,$out), @(300,0.92,$in), @(400,0.5,$in))))
+    (& $af NBallScale).BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, (New-Keys @(@(0,1), @(90,1.03,$out), @(300,0.8,$in), @(400,0.35,$in))))
+    (& $af NBall).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,1), @(399,1), @(400,0))))
+    if (-not ($script:rec -and $recWin.IsVisible)) {
+      $pw = if ($script:actW) { $script:actW } else { $actPill.ActualWidth }; $bump = $ballD * 0.28; $px = (& $af ActPillMove).X
+      $actPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$actPill.ActualWidth), @(330,$pw), @(420,($pw + $bump),$out), @(900,$pw,$spring))))
+      (& $af ActPillMove).BeginAnimation($XP, (New-Keys @(@(0,$px), @(330,$px), @(420,($px + $bump / 2),$out), @(900,$px,$spring))))   # the bulge is on the right, where it landed
+    }
   } else {
     # join: the notch's edge stretches over the ball, then springs back to notch size
     $px = (& $af ActPillMove).X
@@ -3972,7 +3990,7 @@ function Hide-NotifBall {
     (& $af ActPillMove).BeginAnimation($XP, (New-Keys @(@(0,$px), @(380,0,$flow))))
     (& $af NBall).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,1), @(379,1), @(380,0))))
   }
-  $script:nEnd = New-Object Windows.Threading.DispatcherTimer; $script:nEnd.Interval = [TimeSpan]::FromMilliseconds($(if ($rec) { 470 } else { 920 }))
+  $script:nEnd = New-Object Windows.Threading.DispatcherTimer; $script:nEnd.Interval = [TimeSpan]::FromMilliseconds($(if ($rec) { 430 } else { 920 }))
   $script:nEnd.Add_Tick({
     $script:nEnd.Stop(); $script:nOn = $false; (& $af NBall).Visibility = 'Collapsed'
     if (-not $script:actOpen) { $script:actShown = $false }
@@ -4598,11 +4616,9 @@ if ($env:FAKELOCK_FNTEST) {
   }
   $fnx = New-Object Windows.Threading.DispatcherTimer; $fnx.Interval = [TimeSpan]::FromMilliseconds(100)
   $fnx.Add_Tick({ $script:fnN++; $n = $script:fnN; $send = { param($m) [void](New-Event -SourceIdentifier FakeLockFnKey -MessageData $m) }
-    switch ($n) { 5 { Unlock } 30 { $mdPoll.Stop(); $script:mdIcon = Get-AppIcon 'explorer.exe'; $script:mdPlaying = $true; Refresh-Ongoing }
-      60 { Show-AgentDone 'claude' } 100 { Write-Log "fn-test: still done? $($script:actKind)" }
-      120 { $mdPoll.Stop(); $script:progActive = $null; Show-AgentDone 'claude' } 140 { Show-AgentWorking (Get-WorkingAgent) }
-      260 { Write-Log 'fn-test: end'; [Environment]::Exit(0) } }
-    if ($n -in 50, 100, 160, 190) { Save-Fn ('f{0:d3}' -f $n) } })
+    switch ($n) { 5 { Unlock } 30 { Show-AgentDone 'claude' } 60 { Show-Caps $true } 76 { $fnx.Interval = [TimeSpan]::FromMilliseconds(40) } 110 { $fnx.Interval = [TimeSpan]::FromMilliseconds(100) }
+      140 { Write-Log 'fn-test: end'; [Environment]::Exit(0) } }
+    if ($n -ge 70 -and $n -le 108) { Save-Fn ('f{0:d3}' -f $n) } })
   $fnx.Start()
 }
 # self-test: FAKELOCK_PRIVTEST=1 recording with the mic dot, then camera, then off
