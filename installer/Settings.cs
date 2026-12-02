@@ -614,7 +614,7 @@ class SettingsUi
     }
 
     // ---------------- updates: GitHub Releases ----------------
-    TextBlock updText, updNotes; Button updBtn; string updUrl;
+    TextBlock updText, updNotes; Button updBtn; string updUrl, updSha;
     void BuildUpdates()
     {
         var p = Page("updates", 0xE895, "Updates", "Updates", "Get the newest FakeLock from GitHub.");
@@ -633,7 +633,7 @@ class SettingsUi
         if (version == "dev") { updText.Text = "Running from the source folder: update it with git pull, then run installer\\build.ps1."; updBtn.Visibility = Visibility.Collapsed; return; }
         updText.Text = "Checking for updates..."; updBtn.IsEnabled = false;
         Task.Run(() => {
-            string tag = null, notes = "", url = null, err = null;
+            string tag = null, notes = "", url = null, sha = null, err = null;
             try
             {
                 System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
@@ -643,7 +643,7 @@ class SettingsUi
                     var rel = json.Deserialize<Dictionary<string, object>>(wc.DownloadString("https://api.github.com/repos/lamjs06/FakeLock/releases/latest"));
                     tag = rel["tag_name"] as string; notes = rel.ContainsKey("body") ? rel["body"] as string ?? "" : "";
                     foreach (Dictionary<string, object> a in (System.Collections.ArrayList)rel["assets"])
-                        if (string.Equals(a["name"] as string, "FakeLock.exe", StringComparison.OrdinalIgnoreCase)) url = a["browser_download_url"] as string;
+                        if (string.Equals(a["name"] as string, "FakeLock.exe", StringComparison.OrdinalIgnoreCase)) { url = a["browser_download_url"] as string; sha = a.ContainsKey("digest") ? a["digest"] as string : null; }
                 }
             }
             catch (Exception e) { err = e.Message; }
@@ -653,7 +653,7 @@ class SettingsUi
                 if (err != null) { updText.Text = "Could not check: " + err; return; }
                 if (url == null || latest == null || cur == null || latest <= cur)
                 { updText.Text = "You have the latest version" + (tag != null ? " (" + tag + ")." : "."); updNotes.Text = ""; SetUpdBtn("Check again", () => CheckUpdate(), "Btn"); return; }
-                updUrl = url; updText.Text = "FakeLock " + tag + " is available.";
+                updUrl = url; updSha = sha; updText.Text = "FakeLock " + tag + " is available.";
                 updNotes.Text = Regex.Replace(notes, @"(?m)^#+\s*|\*\*|`|^>\s*|🤖.*$", "").Trim();
                 SetUpdBtn("Update now", () => InstallUpdate(), "Accent");
             }));
@@ -667,10 +667,23 @@ class SettingsUi
     void InstallUpdate()
     {
         updBtn.IsEnabled = false; updText.Text = "Downloading...";
-        string tmp = IOPath.Combine(IOPath.GetTempPath(), "FakeLock-update.exe"); string url = updUrl;
+        string tmp = IOPath.Combine(IOPath.GetTempPath(), "FakeLock-update.exe"); string url = updUrl, want = updSha;
         Task.Run(() => {
             string err = null;
-            try { using (var wc = new System.Net.WebClient()) { wc.Headers.Add("User-Agent", "FakeLock-Updater"); wc.DownloadFile(url, tmp); } }
+            try
+            {
+                using (var wc = new System.Net.WebClient()) { wc.Headers.Add("User-Agent", "FakeLock-Updater"); wc.DownloadFile(url, tmp); }
+                // verify the download against GitHub's published SHA-256 before running it (blocks a tampered release)
+                if (!string.IsNullOrEmpty(want))
+                {
+                    string got;
+                    using (var fs = File.OpenRead(tmp))
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                        got = "sha256:" + BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+                    if (!string.Equals(got, want.Trim(), StringComparison.OrdinalIgnoreCase))
+                    { try { File.Delete(tmp); } catch { } err = "Update rejected: checksum mismatch. Download does not match the published release."; }
+                }
+            }
             catch (Exception e) { err = e.Message; }
             win.Dispatcher.BeginInvoke(new Action(() => {
                 if (err != null) { updText.Text = "Download failed: " + err; updBtn.IsEnabled = true; return; }
