@@ -59,7 +59,7 @@ An iPhone-style setup card with a mirrored live camera preview. Look straight ah
 ### 5. Settings app
 Open **FakeLock** from the Start menu (or run `FakeLock.exe`) to change your name, profile picture, clock font, weight and colour, the password box style (Frosted / Clear / Dark) and your password; to set up, test or reset Face ID; and to switch each feature on or off (Face ID scan, live wallpaper, volume, now playing, earbuds, battery, Wi-Fi, progress, AI agents, notifications). Changes apply to the running FakeLock within a second.
 
-![Settings](assets/customise-panel.png)
+![FakeLock Settings app: Get started checklist](assets/settings-app.png)
 
 ### 6. Screen recorder
 Press **Ctrl + Alt + R** to record the screen with ffmpeg (hardware NVENC encoding). The notch shows a red dot and timer; click it or press the shortcut again to stop. Videos are saved to `Videos\Recordings`.
