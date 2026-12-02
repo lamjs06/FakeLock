@@ -1,4 +1,4 @@
-﻿// FakeLock Settings window (WPF, inside FakeLock.exe). Edits style.json, name.txt, avatar.jpg,
+// FakeLock Settings window (WPF, inside FakeLock.exe). Edits style.json, name.txt, avatar.jpg,
 // wallpaper.*, password.txt next to lock.ps1; the running lock.ps1 picks changes up within a second
 // (Sync-Settings). Face ID / lock actions go to it as one-word requests in request.txt.
 // C# 5 only (built with the .NET Framework csc).
@@ -549,6 +549,7 @@ class SettingsUi
         var c = Card(p, null);
         faceHint = AddRow(c, "Face ID", "Checking...", null, Icon(0xEB68, "#30D158")).Hint;
         AddRow(c, "Scan my face when the lock appears", "Off: click the notch to scan.", Switch(On("faceId"), s => { style["faceId"] = s.IsChecked == true; Save(); }), null);
+        AddRow(c, "Unlock as soon as my face matches", "Off: after the scan, press any key or click to open (like the iPhone).", Switch(On("faceAuto"), s => { style["faceAuto"] = s.IsChecked == true; Save(); }), null);
         c = Card(p, "Camera");
         camWrap = new WrapPanel(); camWrap.Children.Add(Tx("Looking for cameras...", 12, "#8E8E93")); AddBlock(c, "Webcam", camWrap);
         c = Card(p, "Manage");
@@ -584,6 +585,12 @@ class SettingsUi
         var c = Card(p, null);
         AddRow(c, "Dynamic Island", "Off hides the whole notch on the desktop. The lock screen keeps its own.", Switch(On("notch"), s => {
             style["notch"] = s.IsChecked == true; Save(); Say("Dynamic Island: " + (s.IsChecked == true ? "on" : "off")); }), Icon(0xE8A1, "#FFFFFF"));
+        // shape is read once at start, so FakeLock restarts to switch (in the background: nothing locks)
+        AddRow(c, "Island shape", "On: a floating pill just below the top edge, like the iPhone. Off: the notch hangs from the top edge. Both end at the same height, so neither covers more of your screen.",
+            Switch(style.ContainsKey("shape") && (style["shape"] as string) == "island", s => {
+                style["shape"] = s.IsChecked == true ? "island" : "notch"; Save();
+                if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); }
+                Say("Shape: " + (s.IsChecked == true ? "island" : "notch")); }), Icon(0xE91F, "#FFFFFF"));
         c = Card(p, "Live activities");
         object[][] feats = {
             new object[] { "volume", "Volume and brightness", "Level pills, Silent / Ring", 0xE767, "#0A84FF" },
