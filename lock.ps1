@@ -197,6 +197,9 @@ public static class WinL {
   // seconds since the last mouse / keyboard input (are you at the laptop?)
   [StructLayout(LayoutKind.Sequential)] struct LASTINPUT { public uint cb; public uint t; }
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUT li);
+  // seconds the PC was awake (stops counting while asleep / hibernated)
+  [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong t);
+  public static double AwakeSeconds() { ulong t; QueryUnbiasedInterruptTime(out t); return t / 1e7; }
   public static double IdleSeconds() { var li = new LASTINPUT(); li.cb = 8; GetLastInputInfo(ref li); return ((uint)Environment.TickCount - li.t) / 1000.0; }
   public static volatile bool VolChanged, VolMuted; public static volatile float VolLevel;
   static object volKeep, volCb;
@@ -215,6 +218,14 @@ public static class WinL {
       var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
       var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
       var v = (IAudioEndpointVolume)o; float f; v.GetMasterVolumeLevelScalar(out f); bool m; v.GetMute(out m); mute = m; return f;
+    } catch { return -1; }
+  }
+  // default microphone muted? 1 / 0, -1 when there is no mic (Lenovo's mic key mutes this endpoint)
+  public static int MicMuted() {
+    try {
+      var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(1, 1, out dev);
+      var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+      bool m; ((IAudioEndpointVolume)o).GetMute(out m); return m ? 1 : 0;
     } catch { return -1; }
   }
   // screen brightness from WMI events (laptop panel); -1 until the first change
@@ -721,9 +732,28 @@ $islWA = $islW; if ($isIsland) { $islW = [math]::Round($islH * 3.6); $islWA = $i
 # corners of a pill $h tall: the notch rounds only its bottom; the island rounds all four, fully round when compact
 function Get-PillR([double]$h, [double]$notchR) { if ($isIsland) { [math]::Min($h / 2, $islH * 1.05) } else { $notchR } }
 function New-PillCR([double]$r) { if ($isIsland) { New-Object Windows.CornerRadius $r } else { New-Object Windows.CornerRadius 0, 0, $r, $r } }
+# Add-NotchEars $pill: macOS notch ears, small concave fillets at both top corners so a notch shape flows
+# into the screen's top edge. They follow the pill's size, slide, opacity and visibility. Notch mode only.
+$earR = [math]::Round($islH * 0.28, 1)
+function Add-NotchEars($pill) {
+  if ($isIsland) { return }
+  $ears = foreach ($geo in "M0,0 L$earR,0 A$earR,$earR 0 0 0 0,$earR Z", "M$earR,0 L0,0 A$earR,$earR 0 0 1 $earR,$earR Z") {   # right ear, left ear
+    $e = New-Object Windows.Shapes.Path; $e.Data = [Windows.Media.Geometry]::Parse($geo); $e.Fill = [Windows.Media.Brushes]::Black
+    $e.Width = $earR; $e.Height = $earR; $e.HorizontalAlignment = 'Center'; $e.VerticalAlignment = 'Top'; $e.IsHitTestVisible = $false
+    $e.RenderTransform = $pill.RenderTransform   # rides along with the pill's slide / shake
+    [void]$e.SetBinding([Windows.UIElement]::OpacityProperty, (New-Object Windows.Data.Binding 'Opacity' -Property @{ Source = $pill }))
+    $kids = $pill.Parent.Children; $kids.Insert($kids.IndexOf($pill), $e); $e   # just under the pill (above any wallpaper)
+  }
+  $place = { param($s) $o = $s.ActualWidth + $earR; $l = $s.Tag
+    $l[0].Margin = New-Object Windows.Thickness ($o + $s.Margin.Left - $s.Margin.Right), $s.Margin.Top, 0, 0
+    $l[1].Margin = New-Object Windows.Thickness 0, $s.Margin.Top, ($o - $s.Margin.Left + $s.Margin.Right), 0
+    $v = if ($s.IsVisible -and $s.ActualWidth -gt 0) { 'Visible' } else { 'Hidden' }; foreach ($e in $l) { $e.Visibility = $v } }.GetNewClosure()
+  $pill.Tag = $ears; $pill.Add_SizeChanged({ & $place $this }.GetNewClosure()); $pill.Add_IsVisibleChanged({ & $place $this }.GetNewClosure())
+}
 $isl = & $f Island
 $isl.Width = $islW; $isl.Height = $islH
 $isl.CornerRadius = New-PillCR (Get-PillR $islH ($islH * 0.35)); $isl.Margin = New-Object Windows.Thickness 0, $islGap, 0, 0   # notch: square top, rounded bottom
+Add-NotchEars $isl
 (& $f IslandGrid).Margin = "$([int]($islH * 0.5)),0"
 # second ball: a little smaller than the notch is tall, a small gap off its right end
 $ballD = $islH * 0.92; $ballGap = $islH * 0.42; $ballTop = $islH * 0.04
@@ -764,7 +794,15 @@ function Load-Bitmap($path) {
   $b.BeginInit(); $b.CacheOption = 'OnLoad'; $b.CreateOptions = 'IgnoreImageCache'; $b.DecodePixelWidth = [int][Windows.SystemParameters]::PrimaryScreenWidth
   $b.UriSource = New-Object Uri $path; $b.EndInit(); $b.Freeze(); $b
 }
-if (Test-Path $img) { (& $f Bg).Source = Load-Bitmap $img }
+# crop around the center like the Windows desktop ("Fill") does: WPF's UniformToFill keeps the top-left and
+# cut a square picture's bottom off, so size the picture to cover the screen and center it with negative margins
+function Set-BgSource($src) {
+  $bg = & $f Bg; $bg.Source = $src; if (-not $src) { return }
+  $k = [math]::Max($W / $src.PixelWidth, $H / $src.PixelHeight); $cw = $src.PixelWidth * $k; $ch = $src.PixelHeight * $k
+  $bg.Stretch = 'Fill'; $bg.Width = $cw; $bg.Height = $ch
+  $bg.Margin = New-Object Windows.Thickness (-($cw - $W) / 2), (-($ch - $H) / 2), (-($cw - $W) / 2), (-($ch - $H) / 2)
+}
+if (Test-Path $img) { Set-BgSource (Load-Bitmap $img) }
 # Apply-Avatar: fills the round avatar with avatar.jpg, or falls back to a translucent circle
 # showing the initials of the display name.
 function Apply-Avatar {
@@ -968,7 +1006,7 @@ function Stop-Video {
       $s = [Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11
       $rtb = New-Object Windows.Media.Imaging.RenderTargetBitmap ([int]($W * $s)), ([int]($H * $s)), (96 * $s), (96 * $s), ([Windows.Media.PixelFormats]::Pbgra32)
       $rtb.Render($vid); $rtb.Freeze()
-      (& $f Bg).Source = $rtb; $script:imgStamp = $null   # next lock reloads the real still
+      Set-BgSource $rtb; $script:imgStamp = $null   # next lock reloads the real still
     } catch { Write-Log "video freeze failed: $_" }
   }
   $script:vidLive = $false
@@ -1449,7 +1487,7 @@ function Show-Lock([switch]$Instant) {
     if (Test-Path $img) {
       $stamp = "$img|$((Get-Item $img).LastWriteTimeUtc.Ticks)"   # path too: switching files must reload
       if ($stamp -ne $script:imgStamp) {
-        try { (& $f Bg).Source = Load-Bitmap $img; $script:imgStamp = $stamp } catch { Write-Log "wallpaper load failed: $_" }
+        try { Set-BgSource (Load-Bitmap $img); $script:imgStamp = $stamp } catch { Write-Log "wallpaper load failed: $_" }
       }
     }
   }
@@ -1880,10 +1918,11 @@ $keyTimer.Add_Tick({
   if ((On 'notch') -and ($script:actShown -or (-not $win.IsVisible -and -not $script:fsHidden))) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) }
   # WacOS re-shows its notch on focus changes, so keep it hidden every tick while ours is up
   if ($wantWac -ne $script:wacShown -or -not $wantWac) { [WinL]::WacNotch($wantWac); $script:wacShown = $wantWac }
-  # a 100 ms timer that missed 10 s+ means the PC slept: wake up on the lock screen
-  $now = Get-Date
-  if ($script:lastTick -and ($now - $script:lastTick).TotalSeconds -gt 10 -and -not $win.IsVisible -and (On 'lockScreen')) { Write-Log 'woke from sleep'; Show-Lock }
-  $script:lastTick = $now
+  # wall clock ran 10 s+ ahead of awake time = the PC really slept: wake up on the lock screen
+  # (a plain timer gap also fires when the UI thread stalls, e.g. under a fullscreen game)
+  $now = Get-Date; $awake = [WinL]::AwakeSeconds()
+  if ($script:lastTick -and (($now - $script:lastTick).TotalSeconds - ($awake - $script:lastAwake)) -gt 10 -and -not $win.IsVisible -and (On 'lockScreen')) { Write-Log 'woke from sleep'; Show-Lock }
+  $script:lastTick = $now; $script:lastAwake = $awake
   Face-Poll
   # Ctrl+Alt+R, or the "Screen Recording" shortcut (it drops a rec.toggle file here)
   $toggleFile = Join-Path $PSScriptRoot 'rec.toggle'
@@ -1911,7 +1950,7 @@ $keyTimer.Start()
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True"
         ShowInTaskbar="False" ShowActivated="False" ResizeMode="NoResize">
-  <Border Name="RecPill" Background="Black" HorizontalAlignment="Center" VerticalAlignment="Top" Cursor="Hand">
+  <Grid><Border Name="RecPill" Background="Black" HorizontalAlignment="Center" VerticalAlignment="Top" Cursor="Hand">
     <Grid Name="RecGrid">
       <Ellipse Name="RecDot" Fill="#FF3B30" HorizontalAlignment="Left" VerticalAlignment="Center"/>
       <TextBlock Name="RecTime" Text="0:00" Foreground="White" FontWeight="SemiBold"
@@ -1920,17 +1959,17 @@ $keyTimer.Start()
                  FontFamily="SF Pro Text, Segoe UI" HorizontalAlignment="Right" VerticalAlignment="Center"/>
       <Ellipse Name="RecPriv" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False"/>
     </Grid>
-  </Border>
+  </Border></Grid>
 </Window>
 '@
-$recWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $recXaml))
+$recWin =[Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $recXaml))
 $rf = { param($n) $recWin.FindName($n) }
-$recPill = & $rf RecPill
+$recPill = & $rf RecPill; Add-NotchEars $recPill
 # The pill is wider than the WacOS notch and the dot / timer sit in the "ears" on either side, outside
 # the area the WacOS notch covers, so they stay visible even if that notch pops in front for a moment.
 $recW = $islWA * 1.5
 $ear = ($recW - $islW) / 2
-$recWin.Width = $recW * 1.1 + 8; $recWin.Height = $islH * 1.4; $recWin.Top = $islGap; $recWin.Left = ($W - $recWin.Width) / 2   # room for the spring overshoot
+$recWin.Width = $recW * 1.1 + 8 + $islH; $recWin.Height = $islH * 1.4; $recWin.Top = $islGap; $recWin.Left = ($W - $recWin.Width) / 2   # room for the spring overshoot
 $recPill.Width = $islW; $recPill.Height = $islH; $r2 = Get-PillR $islH ($islH * 0.35); $recPill.CornerRadius = New-PillCR $r2   # numbers, not text: "13.2" breaks with comma-decimal locales
 (& $rf RecGrid).Margin = '0'
 $dotD = $islH * 0.3
@@ -2149,6 +2188,7 @@ $bi78 = $ballD * 0.78; (& $af ActBallLIcon).Clip = New-Object Windows.Media.Rect
 $actPill.Add_SizeChanged({ $r = Get-PillR $actPill.ActualHeight ([math]::Min($actPill.ActualHeight * 0.42, $islH * 0.95)); $actPill.CornerRadius = New-PillCR $r
   if ($script:nOn -and -not ($script:rec -and $recWin.IsVisible) -and $script:nShownAt -and ((Get-Date) - $script:nShownAt).TotalMilliseconds -gt 650) {
     $nm = & $af NBallMove; $nm.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null); $nm.X = $actPill.ActualWidth / 2 + (& $af ActPillMove).X + $ballGap + $ballD / 2 } })
+Add-NotchEars $actPill
 $actWin.Add_SourceInitialized({ [WinL]::NoActivate((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) })
 $script:actOpen = $false; $script:actKind = ''; $script:actBall = $false; $script:actShown = $false
 # the window stays shown (empty and click-through): a freshly shown window misses its first frames
@@ -3329,6 +3369,25 @@ function Show-Silent([bool]$muted) { if (-not (On 'volume')) { return };
     $rt.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, (New-Keys $k))
   } 1500
 }
+# Lenovo camera key / mic key: a pill like Silent / Ring (their own pop-ups don't show under WacOS)
+function Show-CamSwitch([bool]$on) { if (-not (On 'keyboard')) { return }
+  $script:csOn = $on
+  Show-Activity $(if ($on) { 'cam-on' } else { 'cam-off' }) ($islWA * 1.4) $islH {
+    param($b); $col = if ($script:csOn) { '#30D158' } else { '#FF453A' }
+    New-ActRow $b ([string][char]0xE722) $col (New-ActText $(if ($script:csOn) { 'Camera On' } else { 'Camera Off' }) $col)
+  } 1500
+}
+function Show-MicMute([bool]$muted) { if (-not (On 'volume')) { return }
+  $script:mmMuted = $muted
+  Show-Activity $(if ($muted) { 'mic-off' } else { 'mic-on' }) ($islWA * 1.4) $islH {
+    param($b); $col = if ($script:mmMuted) { '#FF453A' } else { '#FFFFFF' }
+    New-ActRow $b $(if ($script:mmMuted) { [string][char]0xF781 } else { [string][char]0xE720 }) $col (New-ActText $(if ($script:mmMuted) { 'Mic Off' } else { 'Mic On' }) $col)
+  } 1500
+}
+$script:micLast = [WinL]::MicMuted()
+$micT = New-Object Windows.Threading.DispatcherTimer; $micT.Interval = [TimeSpan]::FromMilliseconds(300)
+$micT.Add_Tick({ $m = [WinL]::MicMuted(); if ($m -ge 0 -and $script:micLast -ge 0 -and $m -ne $script:micLast) { Write-Log "mic mute: $m"; if (-not $script:fsHidden) { Show-MicMute ($m -eq 1) } }; $script:micLast = $m })
+$micT.Start()
 # input language: whenever the input changes (English <-> Pinyin, Pinyin's 中/英 mode, any other layout) the notch
 # springs open into a pill: a rounded-square glyph on the left (macOS input-menu style), the input's name on the right.
 # Switching again while it is open rolls the glyph (old up and out, new up from below) and cross-fades the name.
@@ -3509,6 +3568,7 @@ $pmT.Add_Tick({
       $k = if ($null -ne $ev.MessageData) { [int]$ev.MessageData } else { [int]$ev.SourceEventArgs.NewEvent.CimInstanceProperties['PressTypeDataVal'].Value }   # MessageData = self-test
       Write-Log "fn key: $k"
       if ($k -eq 16) { Switch-Refresh }
+      elseif ($k -in 12, 13 -and -not $script:fsHidden) { Show-CamSwitch ($k -eq 12) }   # Fn camera key: 12 = on, 13 = off (checked on the laptop)
       elseif ($k -in 2, 3 -and -not $script:fsHidden) { Show-FnLock ($k -eq 3) }   # Fn+Esc: 3 = top row types F1-F12, 2 = shortcuts (checked on the keyboard)
       elseif ($k -ge 32 -and $k -le 37 -and -not $script:fsHidden) { Show-KbLight ($k - 31) }
     } catch { Write-Log "fn key event: $_" }
@@ -3638,7 +3698,7 @@ $vpnMark.Foreground = New-Brush '#30D158'; $vpnMark.HorizontalAlignment = 'Left'
 $vpnMark.Margin = New-Object Windows.Thickness ($islH * 0.3), 0, 0, 0; $vpnMark.Visibility = 'Collapsed'; [void]$privDot.Parent.Children.Add($vpnMark)
 function Update-VpnMark { $on = $script:vpnOn -and -not $win.IsVisible -and -not $script:actOpen -and (On 'network')
   $v = if ($on) { 'Visible' } else { 'Collapsed' }; if ($vpnMark.Visibility -ne $v) { $vpnMark.Visibility = $v; Write-Log "vpn mark: $v" } }
-$privDot.Margin = New-Object Windows.Thickness 0, (($islH - $pvD) / 2), ($islH * 0.13), 0; $recPriv.Margin = New-Object Windows.Thickness 0, 0, ($islH * 0.12), 0
+$privDot.Margin = New-Object Windows.Thickness 0, (($islH - $pvD) / 2), ($islH * 0.42), 0   # inset like macOS, clear of the rounded corner; $recPriv.Margin = New-Object Windows.Thickness 0, 0, ($islH * 0.12), 0
 # Get-CapInUse 'webcam'|'microphone': apps using the camera / mic right now, read from Windows' privacy
 # consent store (start time set, no stop time). Drives the privacy dot in the notch.
 function Get-CapInUse([string]$cap) {
@@ -3669,8 +3729,8 @@ function Update-PrivDot {
   foreach ($d in $privDot, $recPriv) {
     if ($col) {
       $d.Fill = New-Brush $col; $d.Visibility = 'Visible'
-      $d.RenderTransformOrigin = New-Object Windows.Point 0.5, 0.5; $st = New-Object Windows.Media.ScaleTransform 0, 0; $d.RenderTransform = $st
-      foreach ($pp in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $st.BeginAnimation($pp, (New-Keys @(@(0,0), @(420,1,$sp)))) }
+      $d.RenderTransform = $null   # macOS: the dot fades in, no pop
+      $d.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation 0, 1, ([TimeSpan]::FromMilliseconds(300))))
     } else { $d.Visibility = 'Collapsed' }
   }
   Write-Log "privacy dot: $(if ($col) { $col } else { 'off' })"
@@ -4830,6 +4890,18 @@ if ($env:FAKELOCK_RECTEST) {
     if ($script:rtN -eq 8) { Write-Log 'rec-test: done'; [Environment]::Exit(0) }
   })
   $rt.Start()
+}
+# display scale / resolution changed: powershell.exe keeps the DPI it started with, so every size and the
+# notch's centre go stale (the notch sat off-centre). Restart into a fresh copy once things settle and
+# we're unlocked; the new copy waits on the mutex until this one has gone.
+$script:dispT = New-Object Windows.Threading.DispatcherTimer; $script:dispT.Interval = [TimeSpan]::FromSeconds(2)
+$script:dispT.Add_Tick({
+  if ($win.IsVisible) { return }   # locked: retry after unlock
+  $this.Stop(); Write-Log 'display changed: restarting for the new scale'
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`""
+  [Environment]::Exit(0) })
+if (-not ($env:FAKELOCK_PRIVTEST -or $env:FAKELOCK_NOTCHTEST)) {
+  [Microsoft.Win32.SystemEvents]::add_DisplaySettingsChanged({ $win.Dispatcher.BeginInvoke([Action]{ $script:dispT.Stop(); $script:dispT.Start() }) | Out-Null })
 }
 [Windows.Threading.Dispatcher]::Run()
 

@@ -87,7 +87,7 @@ Shows when a CLI coding agent (e.g. Claude Code) is working, needs your approval
 ![AI agent working pill in the notch](assets/ai-agent-status.png)
 
 ### 11. Earbuds and devices
-Bluetooth earbuds show a turning earbuds image and a battery ring when they connect; phones show a connected / disconnected pill.
+Bluetooth earbuds show a turning earbuds image and a battery ring when they connect.
 
 ![Earbuds connected with battery ring](assets/earbuds-battery.png)
 
@@ -175,7 +175,7 @@ powershell -ExecutionPolicy Bypass -File .\fix.ps1
 4. **Unlock with Face ID:** the scan starts when the lock appears. After the green tick, press any key or click. If it gives up, click the notch (or the hint) to scan again.
 5. **Settings:** open **FakeLock** from the Start menu. From source, build it with `installer\build.ps1` and run the `FakeLock.exe` it puts next to `lock.ps1`. Choices are saved to `style.json`. Put `avatar.jpg`, `wallpaper.jpg` or `wallpaper.mp4` next to `lock.ps1` to use your own pictures; `name.txt` holds the shown name.
 6. **Record the screen:** **Ctrl + Alt + R** to start and stop, or click the red pill to stop. A desktop shortcut to `record-toggle.vbs` also toggles recording.
-7. **Live activities:** nothing to do — pills appear on their own while unlocked. When several things run at once (e.g. music and a download), click the small side ball to swap which one sits in the notch.
+7. **Live activities:** nothing to do — pills appear on their own while unlocked. When several things run at once (e.g. music and a download), click the small side ball to swap which one sits in the notch. Click the pill itself to jump to the app behind it: an AI agent opens Claude (or its terminal), a download brings up its browser, Quick Share opens Quick Share.
 8. **AI agent status (optional):** FakeLock watches `agents\<name>.state` files containing `working`, `approval`, `input` or `done`. For Claude Code, add hooks to `~/.claude/settings.json` that write those words, replacing `C:/path/to/FakeLock` with your folder:
 
    ```json
