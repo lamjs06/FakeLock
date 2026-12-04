@@ -73,7 +73,7 @@ public static class FaceCam {
       var frame = enroll ? new byte[FW * FH] : raw;
       if (enroll) { lock (PreviewLock) Preview = new byte[raw.Length]; }
       var samples = new List<float[]>(); var centre = new List<float[]>();
-      double c0x = 0, c0y = 0, c0w = 0; var perDir = new int[4]; int lastTake = 0;
+      double c0x = 0, c0y = 0, c0w = 0, sx = 0, sy = 0; var perDir = new int[4]; int lastTake = 0;
       int faceFrames = 0, good = 0, n = 0;
       while (!stop) {
         int got = 0;
@@ -105,21 +105,25 @@ public static class FaceCam {
           }
           // then move the head up / right / down / left (2D: the face moves in the picture); mirror x so
           // "right" is right as you see yourself in the preview
-          double dx = -(cx - c0x) / c0w, dy = (cy - c0y) / c0w;
+          // a nod or a turn in place only shifts the face box a little: smooth out the jitter and take small moves
+          sx = sx == 0 ? cx : sx * 0.5 + cx * 0.5; sy = sy == 0 ? cy : sy * 0.5 + cy * 0.5;
+          double dx = -(sx - c0x) / c0w, dy = (sy - c0y) / c0w;
           int dir = -1;
-          if (Math.Abs(dy) >= Math.Abs(dx)) { if (dy < -0.13) dir = 0; else if (dy > 0.13) dir = 2; }
-          else { if (dx > 0.16) dir = 1; else if (dx < -0.16) dir = 3; }
+          if (Math.Abs(dy) >= Math.Abs(dx)) { if (dy < -0.055) dir = 0; else if (dy > 0.055) dir = 2; }
+          else { if (dx > 0.065) dir = 1; else if (dx < -0.065) dir = 3; }
           if (dir >= 0 && perDir[dir] < 2 && n - lastTake >= 2) { samples.Add(h); perDir[dir]++; lastTake = n; Dirs |= 1 << dir; }
           if (Dirs == 15) { Save(samples, centre); State = 5; break; }
           continue;
         }
         faceFrames++; if (faceFrames == 1) { LastDesc = null; lastBest = double.MaxValue; }
-        double best = double.MaxValue;
-        foreach (var rf in refs) best = Math.Min(best, Chi2(h, rf));
+        double best = double.MaxValue, bestBase = double.MaxValue;
+        for (int i = 0; i < refs.Count; i++) { double d = Chi2(h, refs[i]); best = Math.Min(best, d); if (i < baseCount) bestBase = d < bestBase ? d : bestBase; }
         LastDist = best;
         if (LastDesc == null || best < lastBest) { LastDesc = h; lastBest = best; }   // closest frame this try (for LearnLast)
-        good = best < Threshold ? good + 1 : 0;
-        if (good >= 2) { if (best > Threshold * 0.55) Learn(h); State = 3; break; }   // matched but looked a bit different: learn it          // two frames in a row agree -> unlock
+        // only your face: close to the looks (STRICT x threshold) AND still near the setup samples themselves,
+        // so learned looks can never walk the match over to someone else
+        good = best < Threshold * STRICT && bestBase < Threshold ? good + 1 : 0;
+        if (good >= 3) { if (best < Threshold * 0.6 && best > Threshold * 0.35) Learn(h); State = 3; break; }   // three frames in a row agree -> unlock; learn only clearly-you looks
         if (faceFrames >= 25) { State = 4; break; }   // ~2.5 s of a face that isn't you -> fail
       }
     } catch (Exception ex) { State = 9; Error = ex.GetBaseException().Message; }
@@ -200,6 +204,7 @@ public static class FaceCam {
     Write();
     LastDist = mean;
   }
+  const double STRICT = 0.8;   // match limit as a share of the setup threshold (1.0 let other people in)
   const double MAGIC = -2.0;   // v2 header (v1 files started with the threshold, always positive)
   static readonly List<float[]> learned = new List<float[]>(); static int baseCount;
   public static float[] LastDesc; static double lastBest = double.MaxValue;
@@ -224,7 +229,7 @@ public static class FaceCam {
   // you typed the password right after Face ID missed: that missed face was you, learn it (Apple does the same)
   public static bool LearnLast() {
     var h = LastDesc; if (h == null || refs.Count == 0) return false;
-    if (lastBest > Threshold * 2.2) return false;   // far off (someone else / bad frame): don't
+    if (lastBest > Threshold * 1.1) return false;   // not close to you (someone else / bad frame): don't (2.2 taught it strangers)
     Learn(h); LastDesc = null; return true;
   }
   public static bool NeedsSetup { get { if (!File.Exists(DataFile)) return true; try { using (var r = new BinaryReader(File.OpenRead(DataFile))) return r.ReadDouble() != MAGIC; } catch { return true; } } }
@@ -239,6 +244,10 @@ public static class FaceCam {
       Threshold = r.ReadDouble(); baseCount = r.ReadInt32(); int nl = r.ReadInt32(), len = r.ReadInt32();
       for (int i = 0; i < baseCount + nl; i++) { var v = new float[len]; for (int k = 0; k < len; k++) v[k] = r.ReadSingle(); refs.Add(v); if (i >= baseCount) learned.Add(v); }
     }
+    // drop learned looks that drifted away from the setup face (the old loose learning took in other people)
+    int before = learned.Count;
+    learned.RemoveAll(v => { double b = double.MaxValue; for (int i = 0; i < baseCount; i++) b = Math.Min(b, Chi2(v, refs[i])); return b > Threshold * 0.8; });
+    if (learned.Count != before) { refs.RemoveRange(baseCount, refs.Count - baseCount); refs.AddRange(learned); try { Write(); } catch { } }
     return refs.Count > 0;
   }
 }

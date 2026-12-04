@@ -52,7 +52,7 @@ The notch opens into a card and scans with your webcam: a grey face turns into a
 ![Face ID scanning card in the notch](assets/face-id-scan.png)
 
 ### 4. Face ID setup
-An iPhone-style setup card with a mirrored live camera preview. Look straight ahead, then move your head up, right, down and left to fill the 48-tick ring.
+An iPhone-style setup card with a mirrored live camera preview. Look straight ahead, then nod and turn your head (up, right, down, left); each direction lights one of the four blue arcs round your face. (The screenshot below shows the older tick ring.)
 
 ![Face ID setup card with live preview and progress ticks](assets/face-id-setup.png)
 
@@ -100,6 +100,27 @@ New notifications bud a small ball off the notch with the app's icon. Other pill
 ![Notification ball beside the notch](assets/notification-ball.png)
 
 ![More notch activities: copied, language, battery, Wi-Fi](assets/notch-activities.png)
+
+### 13. Synced lyrics
+Turn on the lyrics button in the expanded player and the music pill shows the current line, rolling to the next one in time with the song. The pill grows to fit the line (up to a set width) and long lines scroll and fade under the visualizer. Lyrics come from Better Lyrics, NetEase and LRCLIB, in the song's own language, and are cached in `lyrics\`. The album cover replaces the app icon, and clicking it (or double-clicking the pill) opens the player app.
+
+![Lyrics rolling in the music pill](assets/lyrics-pill.png)
+
+### 14. Timer
+Right-click the notch to set a timer on an iPhone-style minute ruler (scroll or drag, with the picker's tick sound), then **Start Timer**. The pill shows a draining orange ring and the time left; hover for pause and cancel. When it ends, "Done" takes the centre and chimes until you stop it.
+
+![Timer setter: minute ruler, Start Timer and 15:00](assets/timer-setter.png)
+
+![Running timer in the notch](assets/notch-timer.png)
+
+![Expanded timer with pause and cancel](assets/timer-expanded.png)
+
+### 15. Live activities on the lock screen
+Whatever is running (timer, music, Claude Code, downloads) shows as cards under the clock, newest first: a frosted player with cover, progress, controls and the current lyric, and solid cards for the timer and Claude. The buttons work without unlocking and typing still goes to the password box.
+
+![Timer and Claude Code cards on the lock screen](assets/lock-live-activities.png)
+
+> Several activities at once: the newest one is the main pill and older ones ride beside it as balls; scroll on the notch to cycle through them.
 
 ---
 

@@ -24,6 +24,9 @@ wallpaper.mp4
 # live Claude Code / Gemini CLI state + usage snapshot
 agents/*.state
 agents/*.json
+agents/*.doing
+# downloaded lyrics cache (and the lyrics on/off switch)
+lyrics/
 
 # ---- Private notes and tool caches ----
 HANDOFF.md
@@ -57,6 +60,8 @@ __pycache__/
 *.wav
 # small notification sound the app plays
 !agents/chime.wav
+# the timer ruler's tick
+!tick.wav
 
 # ---- Personal screenshots / likeness ----
 # notch-concentric.png shows a real chat contact's name; promo/app/public holds your avatar,
