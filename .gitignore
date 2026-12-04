@@ -60,6 +60,7 @@ __pycache__/
 *.wav
 # small notification sound the app plays
 !agents/chime.wav
+!agents/timer-alert.wav
 # the timer ruler's tick
 !tick.wav
 

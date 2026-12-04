@@ -3022,6 +3022,8 @@ $pgPoll.Start()
 # ----- timer: FakeLock's own countdown in the notch -----
 # Right-click the notch to set it (scroll = minutes, Start), hover for pause / cancel. When it runs out the
 # pill comes to the centre with "Done" and chimes until you stop it (or 60 s pass).
+# alert when it runs out: your own timer-alert.wav next to lock.ps1 wins, else the built-in radar-style one
+$tmAlert = $null; foreach ($af2 in (Join-Path $PSScriptRoot 'timer-alert.wav'), (Join-Path $PSScriptRoot 'agents\timer-alert.wav')) { if (Test-Path $af2) { $tmAlert = New-Object System.Media.SoundPlayer $af2; $tmAlert.Load(); break } }
 $script:tm = $null; $tmOrange = '#FF9F0A'; $script:tmSetMin = 15; $script:tmWh = 0
 function Format-Timer([double]$s) { $s = [math]::Max(0, [math]::Ceiling($s)); $h = [math]::Floor($s / 3600); $m = [math]::Floor(($s % 3600) / 60); $x = $s % 60
   if ($h) { '{0}:{1:00}:{2:00}' -f $h, $m, $x } else { '{0}:{1:00}' -f $m, $x } }
@@ -3033,7 +3035,7 @@ function Start-NotchTimer([int]$secs) {
 function Switch-TimerPause { $t = $script:tm; if (-not $t) { return }; if ($t.Done) { Stop-NotchTimer; return }
   if ($t.Paused) { $t.End = (Get-Date).AddSeconds($t.Left); $t.Paused = $false } else { $t.Left = ($t.End - (Get-Date)).TotalSeconds; $t.Paused = $true }
   Update-TimerUi }
-function Stop-NotchTimer { if (-not $script:tm) { return }; $script:tm = $null; Write-Log 'timer: stopped'
+function Stop-NotchTimer { if (-not $script:tm) { return }; $script:tm = $null; Write-Log 'timer: stopped'; if ($tmAlert) { $tmAlert.Stop() }
   if ($script:actKind -in 'timer', 'timer-x') { Close-Activity } else { Refresh-Ongoing } }
 function Update-TimerUi {
   $t = $script:tm; if (-not $t) { return }; $left = Get-TimerLeft; $txt = if ($t.Done) { 'Done' } else { Format-Timer $left }
@@ -3153,7 +3155,7 @@ $tmTick.Add_Tick({
   }
   if ($t -and $t.Done) {
     if (((Get-Date) - $t.DoneAt).TotalSeconds -gt 60) { Stop-NotchTimer; return }
-    if (((Get-Date) - $script:tmChimeAt).TotalSeconds -ge 2.5) { $script:tmChimeAt = Get-Date; Play-Chime }
+    if (((Get-Date) - $script:tmChimeAt).TotalSeconds -ge 2.4) { $script:tmChimeAt = Get-Date; if ($tmAlert) { $tmAlert.Play() } else { Play-Chime } }
     $o = 0.45 + 0.55 * [math]::Abs([math]::Cos(((Get-Date) - $t.DoneAt).TotalSeconds * 2.5)); foreach ($u in $script:tmUi, $script:tmX) { if ($u) { $u.T.Opacity = $o } }
   }
   if ($script:tmUi -or $script:tmX) { Update-TimerUi } }); $tmTick.Start()# ----- lock screen live activities: dark glass cards under the clock (timer, music, AI agent, progress) -----
