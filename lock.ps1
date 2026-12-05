@@ -169,7 +169,7 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
           <Rectangle Name="BoxTint"/>
           <TextBlock Name="Hint" Text="Enter Password" Foreground="#B3FFFFFF" FontSize="12"
                      FontFamily="SF Pro Text, Segoe UI" VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False"/>
-          <PasswordBox Name="Pwd" Background="Transparent" BorderThickness="0" Foreground="White"
+          <PasswordBox Name="Pwd" AutomationProperties.Name="Password" Background="Transparent" BorderThickness="0" Foreground="White"
                        CaretBrush="White" FontSize="12" VerticalContentAlignment="Center" Padding="8,0"/>
         </Grid>
       </Border>
@@ -397,7 +397,7 @@ if ($mbr -gt 0.01 -and $mbr -lt 0.1) { $islH = $H * $mbr; $islH2 = $islH * 1.257
 # top edge and the same gap above the menu bar's bottom edge, so it sits inside the bar (no screen space lost).
 # Every pill then rounds all four corners. FAKELOCK_SHAPE overrides it for tests.
 $shape = $env:FAKELOCK_SHAPE
-if (-not $shape) { try { $shape = (Get-Content (Join-Path $PSScriptRoot 'style.json') -Raw | ConvertFrom-Json).shape } catch { } }
+if (-not $shape) { try { $shape = (Get-Content (Join-Path $PSScriptRoot 'style.json') -Raw -ErrorAction Stop | ConvertFrom-Json).shape } catch { if (Test-Path (Join-Path $PSScriptRoot 'style.json')) { Write-Log "style.json shape unreadable: $_" } } }
 $isIsland = $shape -eq 'island'
 # island: the same gap above and below, so the pill floats inside the menu bar and never touches the window under it
 $islGap = if ($isIsland) { [math]::Round($islH * 0.11) } else { 0 }
@@ -751,7 +751,11 @@ $pw.Add_PasswordChanged({
 })
 # New-Anim from to ms [begin] [ease]: one DoubleAnimation from -> to over <ms>, starting after <begin> ms.
 # Returns the animation; the caller starts it with BeginAnimation(property, anim).
+# Windows "Animation effects" off (or FAKELOCK_NOMOTION): these jump straight to their end value; start delays
+# are kept so sequences stay in order. shortcut: the per-frame springs (Spring/SpringPop, liquid balls) still move.
+$script:motion = [Windows.SystemParameters]::ClientAreaAnimation -and -not $env:FAKELOCK_NOMOTION
 function New-Anim($from, $to, $ms, $begin = 0, $ease = $null) {
+  if (-not $script:motion) { $ms = 0 }
   $a = New-Object Windows.Media.Animation.DoubleAnimation $from, $to, ([TimeSpan]::FromMilliseconds($ms))
   $a.BeginTime = [TimeSpan]::FromMilliseconds($begin)
   if ($ease) { $a.EasingFunction = $ease }
@@ -761,7 +765,10 @@ function New-Anim($from, $to, $ms, $begin = 0, $ease = $null) {
 function New-Keys($frames) {
   $a = New-Object Windows.Media.Animation.DoubleAnimationUsingKeyFrames
   foreach ($k in $frames) {
-    $kf = New-Object Windows.Media.Animation.EasingDoubleKeyFrame ([double]$k[1]), ([Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds($k[0])))
+    $kt = [Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds($k[0]))
+    # no motion: step to each value at its time (holds such as "show Saved, then hide" keep their timing)
+    if (-not $script:motion) { [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.DiscreteDoubleKeyFrame ([double]$k[1]), $kt)); continue }
+    $kf = New-Object Windows.Media.Animation.EasingDoubleKeyFrame ([double]$k[1]), $kt
     if ($k.Count -gt 2) { $kf.EasingFunction = $k[2] }
     [void]$a.KeyFrames.Add($kf)
   }
@@ -2369,7 +2376,7 @@ function Show-AgentApproval([string]$name, [string]$text = 'Needs approval', [st
 # a premium chime when an agent needs you; if you're away (no input for 45 s) it calls again every 30 s,
 # at most 5 more times, then stops for good
 $chimePath = Join-Path $PSScriptRoot 'agents\chime.wav'
-$script:chime = $null; try { if (Test-Path $chimePath) { $script:chime = New-Object System.Media.SoundPlayer $chimePath; $script:chime.Load() } } catch { }
+$script:chime = $null; try { if (Test-Path $chimePath) { $script:chime = New-Object System.Media.SoundPlayer $chimePath; $script:chime.Load() } } catch { Write-Log "chime.wav not loaded: $_" }
 # one chime per moment: Claude Code's hook and the Claude app's own notification both report the same finish
 function Play-Chime { if ($env:FAKELOCK_AUDIT) { return }
   if ($script:chimeAt -and ((Get-Date) - $script:chimeAt).TotalSeconds -lt 8) { return }; $script:chimeAt = Get-Date
@@ -4384,7 +4391,7 @@ $privT.Add_Tick({ try { $script:privCam = @(Get-CapInUse 'webcam').Count -gt 0; 
 $privT.Start()
 # Buds: your earbuds photo on the left (turns gently, like the reference), a battery ring on the right with the % on top
 $budsImg = $null
-try { $p = Join-Path $PSScriptRoot 'buds.png'; if (Test-Path $p) { $budsImg = Load-Bitmap $p } } catch { }
+try { $p = Join-Path $PSScriptRoot 'buds.png'; if (Test-Path $p) { $budsImg = Load-Bitmap $p } } catch { Write-Log "buds.png not loaded: $_" }
 # 3D case animation (lid opens, buds lift out), frames cut from your clip; loaded on first use
 $script:budsFrames = $null
 function Get-BudsFrames {
