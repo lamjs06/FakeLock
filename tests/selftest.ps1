@@ -3,7 +3,8 @@
 #   powershell -ExecutionPolicy Bypass -File .\tests\selftest.ps1 TEST ACTTEST    # any FAKELOCK_<name> switches
 # Each test shows the lock screen. The running FakeLock holds the one-copy mutex, so stop it first
 # (not while recording); start it again with:  schtasks /run /tn FakeLock
-param([string[]]$Tests = @('AUDIT'), [int]$TimeoutSec = 120)
+# a full AUDIT walk takes about 8 minutes; most other tests finish in under 1
+param([string[]]$Tests = @('AUDIT'), [int]$TimeoutSec = 600)
 $root = Split-Path $PSScriptRoot -Parent
 $lock = Join-Path $root 'lock.ps1'; $log = Join-Path $root 'log.txt'
 
@@ -16,10 +17,15 @@ foreach ($t in $Tests) {
   $before = if (Test-Path $log) { @(Get-Content $log).Count } else { 0 }
   $psi = New-Object Diagnostics.ProcessStartInfo 'powershell.exe', "-NoProfile -STA -ExecutionPolicy Bypass -File `"$lock`""
   $psi.UseShellExecute = $false; $psi.EnvironmentVariables[$name] = '1'
+  # a private Quick Share log the Quick Share steps write to (Write-Qs). Created empty before start: WinL's probe
+  # begins at the file's end, so a file made by the first write would skip that first line.
+  $qsLog = Join-Path $env:TEMP "fakelock-qs-$name.log"; Set-Content $qsLog '' -NoNewline
+  $psi.EnvironmentVariables['FAKELOCK_QSLOG'] = $qsLog
   $p = [Diagnostics.Process]::Start($psi)
   $done = $p.WaitForExit($TimeoutSec * 1000)
-  if (-not $done) { try { $p.Kill() } catch { } }
-  $new = if (Test-Path $log) { @(Get-Content $log | Select-Object -Skip $before) } else { @() }
+  if (-not $done) { try { $p.Kill() } catch { Write-Host "       could not stop the timed-out run: $_" } }
+  $all = if (Test-Path $log) { @(Get-Content $log) } else { @() }
+  $new = if ($all.Count -ge $before) { @($all | Select-Object -Skip $before) } else { $all }   # lock.ps1 rotated the log at start
   $bad = @($new | Where-Object { $_ -match 'FAIL|error|exception|unavailable' })
   $ok = $done -and $p.ExitCode -eq 0 -and $bad.Count -eq 0
   if (-not $ok) { $failed++ }

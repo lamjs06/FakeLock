@@ -12,7 +12,8 @@ using System.Threading;
 using Windows.AI.MachineLearning;
 
 public static class FaceCam {
-  // 0 off, 1 looking (no face), 2 face seen (comparing), 3 match, 4 no match, 5 enrolled, 9 error
+  // State: what the camera thread is doing; lock.ps1's Face-Poll / Enroll-Poll read it every 100 ms
+  public const int Off = 0, Looking = 1, Comparing = 2, Matched = 3, NoMatch = 4, Saved = 5, Failed = 9;
   public static volatile int State;
   public static volatile string Error = "";
   // LastDist / Threshold: 1 - cosine similarity (0 = identical, smaller = more alike), so the log reads the same way
@@ -34,6 +35,8 @@ public static class FaceCam {
   const int FW = 480, FH = 270, DET = 640, EMB = 128;
   static Process ff; static Thread th; static volatile bool stop;
   static List<float[]> refs = new List<float[]>();
+  // Note(what, e): a failure with a harmless fallback; debug output only (camera thread, not the UI's log.txt)
+  static void Note(string what, Exception e) { Trace.WriteLine("FakeLock FaceCam " + what + ": " + e.Message); }
 
   public static bool Enrolled { get { return !NeedsSetup; } }   // an old-format face.dat counts as not set up
 
@@ -41,21 +44,21 @@ public static class FaceCam {
   // saved face (State 9 if none is saved); enroll=true records a new face and writes face.dat on success.
   public static void Start(bool enroll) {
     Stop();
-    State = 1; Error = ""; stop = false; LastDist = -1; Dirs = 0; CenterDone = 0;
-    if (!enroll && !Load()) { State = 9; Error = "no face saved"; return; }
+    State = Looking; Error = ""; stop = false; LastDist = -1; Dirs = 0; CenterDone = 0;
+    if (!enroll && !Load()) { State = Failed; Error = "no face saved"; return; }
     th = new Thread(() => Run(enroll)); th.IsBackground = true; th.Start();
   }
 
   // Stop(): signals the thread, kills ffmpeg (frees the webcam at once) and waits up to 1.5 s for it to end.
   public static void Stop() {
     stop = true;
-    try { if (ff != null && !ff.HasExited) ff.Kill(); } catch { }   // killing ffmpeg releases the camera at once
+    try { if (ff != null && !ff.HasExited) ff.Kill(); } catch (Exception e) { Note("stopping ffmpeg", e); }   // killing ffmpeg releases the camera at once
     ff = null;
     if (th != null && th != Thread.CurrentThread) th.Join(1500);
     th = null;
   }
 
-  public static void Reset() { Stop(); try { File.Delete(DataFile); } catch { } State = 0; }
+  public static void Reset() { Stop(); File.Delete(DataFile); State = Off; }   // a locked file throws: the caller logs it, so a "reset" never silently keeps your face
 
   // ---------------- models (loaded once per process, ~80 ms) ----------------
   static LearningModelSession detS, recS; static string detIn, recIn;
@@ -97,15 +100,15 @@ public static class FaceCam {
       while (!stop) {
         int got = 0;
         while (got < raw.Length) { int r = outp.Read(raw, got, raw.Length - got); if (r <= 0) break; got += r; }
-        if (got < raw.Length) { if (!stop) { State = 9; if (Error == "") Error = "camera stopped"; } break; }
+        if (got < raw.Length) { if (!stop) { State = Failed; if (Error == "") Error = "camera stopped"; } break; }
         n++; Frames = n;
         if (enroll) { lock (PreviewLock) { Buffer.BlockCopy(raw, 0, Preview, 0, raw.Length); } PreviewSeq = n; }
         if (n % 10 == 1) { long t = 0; int c = 0; for (int k = 0; k < raw.Length; k += 4 * 97) { t += (29 * raw[k] + 150 * raw[k + 1] + 77 * raw[k + 2]) >> 8; c++; } Brightness = (int)(t / c); }
         var face = Detect(raw);
-        if (face == null) { if (State == 2) State = 1; good = 0; continue; }
+        if (face == null) { if (State == Comparing) State = Looking; good = 0; continue; }
         FaceWidth = (int)face[2];
-        if (face[2] < 40) { State = 1; continue; }   // too far away / tiny false hit
-        State = 2;
+        if (face[2] < 40) { State = Looking; continue; }   // too far away / tiny false hit
+        State = Comparing;
         var h = Describe(raw, face);
         if (enroll) {
           double cx = face[0] + face[2] / 2.0, cy = face[1] + face[3] / 2.0;
@@ -124,7 +127,7 @@ public static class FaceCam {
           if (Math.Abs(dy) >= Math.Abs(dx)) { if (dy < -0.055) dir = 0; else if (dy > 0.055) dir = 2; }
           else { if (dx > 0.065) dir = 1; else if (dx < -0.065) dir = 3; }
           if (dir >= 0 && perDir[dir] < 2 && n - lastTake >= 2) { samples.Add(h); perDir[dir]++; lastTake = n; Dirs |= 1 << dir; }
-          if (Dirs == 15) { Save(samples, centre); State = 5; break; }
+          if (Dirs == 15) { Save(samples, centre); State = Saved; break; }
           continue;
         }
         faceFrames++; if (faceFrames == 1) { LastDesc = null; lastBest = -1; }
@@ -134,11 +137,11 @@ public static class FaceCam {
         if (LastDesc == null || best > lastBest) { LastDesc = h; lastBest = best; }   // closest frame this try (for LearnLast)
         // learned looks help (new room, glasses) but the face must also stay near the setup samples themselves
         good = best >= MATCH && bestBase >= MATCH - 0.05 ? good + 1 : 0;
-        if (good >= 2) { if (bestBase >= LEARN && best < 0.8) Learn(h); State = 3; break; }   // two frames agree -> unlock
-        if (faceFrames >= 30) { State = 4; break; }   // ~2 s of a face that isn't you -> fail
+        if (good >= 2) { if (bestBase >= LEARN && best < 0.8) Learn(h); State = Matched; break; }   // two frames agree -> unlock
+        if (faceFrames >= 30) { State = NoMatch; break; }   // ~2 s of a face that isn't you -> fail
       }
-    } catch (Exception ex) { State = 9; Error = ex.GetBaseException().Message; }
-    finally { try { if (ff != null && !ff.HasExited) ff.Kill(); } catch { } }
+    } catch (Exception ex) { State = Failed; Error = ex.GetBaseException().Message; }
+    finally { try { if (ff != null && !ff.HasExited) ff.Kill(); } catch (Exception e) { Note("stopping ffmpeg", e); } }
   }
 
   // ---------------- YuNet: face box + 5 points ----------------
@@ -253,7 +256,7 @@ public static class FaceCam {
       foreach (var r in refs) if (Cos(h, r) > 0.85) return;   // already covered
       learned.Add(h); if (learned.Count > 12) learned.RemoveAt(0);
       refs.RemoveRange(baseCount, refs.Count - baseCount); refs.AddRange(learned); Write(); Learned++;
-    } catch { }
+    } catch (Exception e) { Note("saving a learned look to face.dat", e); }
   }
   public static volatile int Learned;
   // you typed the password right after Face ID missed: that missed face was you, learn it (Apple does the same)

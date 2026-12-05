@@ -30,6 +30,15 @@ static class Sys
 {
     public static string Root;
     public static string P(string name) { return IOPath.Combine(Root, name); }
+    // Log(what, e): a failure the window doesn't show goes to log.txt beside lock.ps1 (the log lock.ps1 writes too).
+    // If log.txt can't be written either (lock.ps1 mid-write), it goes to the debug output (DebugView) instead.
+    public static void Log(string what, Exception e)
+    {
+        string line = DateTime.Now.ToString("MM-dd HH:mm:ss") + " settings: " + what + ": " + e.Message;
+        string dir = Root ?? IOPath.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        try { File.AppendAllText(IOPath.Combine(dir, "log.txt"), line + Environment.NewLine); }
+        catch (Exception le) { Trace.WriteLine("FakeLock " + line + " (log.txt: " + le.Message + ")"); }
+    }
     public static string InstallDir = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FakeLock");
     static string System32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
 
@@ -49,7 +58,7 @@ static class Sys
                 foreach (ManagementObject p in q.Get())
                     if ((p["CommandLine"] ?? "").ToString().IndexOf("lock.ps1", StringComparison.OrdinalIgnoreCase) >= 0) r.Add(Convert.ToInt32(p["ProcessId"]));
         }
-        catch { }
+        catch (Exception e) { Log("listing lock.ps1 processes", e); }
         return r;
     }
     public static bool Off;   // "Use FakeLock" switched off: nothing may start the lock
@@ -60,7 +69,7 @@ static class Sys
     public static void StartLock() { Process.Start(IOPath.Combine(System32, "wscript.exe"), "\"" + P("launcher.vbs") + "\""); }
     public static void StopLock()
     {
-        foreach (int id in LockPids()) try { Process.GetProcessById(id).Kill(); } catch { }
+        foreach (int id in LockPids()) try { Process.GetProcessById(id).Kill(); } catch (Exception e) { Log("stopping lock.ps1 (pid " + id + ")", e); }
         System.Threading.Thread.Sleep(400);
     }
     public static void Request(string r)
@@ -75,8 +84,9 @@ static class Sys
         string path = Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.Machine) + ";" + Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User);
         foreach (string d in path.Split(';'))
         {
-            try { string f = IOPath.Combine(Environment.ExpandEnvironmentVariables(d.Trim().Trim('"')), "ffmpeg.exe"); if (d.Trim().Length > 0 && File.Exists(f)) return f; }
-            catch { }
+            string dir = Environment.ExpandEnvironmentVariables(d.Trim().Trim('"'));
+            if (dir.Length == 0 || dir.IndexOfAny(IOPath.GetInvalidPathChars()) >= 0) continue;
+            string f = IOPath.Combine(dir, "ffmpeg.exe"); if (File.Exists(f)) return f;
         }
         return null;
     }
@@ -93,7 +103,7 @@ static class Sys
                 foreach (Match m in Regex.Matches(all, "\"([^\"]+)\" \\(video\\)")) r.Add(m.Groups[1].Value);
             }
         }
-        catch { }
+        catch (Exception e) { Log("listing cameras with ffmpeg", e); }
         return r;
     }
 
@@ -117,9 +127,9 @@ static class Sys
             // FakeLock.exe --logon starts the lock and, with Show FakeLock at logon, covers the desktop until it is up
             Shortcut(StartLnk, System.Windows.Forms.Application.ExecutablePath, "--logon", Root);
             // Windows holds Startup-folder apps back a few seconds after sign-in: no wait for this user
-            try { using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize")) k.SetValue("StartupDelayInMSec", 0, RegistryValueKind.DWord); } catch { }
+            try { using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize")) k.SetValue("StartupDelayInMSec", 0, RegistryValueKind.DWord); } catch (Exception e) { Log("turning off the startup delay", e); }
         }
-        else { try { File.Delete(StartLnk); } catch { } if (HasTask()) Run("schtasks.exe", "/delete /tn FakeLock /f", true); }
+        else { try { File.Delete(StartLnk); } catch (Exception e) { Log("removing the Startup shortcut", e); } if (HasTask()) Run("schtasks.exe", "/delete /tn FakeLock /f", true); }
     }
     const string PolKey = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
     public static bool WinL()
@@ -132,7 +142,7 @@ static class Sys
         catch { Run("reg.exe", "add \"HKCU\\" + PolKey + "\" /v DisableLockWorkstation /t REG_DWORD /d " + (on ? 1 : 0) + " /f", true); }   // policy key can need admin
     }
 
-    public static void Shortcut(string lnk, string target, string arguments, string workDir)
+    public static void Shortcut(string lnk, string target, string arguments, string workDir, string description = null)
     {
         Type t = Type.GetTypeFromProgID("WScript.Shell");
         object sh = Activator.CreateInstance(t);
@@ -141,6 +151,7 @@ static class Sys
         st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
         st.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { arguments });
         st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
+        if (description != null) st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { description });
         st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
     }
 
@@ -151,8 +162,8 @@ static class Sys
         StopLock(); SetStartup(false); if (WinL()) SetWinL(false);
         foreach (string l in new[] { IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"),
                                      IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FakeLock.lnk") })
-            try { File.Delete(l); } catch { }
-        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FakeLock", false); } catch { }
+            try { File.Delete(l); } catch (Exception e) { Log("removing " + l, e); }
+        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FakeLock", false); } catch (Exception e) { Log("removing the Apps & features entry", e); }
         // only ever delete the installed copy, never a dev / git folder
         if (string.Equals(Root.TrimEnd('\\'), InstallDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
         {
@@ -164,6 +175,14 @@ static class Sys
     }
 }
 
+// critically damped spring curve (damping ratio 1, Apple's default): fast start, soft landing, no wobble.
+// Same curve as SpringSettle in winl.cs; replaces fixed ease-out and BackEase's fake bounce.
+class Settle : EasingFunctionBase
+{
+    public Settle() { EasingMode = EasingMode.EaseIn; }   // EaseIn = the curve as written
+    protected override double EaseInCore(double t) { double w = 8; return (1 - (1 + w * t) * Math.Exp(-w * t)) / (1 - 9 * Math.Exp(-8)); }
+    protected override Freezable CreateInstanceCore() { return new Settle(); }
+}
 class SettingsUi
 {
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -238,7 +257,7 @@ class SettingsUi
         bool light = LightTheme();
         foreach (var t in Tokens) win.Resources[t[0]] = Br(light ? t[2] : t[1]);
         if (!glass) win.Resources["SideGlass"] = win.Resources["Sidebar"];   // Windows 10, or Transparency effects off: solid sidebar
-        try { int dark = light ? 0 : 1; DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(win).Handle, 20, ref dark, 4); } catch { }   // window border
+        try { int dark = light ? 0 : 1; DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(win).Handle, 20, ref dark, 4); } catch (Exception e) { Sys.Log("dark window border", e); }
     }
 
     // sidebar glass: Windows 11 Acrylic system backdrop (blurs and tints what is behind the window, like macOS's
@@ -258,7 +277,7 @@ class SettingsUi
             src.CompositionTarget.BackgroundColor = System.Windows.Media.Colors.Transparent;
             glass = true;
         }
-        catch { }
+        catch (Exception e) { Sys.Log("acrylic backdrop", e); }
     }
 
     // ---------------- motion: brief, eased, and off when Windows "Animation effects" is off ----------------
@@ -266,7 +285,7 @@ class SettingsUi
     static void Ease(IAnimatable o, DependencyProperty p, double to, int ms, IEasingFunction e)
     {
         if (!Motion || ms <= 0) { o.BeginAnimation(p, null); ((DependencyObject)o).SetValue(p, to); return; }
-        var a = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)); a.EasingFunction = e ?? new CubicEase { EasingMode = EasingMode.EaseOut };
+        var a = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)); a.EasingFunction = e ?? new Settle();
         o.BeginAnimation(p, a);
     }
     static TextBlock Tx(string text, double size, string color) { return Tx(text, size, color, FontWeights.Normal); }
@@ -283,7 +302,7 @@ class SettingsUi
         RoutedEventHandler h = delegate { Paint(c, c.IsLoaded); }; c.Checked += h; c.Unchecked += h;
         return c;
     }
-    // knob slides with a slight overshoot (spring-like), green fades in
+    // knob slides on a damping-1 spring curve (settles, no fake bounce), green fades in
     static void Paint(CheckBox c, bool animate)
     {
         if (c.Template == null) return;
@@ -292,7 +311,7 @@ class SettingsUi
         var tt = k.RenderTransform as TranslateTransform;
         if (tt == null || tt.IsFrozen) { tt = new TranslateTransform(); k.RenderTransform = tt; }
         bool v = c.IsChecked == true;
-        Ease(tt, TranslateTransform.XProperty, v ? 16 : 0, animate ? 240 : 0, new BackEase { Amplitude = 0.3, EasingMode = EasingMode.EaseOut });
+        Ease(tt, TranslateTransform.XProperty, v ? 16 : 0, animate ? 240 : 0, new Settle());
         Ease(on, UIElement.OpacityProperty, v ? 1 : 0, animate ? 160 : 0, null);
     }
     static StackPanel HStack(params UIElement[] els)
@@ -405,7 +424,7 @@ class SettingsUi
         var toast = F<Border>("Toast"); var tt = (TranslateTransform)toast.RenderTransform;
         if (!Motion) { toast.BeginAnimation(UIElement.OpacityProperty, null); toast.Opacity = 1; tt.Y = 0; sayTimer.Stop(); sayTimer.Start(); return; }
         // rises 8 px while fading in (eased), holds, then fades out
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = new Settle();
         var a = new DoubleAnimationUsingKeyFrames();
         foreach (var k in new[] { new[] { 0.0, 0 }, new[] { 200.0, 1 }, new[] { 2400.0, 1 }, new[] { 2800.0, 0 } })
             a.KeyFrames.Add(new EasingDoubleKeyFrame(k[1], KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(k[0])), ease));
@@ -481,12 +500,13 @@ class SettingsUi
     void Build()
     {
         style = new Dictionary<string, object> { { "font", "Rounded" }, { "weight", "SemiBold" }, { "color", "Glass" }, { "box", "Frosted" } };
-        try
-        {
-            var loaded = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Sys.P("style.json")));
-            foreach (var kv in loaded) style[kv.Key] = kv.Value;
-        }
-        catch { }
+        if (File.Exists(Sys.P("style.json")))
+            try
+            {
+                var loaded = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Sys.P("style.json")));
+                foreach (var kv in loaded) style[kv.Key] = kv.Value;
+            }
+            catch (Exception e) { Sys.Log("style.json unreadable, using defaults", e); }
 
         using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) win = (Window)XamlReader.Load(s);
         win.SourceInitialized += delegate {   // Windows 11 rounded corners + shadow (ignored on Windows 10)
@@ -505,14 +525,14 @@ class SettingsUi
             if (e.Key == System.Windows.Input.Key.W) { win.Close(); e.Handled = true; }
             else if (e.Key == System.Windows.Input.Key.M) { win.WindowState = WindowState.Minimized; e.Handled = true; }
         };
-        F<Border>("Side").MouseLeftButtonDown += (o, e) => { if (!(e.OriginalSource is Ellipse)) try { win.DragMove(); } catch { } };
+        F<Border>("Side").MouseLeftButtonDown += (o, e) => { if (!(e.OriginalSource is Ellipse) && e.LeftButton == System.Windows.Input.MouseButtonState.Pressed) win.DragMove(); };
         F<TextBlock>("Ver").Text = "Version " + version.Split('+')[0];
         try
         {
             var ico = new BitmapImage(); ico.BeginInit(); ico.StreamSource = Assembly.GetExecutingAssembly().GetManifestResourceStream("icon.png"); ico.CacheOption = BitmapCacheOption.OnLoad; ico.EndInit();
             F<Image>("Logo").Source = ico; win.Icon = ico;
         }
-        catch { }
+        catch (Exception e) { Sys.Log("app icon", e); }
 
         Sys.Off = !On("enabled");
         BuildStart(); bootSw.IsEnabled = winlSw.IsEnabled = !Sys.Off; BuildLook(); BuildFace(); BuildIsland(); BuildPassword(); BuildUpdates(); BuildAbout();
@@ -626,7 +646,7 @@ class SettingsUi
         AddRow(c, "Name", "Shown under your picture.", nameBox, Icon(0xE77B, "#8E8E93"));
         AddRow(c, "Picture", "A photo, or your initials.", HStack(
             Btn("Choose photo...", () => { string f = PickFile("Pictures|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"); if (f != null) { File.Copy(f, Sys.P("avatar.jpg"), true); UpdateAvatars(); Say("Picture saved"); } }),
-            Btn("Use initials", () => { try { File.Delete(Sys.P("avatar.jpg")); } catch { } UpdateAvatars(); Say("Using initials"); })), Avatar(28));
+            Btn("Use initials", () => { try { File.Delete(Sys.P("avatar.jpg")); } catch (Exception ex) { Say("Could not remove the photo: " + ex.Message); return; } UpdateAvatars(); Say("Using initials"); })), Avatar(28));
 
         c = Card(p, "Clock");
         AddBlock(c, "Font", Pills("font", Fonts.Select(f => f[0])));
@@ -649,12 +669,12 @@ class SettingsUi
         wallHint = wr.Hint;
         AddRow(c, "Play video wallpaper", "Turn off to save battery; the first frame is shown instead.", Switch(On("liveWallpaper"), s => { style["liveWallpaper"] = s.IsChecked == true; Save(); }), Icon(0xE714, "#FF375F"));
     }
-    static void Del(string n) { try { File.Delete(Sys.P(n)); } catch { } }
+    static void Del(string n) { try { File.Delete(Sys.P(n)); } catch (Exception e) { Sys.Log("deleting " + n, e); } }
     static string WallText() { return File.Exists(Sys.P("wallpaper.mp4")) ? "Video: wallpaper.mp4" : File.Exists(Sys.P("wallpaper.jpg")) ? "Your picture" : "Same as your desktop"; }
     static string WallSrc()
     {
         if (File.Exists(Sys.P("wallpaper.jpg"))) return Sys.P("wallpaper.jpg");
-        try { using (var k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop")) { string w = k == null ? null : k.GetValue("WallPaper") as string; if (!string.IsNullOrEmpty(w) && File.Exists(w)) return w; } } catch { }
+        try { using (var k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop")) { string w = k == null ? null : k.GetValue("WallPaper") as string; if (!string.IsNullOrEmpty(w) && File.Exists(w)) return w; } } catch (Exception e) { Sys.Log("reading the desktop wallpaper path", e); }
         return null;
     }
     void UpdateWall()
@@ -668,7 +688,7 @@ class SettingsUi
         if (pTime == null) return;
         var now = DateTime.Now; pDate.Text = now.ToString("dddd, d MMMM"); pTime.Text = now.ToString("HH:mm");
         var f = Fonts.FirstOrDefault(x => x[0] == S("font")); pTime.FontFamily = new FontFamily(f != null ? f[1] : Fonts[0][1]);
-        try { pTime.FontWeight = (FontWeight)new FontWeightConverter().ConvertFromString(S("weight")); } catch { }
+        try { pTime.FontWeight = (FontWeight)new FontWeightConverter().ConvertFromString(S("weight")); } catch { pTime.FontWeight = FontWeights.SemiBold; }   // unknown weight name: the default
         var col = Colors.FirstOrDefault(x => x[0] == S("color"));
         pTime.Foreground = col != null && col[1].Length > 0 ? Br(col[1]) : col != null && col[0] == "Liquid Glass" ? LiquidBrush() : GlassBrush(); pDate.Foreground = pTime.Foreground;
         pName.Text = Name();
@@ -731,6 +751,17 @@ class SettingsUi
                 style["shape"] = s.IsChecked == true ? "island" : "notch"; Save();
                 if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); }
                 Say("Shape: " + (s.IsChecked == true ? "island" : "notch")); }), Icon(0xE91F, "#FFFFFF"));
+        // island height and up/down nudge, for menu bars that differ per PC; read at start, so FakeLock restarts on release
+        Func<string, double, double, double, string, FrameworkElement> slide = (key, min, max, def, unit) => {
+            var sl = new Slider(); sl.Minimum = min; sl.Maximum = max; sl.Width = 180; sl.IsSnapToTickEnabled = true; sl.TickFrequency = 1;
+            sl.Value = style.ContainsKey(key) ? Convert.ToDouble(style[key]) : def;
+            var t = new TextBlock(); t.Width = 48; t.VerticalAlignment = VerticalAlignment.Center; t.Text = sl.Value + unit;
+            sl.ValueChanged += delegate { t.Text = sl.Value + unit; };
+            sl.PreviewMouseLeftButtonUp += delegate { style[key] = sl.Value; Save(); if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } };
+            sl.LostKeyboardFocus += delegate { if (!style.ContainsKey(key) || Convert.ToDouble(style[key]) != sl.Value) { style[key] = sl.Value; Save(); if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } } };
+            return HStack(sl, t); };
+        AddRow(c, "Island height", "Size of the island compared to the menu bar. FakeLock restarts in the background to apply.", slide("islandHeight", 60, 140, 100, "%"), Icon(0xE740, "#FFFFFF"));
+        AddRow(c, "Island position", "Moves the island up (minus) or down (plus) to center it in your menu bar.", slide("islandOffset", -15, 15, 0, " px"), Icon(0xE8CB, "#FFFFFF"));
         c = Card(p, "Live activities");
         object[][] feats = {
             new object[] { "volume", "Volume and brightness", "Level pills, Silent / Ring", 0xE767, "#0A84FF" },
@@ -846,7 +877,7 @@ class SettingsUi
                     using (var sha = System.Security.Cryptography.SHA256.Create())
                         got = "sha256:" + BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
                     if (!string.Equals(got, want.Trim(), StringComparison.OrdinalIgnoreCase))
-                    { try { File.Delete(tmp); } catch { } err = "Update rejected: checksum mismatch. Download does not match the published release."; }
+                    { try { File.Delete(tmp); } catch (Exception e) { Sys.Log("deleting the rejected update", e); } err = "Update rejected: checksum mismatch. Download does not match the published release."; }
                 }
             }
             catch (Exception e) { err = e.Message; }

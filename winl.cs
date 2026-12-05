@@ -9,6 +9,9 @@ public static class WinL {
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   static Proc keep; static IntPtr hook;
+  // Note(what, e): a failure that has a harmless fallback; shows in the debug output (DebugView), never throws.
+  // Not log.txt: these run on background threads while lock.ps1 appends to that file from the UI thread.
+  static void Note(string what, Exception e) { Trace.WriteLine("FakeLock WinL " + what + ": " + e.Message); }
   // Windows refuses focus to background apps; a synthetic Alt tap lifts that block.
   public static IntPtr Fg() { return GetForegroundWindow(); }
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -105,7 +108,7 @@ public static class WinL {
         }
         sqlite3_close(db);
         if (r > 0) return r;
-      } catch { }
+      } catch (Exception e) { Note("download size from " + h, e); }
     }
     return 0;
   }
@@ -141,7 +144,7 @@ public static class WinL {
           }
           // only end on its own complete / fail line, the app closing, or 10 min silent (waiting for Accept on the phone can take a while)
           if (QsPct >= 0 && ((DateTime.Now - lastHit).TotalMinutes > 10 || Process.GetProcessesByName("nearby_share").Length == 0)) QsPct = -1;
-        } catch { }
+        } catch (Exception e) { Note("Quick Share log", e); }
       }
     });
     t.IsBackground = true; t.Start();
@@ -203,7 +206,7 @@ public static class WinL {
         new System.Management.EventQuery("SELECT * FROM WmiMonitorBrightnessEvent"));
       w.EventArrived += (s, e) => { Brightness = Convert.ToInt32(e.NewEvent["Brightness"]); BriChanged = true; };
       w.Start(); keepW = w;
-    } catch { }
+    } catch (Exception e) { Note("brightness events (no brightness pill)", e); }
   }
   static object keepW;
 
@@ -324,6 +327,105 @@ public class SpringSettle : System.Windows.Media.Animation.EasingFunctionBase {
   public SpringSettle() { EasingMode = System.Windows.Media.Animation.EasingMode.EaseIn; }
   protected override double EaseInCore(double t) { double w = 8; return (1 - (1 + w * t) * Math.Exp(-w * t)) / (1 - 9 * Math.Exp(-8)); }
   protected override System.Windows.Freezable CreateInstanceCore() { return new SpringSettle(); } }
+// Apple-style continuous corners (Figma corner smoothing): each corner eases out of the straight edge with a
+// cubic, a shorter circular arc, then a cubic back. Smoothing is cut back when the side is too short for it, so a
+// pill (r = h/2) stays a stadium, like iOS. rTop 0 = square top (notch).
+public static class Squircle {
+  static double Rad(double deg) { return deg * Math.PI / 180; }
+  static void Corner(System.Windows.Media.PathSegmentCollection segs, System.Windows.Point c, System.Windows.Vector u, System.Windows.Vector v, double r, double s, double budget) {
+    if (r <= 0.01) { segs.Add(new System.Windows.Media.LineSegment(c, true)); return; }
+    r = Math.Min(r, budget);
+    s = Math.Max(0, Math.Min(s, budget / r - 1)); double p = Math.Min((1 + s) * r, budget);
+    double arcM = 90 * (1 - s), L = Math.Sin(Rad(arcM / 2)) * r * Math.Sqrt(2);
+    double alpha = (90 - arcM) / 2, p34 = r * Math.Tan(Rad(alpha / 2)), beta = 45 * s;
+    double cc = p34 * Math.Cos(Rad(beta)), d = cc * Math.Tan(Rad(beta));
+    double b = (p - L - cc - d) / 3, a = 2 * b;
+    System.Windows.Point S = c - u * p;
+    Func<double, double, System.Windows.Point> P = (x, y) => S + u * x + v * y;
+    double x0 = a + b + cc + L, y0 = d + L;
+    segs.Add(new System.Windows.Media.LineSegment(S, true));
+    segs.Add(new System.Windows.Media.BezierSegment(P(a, 0), P(a + b, 0), P(a + b + cc, d), true));
+    segs.Add(new System.Windows.Media.ArcSegment(P(x0, y0), new System.Windows.Size(r, r), 0, false, System.Windows.Media.SweepDirection.Clockwise, true));
+    segs.Add(new System.Windows.Media.BezierSegment(P(x0 + d, y0 + cc), P(x0 + d, y0 + b + cc), P(x0 + d, y0 + a + b + cc), true));
+  }
+  public static System.Windows.Media.Geometry Make(double w, double h, double rTop, double rBottom, double smooth) {
+    if (w <= 0 || h <= 0) return System.Windows.Media.Geometry.Empty;
+    double budget = Math.Min(w, h) / 2;
+    var segs = new System.Windows.Media.PathSegmentCollection();
+    Corner(segs, new System.Windows.Point(w, 0), new System.Windows.Vector(1, 0), new System.Windows.Vector(0, 1), rTop, smooth, budget);
+    Corner(segs, new System.Windows.Point(w, h), new System.Windows.Vector(0, 1), new System.Windows.Vector(-1, 0), rBottom, smooth, budget);
+    Corner(segs, new System.Windows.Point(0, h), new System.Windows.Vector(-1, 0), new System.Windows.Vector(0, -1), rBottom, smooth, budget);
+    Corner(segs, new System.Windows.Point(0, 0), new System.Windows.Vector(0, -1), new System.Windows.Vector(1, 0), rTop, smooth, budget);
+    var f = new System.Windows.Media.PathFigure(new System.Windows.Point(w / 2, 0), segs, true);
+    var g = new System.Windows.Media.PathGeometry(new[] { f }); g.Freeze(); return g;
+  }
+}
+// SqBorder.Attach(border, smoothing, clipKids): the Border keeps its CornerRadius, Background and BorderBrush as
+// set by the script (and as later changed), but they're painted as a squircle: background + stroke go into one
+// DrawingBrush sized to the border, the stroke's thickness moves into Padding so the layout stays the same.
+// Opacity / transforms of the border or its parents apply as before. Hooks drop on Unloaded (no leaks).
+public static class SqBorder {
+  class St { public System.Windows.Media.Brush Bg, Bb, Mine, LBg, LBb; public double T, Sm, LW, LH, LT, LB, LTh; public bool Busy, ClipKids, On; public EventHandler Ch; }
+  static readonly System.Windows.DependencyProperty[] Props = {
+    System.Windows.Controls.Border.BackgroundProperty, System.Windows.Controls.Border.BorderBrushProperty,
+    System.Windows.Controls.Border.CornerRadiusProperty, System.Windows.Controls.Border.BorderThicknessProperty };
+  static readonly System.Runtime.CompilerServices.ConditionalWeakTable<System.Windows.Controls.Border, St> Map = new System.Runtime.CompilerServices.ConditionalWeakTable<System.Windows.Controls.Border, St>();
+  public static void Attach(System.Windows.Controls.Border b, double smooth, bool clipKids) {
+    St s; if (Map.TryGetValue(b, out s)) return;
+    s = new St(); s.Sm = smooth; s.ClipKids = clipKids; Map.Add(b, s);
+    s.Ch = delegate { if (!s.Busy) { Take(b, s); Update(b, s); } };
+    b.SizeChanged += delegate { Update(b, s); };
+    b.Loaded += delegate { Hook(b, s, true); Take(b, s); Update(b, s); };
+    b.Unloaded += delegate { Hook(b, s, false); };
+    if (b.IsLoaded) Hook(b, s, true);
+    Take(b, s); Update(b, s);
+  }
+  static void Hook(System.Windows.Controls.Border b, St s, bool on) {
+    if (s.On == on) return; s.On = on;
+    foreach (var dp in Props) {
+      var d = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(dp, typeof(System.Windows.Controls.Border));
+      if (on) d.AddValueChanged(b, s.Ch); else d.RemoveValueChanged(b, s.Ch);
+    }
+  }
+  // adopt whatever the script set since last time
+  static void Take(System.Windows.Controls.Border b, St s) {
+    s.Busy = true;
+    try {
+      if (b.Background != s.Mine) s.Bg = b.Background;
+      if (b.BorderBrush != null) s.Bb = b.BorderBrush;
+      var t = b.BorderThickness;
+      if (t.Left > 0 || t.Top > 0) {
+        s.T = Math.Max(t.Left, t.Top); var p = b.Padding;
+        b.Padding = new System.Windows.Thickness(p.Left + t.Left, p.Top + t.Top, p.Right + t.Right, p.Bottom + t.Bottom);
+        b.BorderThickness = new System.Windows.Thickness(0);
+      }
+    } finally { s.Busy = false; }
+  }
+  static void Update(System.Windows.Controls.Border b, St s) {
+    // quarter-pixel steps: the slow tail of a spring stops rebuilding every frame; the edge is off by at most 0.125 px
+    double w = Math.Round(b.ActualWidth * 4) / 4, h = Math.Round(b.ActualHeight * 4) / 4; if (w <= 0 || h <= 0) return;
+    var cr = b.CornerRadius; double rT = Math.Max(cr.TopLeft, cr.TopRight), rB = Math.Max(cr.BottomLeft, cr.BottomRight);
+    // nothing changed since the last paint (SizeChanged and the radius hook often fire for the same frame): skip
+    if (w == s.LW && h == s.LH && rT == s.LT && rB == s.LB && s.T == s.LTh && s.Bg == s.LBg && s.Bb == s.LBb && b.Background == s.Mine) return;
+    s.LW = w; s.LH = h; s.LT = rT; s.LB = rB; s.LTh = s.T; s.LBg = s.Bg; s.LBb = s.Bb;
+    var g = Squircle.Make(w, h, rT, rB, s.Sm);
+    var dg = new System.Windows.Media.DrawingGroup();
+    if (s.Bg != null) dg.Children.Add(new System.Windows.Media.GeometryDrawing(s.Bg, null, g));
+    if (s.T > 0 && s.Bb != null) {
+      var gi = Squircle.Make(w - s.T, h - s.T, Math.Max(0, rT - s.T / 2), Math.Max(0, rB - s.T / 2), s.Sm).Clone();
+      gi.Transform = new System.Windows.Media.TranslateTransform(s.T / 2, s.T / 2);
+      dg.Children.Add(new System.Windows.Media.GeometryDrawing(null, new System.Windows.Media.Pen(s.Bb, s.T), gi));
+    }
+    if (dg.Children.Count == 0) {   // nothing to paint: stay null, so a background-less border stays click-through
+      s.Busy = true; try { s.Mine = null; b.Background = null; if (s.ClipKids) b.Clip = g; } finally { s.Busy = false; } return; }
+    var br = new System.Windows.Media.DrawingBrush(dg);
+    br.ViewboxUnits = System.Windows.Media.BrushMappingMode.Absolute; br.Viewbox = new System.Windows.Rect(0, 0, w, h);
+    br.ViewportUnits = System.Windows.Media.BrushMappingMode.Absolute; br.Viewport = new System.Windows.Rect(0, 0, w, h);
+    br.Stretch = System.Windows.Media.Stretch.Fill;
+    s.Busy = true;
+    try { s.Mine = br; b.Background = br; if (s.ClipKids) b.Clip = g; } finally { s.Busy = false; }
+  }
+}
 // main display refresh rate (Fn+R): the rates the panel offers at the current resolution, and switching between them (no admin)
 public static class Disp {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DM {

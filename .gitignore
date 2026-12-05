@@ -87,3 +87,5 @@ desktop.ini
 dist/
 installer/obj/
 FakeLock.exe
+log.old.txt
+.desloppify/
