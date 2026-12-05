@@ -1,85 +1,119 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="FakeLock" Width="872" Height="632" WindowStartupLocation="CenterScreen" WindowStyle="None" AllowsTransparency="False"
-        Background="#1E1E20" ResizeMode="CanMinimize" Foreground="White" FontSize="13"
+        Background="Transparent" ResizeMode="CanMinimize" Foreground="{DynamicResource Label}" FontSize="13"
         FontFamily="SF Pro Text, Segoe UI Variable Text, Segoe UI" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <!-- colours are DynamicResources filled by Settings.cs (Theme): dark or light, following the Windows app theme -->
   <Window.Resources>
+    <!-- keyboard focus ring (only shown for keyboard focus, not clicks) -->
+    <Style x:Key="Ring"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+      <Border Margin="-3" CornerRadius="10" BorderThickness="2" BorderBrush="#800A84FF"/></ControlTemplate></Setter.Value></Setter></Style>
+    <Style x:Key="RingRound"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+      <Border Margin="-3" CornerRadius="99" BorderThickness="2" BorderBrush="#800A84FF"/></ControlTemplate></Setter.Value></Setter></Style>
     <Style TargetType="ScrollBar"><Setter Property="Width" Value="8"/><Setter Property="Template"><Setter.Value>
       <ControlTemplate TargetType="ScrollBar"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template>
-        <ControlTemplate><Border Background="#40FFFFFF" CornerRadius="4" Margin="1,2"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></ControlTemplate>
+        <ControlTemplate><Border Background="{DynamicResource Thumb}" CornerRadius="4" Margin="1,2"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></ControlTemplate>
     </Setter.Value></Setter></Style>
+    <!-- push button: hover / press add a soft tint that fades in (120 ms) instead of dimming the label -->
     <Style TargetType="Button" x:Key="Btn">
-      <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="#3A3A3C"/><Setter Property="Padding" Value="14,6"/>
-      <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="8,0,0,0"/>
+      <Setter Property="Foreground" Value="{DynamicResource Label}"/><Setter Property="Background" Value="{DynamicResource Control}"/><Setter Property="Padding" Value="14,6"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="8,0,0,0"/><Setter Property="FocusVisualStyle" Value="{StaticResource Ring}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
-          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <Grid x:Name="B">
+          <Border Background="{TemplateBinding Background}" CornerRadius="7"/>
+          <Border x:Name="H" Background="{DynamicResource Overlay}" CornerRadius="7" Opacity="0"/>
+          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.82"/></Trigger>
-          <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Opacity" Value="0.65"/></Trigger>
-          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.35"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="H" Storyboard.TargetProperty="Opacity" To="0.08" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="H" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions></Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="H" Storyboard.TargetProperty="Opacity" To="0.18" Duration="0:0:0.05"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="H" Storyboard.TargetProperty="Opacity" To="0.08" Duration="0:0:0.15"/></Storyboard></BeginStoryboard></Trigger.ExitActions></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.4"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
-    <Style TargetType="Button" x:Key="Accent" BasedOn="{StaticResource Btn}"><Setter Property="Background" Value="#0A84FF"/></Style>
-    <Style TargetType="Button" x:Key="Danger" BasedOn="{StaticResource Btn}"><Setter Property="Foreground" Value="#FF453A"/></Style>
-    <Style TargetType="CheckBox" x:Key="Switch"><Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value>
+    <!-- #0071E3 under white 13 pt text is 4.7:1 (the old #0A84FF was 3.6:1) -->
+    <Style TargetType="Button" x:Key="Accent" BasedOn="{StaticResource Btn}"><Setter Property="Background" Value="#0071E3"/><Setter Property="Foreground" Value="White"/></Style>
+    <Style TargetType="Button" x:Key="Danger" BasedOn="{StaticResource Btn}"><Setter Property="Foreground" Value="{DynamicResource DangerText}"/><Setter Property="Background" Value="{DynamicResource DangerFill}"/></Style>
+    <!-- switch: knob slide and green fade are animated from Settings.cs (Switch / Paint) so nothing slides on first show -->
+    <Style TargetType="CheckBox" x:Key="Switch"><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource RingRound}"/><Setter Property="Template"><Setter.Value>
       <ControlTemplate TargetType="CheckBox">
-        <Border x:Name="T" Width="42" Height="25" CornerRadius="12.5" Background="#48484A">
-          <Ellipse x:Name="K" Width="21" Height="21" Margin="2,0" Fill="White" HorizontalAlignment="Left">
-            <Ellipse.Effect><DropShadowEffect BlurRadius="4" ShadowDepth="1" Opacity="0.35"/></Ellipse.Effect></Ellipse></Border>
-        <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True">
-          <Setter TargetName="T" Property="Background" Value="#34C759"/><Setter TargetName="K" Property="HorizontalAlignment" Value="Right"/></Trigger>
+        <Grid x:Name="T" Width="38" Height="22">
+          <Border CornerRadius="11" Background="{DynamicResource Track}"/>
+          <Border x:Name="On" CornerRadius="11" Background="#34C759" Opacity="0"/>
+          <Ellipse x:Name="K" Width="20" Height="20" Margin="1,0" Fill="White" HorizontalAlignment="Left">
+            <Ellipse.RenderTransform><TranslateTransform/></Ellipse.RenderTransform>
+            <Ellipse.Effect><DropShadowEffect BlurRadius="4" ShadowDepth="1" Opacity="0.3"/></Ellipse.Effect></Ellipse></Grid>
+        <ControlTemplate.Triggers>
           <Trigger Property="IsEnabled" Value="False"><Setter TargetName="T" Property="Opacity" Value="0.4"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
-    <Style TargetType="RadioButton" x:Key="Nav"><Setter Property="Foreground" Value="#E5E5EA"/><Setter Property="Margin" Value="0,1"/>
-      <Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+    <Style TargetType="RadioButton" x:Key="Nav"><Setter Property="Foreground" Value="{DynamicResource Label}"/><Setter Property="Margin" Value="0,1"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Ring}"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
         <Border x:Name="B" Background="Transparent" CornerRadius="7" Padding="10,7"><ContentPresenter/></Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#2A2A2D"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="B" Property="Background" Value="#0A84FF"/><Setter Property="Foreground" Value="White"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource NavHover}"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="B" Property="Background" Value="#0071E3"/><Setter Property="Foreground" Value="White"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
-    <Style TargetType="RadioButton" x:Key="Pill"><Setter Property="Foreground" Value="White"/><Setter Property="Margin" Value="0,0,6,6"/>
-      <Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-        <Border x:Name="B" Background="#3A3A3C" CornerRadius="13" Padding="14,5"><ContentPresenter/></Border>
+    <Style TargetType="RadioButton" x:Key="Pill"><Setter Property="Foreground" Value="{DynamicResource Label}"/><Setter Property="Margin" Value="0,0,6,6"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource RingRound}"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <Grid><Border x:Name="B" Background="{DynamicResource Control}" CornerRadius="13"/>
+          <Border x:Name="H" Background="{DynamicResource Overlay}" CornerRadius="13" Opacity="0"/>
+          <ContentPresenter Margin="14,5"/></Grid>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#48484A"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="B" Property="Background" Value="White"/><Setter Property="Foreground" Value="Black"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="H" Property="Opacity" Value="0.08"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource Label}"/><Setter TargetName="H" Property="Opacity" Value="0"/>
+            <Setter Property="Foreground" Value="{DynamicResource Window}"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
-    <Style TargetType="RadioButton" x:Key="Swatch"><Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value>
-      <ControlTemplate TargetType="RadioButton"><Grid Width="32" Height="32" Margin="0,0,8,0">
-        <Ellipse x:Name="R" Stroke="Transparent" StrokeThickness="2"/><Ellipse Margin="4" Fill="{TemplateBinding Background}"/></Grid>
-        <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="R" Property="Stroke" Value="White"/></Trigger></ControlTemplate.Triggers>
+    <Style TargetType="RadioButton" x:Key="Swatch"><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource RingRound}"/><Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="RadioButton"><Grid Width="32" Height="32" Margin="0,0,8,0" Background="Transparent">
+        <Ellipse x:Name="R" Stroke="Transparent" StrokeThickness="2"/><Ellipse Margin="4" Fill="{TemplateBinding Background}" Stroke="{DynamicResource Hairline}" StrokeThickness="1"/></Grid>
+        <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="R" Property="Stroke" Value="{DynamicResource Label}"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter></Style>
-    <Style TargetType="TextBox"><Setter Property="Foreground" Value="White"/><Setter Property="CaretBrush" Value="White"/><Setter Property="Width" Value="230"/>
+    <!-- traffic lights: 12 px dot inside a 20 px hit area (desktop minimum), symbol on hover like macOS -->
+    <Style TargetType="Button" x:Key="Light"><Setter Property="Width" Value="20"/><Setter Property="Height" Value="20"/><Setter Property="Margin" Value="0,0,0,0"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource RingRound}"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Grid Background="Transparent"><Ellipse Width="12" Height="12" Fill="{TemplateBinding Background}"/>
+          <TextBlock x:Name="G" Text="{TemplateBinding Content}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="7" Foreground="#99000000"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0"/></Grid>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="G" Property="Opacity" Value="1"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="G" Property="Opacity" Value="1"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter></Style>
+    <Style TargetType="TextBox"><Setter Property="Foreground" Value="{DynamicResource Label}"/><Setter Property="CaretBrush" Value="{DynamicResource Label}"/><Setter Property="Width" Value="230"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-        <Border x:Name="B" Background="#1C1C1E" BorderBrush="#48484A" BorderThickness="1" CornerRadius="7" Padding="8,5"><ScrollViewer x:Name="PART_ContentHost"/></Border>
+        <Border x:Name="B" Background="{DynamicResource Field}" BorderBrush="{DynamicResource FieldBorder}" BorderThickness="1" CornerRadius="7" Padding="8,5"><ScrollViewer x:Name="PART_ContentHost"/></Border>
         <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#0A84FF"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter></Style>
-    <Style TargetType="PasswordBox"><Setter Property="Foreground" Value="White"/><Setter Property="CaretBrush" Value="White"/><Setter Property="Width" Value="230"/>
+    <Style TargetType="PasswordBox"><Setter Property="Foreground" Value="{DynamicResource Label}"/><Setter Property="CaretBrush" Value="{DynamicResource Label}"/><Setter Property="Width" Value="230"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="PasswordBox">
-        <Border x:Name="B" Background="#1C1C1E" BorderBrush="#48484A" BorderThickness="1" CornerRadius="7" Padding="8,5"><ScrollViewer x:Name="PART_ContentHost"/></Border>
+        <Border x:Name="B" Background="{DynamicResource Field}" BorderBrush="{DynamicResource FieldBorder}" BorderThickness="1" CornerRadius="7" Padding="8,5"><ScrollViewer x:Name="PART_ContentHost"/></Border>
         <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#0A84FF"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter></Style>
   </Window.Resources>
   <!-- normal (non-transparent) window: Windows 11 draws the rounded corners and shadow (Settings.cs), text stays ClearType-sharp -->
-  <WindowChrome.WindowChrome><WindowChrome CaptionHeight="0" GlassFrameThickness="0,0,0,1" ResizeBorderThickness="0" UseAeroCaptionButtons="False"/></WindowChrome.WindowChrome>
-  <Border Background="#1E1E20">
+  <WindowChrome.WindowChrome><WindowChrome CaptionHeight="0" GlassFrameThickness="-1" ResizeBorderThickness="0" UseAeroCaptionButtons="False"/></WindowChrome.WindowChrome>
+  <!-- the whole window is glass (Windows Acrylic backdrop, Settings.cs); only the sidebar lets it show, like a macOS sidebar.
+       Content stays opaque: glass belongs to the floating / navigation layer, never under content -->
+  <Border Background="Transparent">
     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition/></Grid.ColumnDefinitions>
-      <Border Name="Side" Background="#161618" CornerRadius="0"><DockPanel Margin="14">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,20">
-          <Ellipse Name="CloseBtn" Width="12" Height="12" Fill="#FF5F57" Cursor="Hand" Margin="0,0,8,0" ToolTip="Close"/>
-          <Ellipse Name="MinBtn" Width="12" Height="12" Fill="#FEBC2E" Cursor="Hand" Margin="0,0,8,0" ToolTip="Minimise"/>
-          <Ellipse Width="12" Height="12" Fill="#3A3A3C"/></StackPanel>
+      <Border Grid.Column="1" Background="{DynamicResource Window}"/>
+      <Border Name="Side" Background="{DynamicResource SideGlass}" BorderBrush="{DynamicResource Hairline}" BorderThickness="0,0,1,0"><DockPanel Margin="14">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,-4,0,16">
+          <Button Name="CloseBtn" Style="{StaticResource Light}" Background="#FF5F57" Content="&#xE8BB;" ToolTip="Close (Ctrl+W)" AutomationProperties.Name="Close"/>
+          <Button Name="MinBtn" Style="{StaticResource Light}" Background="#FEBC2E" Content="&#xE921;" ToolTip="Minimise (Ctrl+M)" AutomationProperties.Name="Minimise"/>
+          <Grid Width="20" Height="20"><Ellipse Width="12" Height="12" Fill="{DynamicResource Track}"/></Grid></StackPanel>
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,20">
           <Image Name="Logo" Width="36" Height="36"/>
           <StackPanel Margin="10,0,0,0" VerticalAlignment="Center"><TextBlock Text="FakeLock" FontSize="16" FontWeight="Bold"/>
-            <TextBlock Name="Ver" FontSize="11" Foreground="#8E8E93"/></StackPanel></StackPanel>
-        <Border DockPanel.Dock="Bottom" CornerRadius="8" Background="#232325" Padding="10,8"><StackPanel Orientation="Horizontal">
-          <Ellipse Name="RunDot" Width="8" Height="8" Fill="#8E8E93" Margin="0,0,8,0"/>
-          <TextBlock Name="RunText" Text="Checking..." Foreground="#C7C7CC" FontSize="12"/></StackPanel></Border>
-        <StackPanel Name="Nav"/>
+            <TextBlock Name="Ver" FontSize="11" Foreground="{DynamicResource Label2}"/></StackPanel></StackPanel>
+        <Border DockPanel.Dock="Bottom" CornerRadius="10" Background="{DynamicResource Status}" Padding="10,8"><StackPanel Orientation="Horizontal">
+          <Ellipse Name="RunDot" Width="8" Height="8" Fill="#8E8E93" Margin="0,0,8,0" VerticalAlignment="Center"/>
+          <TextBlock Name="RunText" Text="Checking..." Foreground="{DynamicResource Label2}" FontSize="12"/></StackPanel></Border>
+        <StackPanel Name="Nav" KeyboardNavigation.DirectionalNavigation="Cycle"/>
       </DockPanel></Border>
       <Grid Grid.Column="1" Name="Pages"/>
-      <Border Grid.Column="1" Name="Toast" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,20" Background="#F22C2C2E"
-              CornerRadius="9" Padding="14,8" Opacity="0" IsHitTestVisible="False" BorderBrush="#48484A" BorderThickness="1">
+      <Border Grid.Column="1" Name="Toast" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,20" Background="{DynamicResource ToastFill}"
+              CornerRadius="10" Padding="14,8" Opacity="0" IsHitTestVisible="False" BorderBrush="{DynamicResource Hairline}" BorderThickness="1">
+        <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+        <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.18"/></Border.Effect>
         <TextBlock Name="ToastText"/></Border>
     </Grid>
   </Border>
