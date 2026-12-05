@@ -15,6 +15,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -29,6 +30,15 @@ static class Sys
 {
     public static string Root;
     public static string P(string name) { return IOPath.Combine(Root, name); }
+    // Log(what, e): a failure the window doesn't show goes to log.txt beside lock.ps1 (the log lock.ps1 writes too).
+    // If log.txt can't be written either (lock.ps1 mid-write), it goes to the debug output (DebugView) instead.
+    public static void Log(string what, Exception e)
+    {
+        string line = DateTime.Now.ToString("MM-dd HH:mm:ss") + " settings: " + what + ": " + e.Message;
+        string dir = Root ?? IOPath.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        try { File.AppendAllText(IOPath.Combine(dir, "log.txt"), line + Environment.NewLine); }
+        catch (Exception le) { Trace.WriteLine("FakeLock " + line + " (log.txt: " + le.Message + ")"); }
+    }
     public static string InstallDir = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FakeLock");
     static string System32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
 
@@ -48,7 +58,7 @@ static class Sys
                 foreach (ManagementObject p in q.Get())
                     if ((p["CommandLine"] ?? "").ToString().IndexOf("lock.ps1", StringComparison.OrdinalIgnoreCase) >= 0) r.Add(Convert.ToInt32(p["ProcessId"]));
         }
-        catch { }
+        catch (Exception e) { Log("listing lock.ps1 processes", e); }
         return r;
     }
     public static bool Off;   // "Use FakeLock" switched off: nothing may start the lock
@@ -59,7 +69,7 @@ static class Sys
     public static void StartLock() { Process.Start(IOPath.Combine(System32, "wscript.exe"), "\"" + P("launcher.vbs") + "\""); }
     public static void StopLock()
     {
-        foreach (int id in LockPids()) try { Process.GetProcessById(id).Kill(); } catch { }
+        foreach (int id in LockPids()) try { Process.GetProcessById(id).Kill(); } catch (Exception e) { Log("stopping lock.ps1 (pid " + id + ")", e); }
         System.Threading.Thread.Sleep(400);
     }
     public static void Request(string r)
@@ -74,8 +84,9 @@ static class Sys
         string path = Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.Machine) + ";" + Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User);
         foreach (string d in path.Split(';'))
         {
-            try { string f = IOPath.Combine(Environment.ExpandEnvironmentVariables(d.Trim().Trim('"')), "ffmpeg.exe"); if (d.Trim().Length > 0 && File.Exists(f)) return f; }
-            catch { }
+            string dir = Environment.ExpandEnvironmentVariables(d.Trim().Trim('"'));
+            if (dir.Length == 0 || dir.IndexOfAny(IOPath.GetInvalidPathChars()) >= 0) continue;
+            string f = IOPath.Combine(dir, "ffmpeg.exe"); if (File.Exists(f)) return f;
         }
         return null;
     }
@@ -92,7 +103,7 @@ static class Sys
                 foreach (Match m in Regex.Matches(all, "\"([^\"]+)\" \\(video\\)")) r.Add(m.Groups[1].Value);
             }
         }
-        catch { }
+        catch (Exception e) { Log("listing cameras with ffmpeg", e); }
         return r;
     }
 
@@ -116,9 +127,9 @@ static class Sys
             // FakeLock.exe --logon starts the lock and, with Show FakeLock at logon, covers the desktop until it is up
             Shortcut(StartLnk, System.Windows.Forms.Application.ExecutablePath, "--logon", Root);
             // Windows holds Startup-folder apps back a few seconds after sign-in: no wait for this user
-            try { using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize")) k.SetValue("StartupDelayInMSec", 0, RegistryValueKind.DWord); } catch { }
+            try { using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize")) k.SetValue("StartupDelayInMSec", 0, RegistryValueKind.DWord); } catch (Exception e) { Log("turning off the startup delay", e); }
         }
-        else { try { File.Delete(StartLnk); } catch { } if (HasTask()) Run("schtasks.exe", "/delete /tn FakeLock /f", true); }
+        else { try { File.Delete(StartLnk); } catch (Exception e) { Log("removing the Startup shortcut", e); } if (HasTask()) Run("schtasks.exe", "/delete /tn FakeLock /f", true); }
     }
     const string PolKey = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
     public static bool WinL()
@@ -131,7 +142,7 @@ static class Sys
         catch { Run("reg.exe", "add \"HKCU\\" + PolKey + "\" /v DisableLockWorkstation /t REG_DWORD /d " + (on ? 1 : 0) + " /f", true); }   // policy key can need admin
     }
 
-    public static void Shortcut(string lnk, string target, string arguments, string workDir)
+    public static void Shortcut(string lnk, string target, string arguments, string workDir, string description = null)
     {
         Type t = Type.GetTypeFromProgID("WScript.Shell");
         object sh = Activator.CreateInstance(t);
@@ -140,18 +151,19 @@ static class Sys
         st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
         st.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { arguments });
         st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
+        if (description != null) st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { description });
         st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
     }
 
     public static bool Uninstall()
     {
         if (MessageBox.Show("Remove FakeLock from this PC?\n\nThis stops it, turns Windows' own Win + L lock back on and deletes your FakeLock password, Face ID data and pictures.",
-                "Uninstall FakeLock", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return false;
+                "Uninstall FakeLock", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return false;
         StopLock(); SetStartup(false); if (WinL()) SetWinL(false);
         foreach (string l in new[] { IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"),
                                      IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FakeLock.lnk") })
-            try { File.Delete(l); } catch { }
-        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FakeLock", false); } catch { }
+            try { File.Delete(l); } catch (Exception e) { Log("removing " + l, e); }
+        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FakeLock", false); } catch (Exception e) { Log("removing the Apps & features entry", e); }
         // only ever delete the installed copy, never a dev / git folder
         if (string.Equals(Root.TrimEnd('\\'), InstallDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
         {
@@ -163,6 +175,14 @@ static class Sys
     }
 }
 
+// critically damped spring curve (damping ratio 1, Apple's default): fast start, soft landing, no wobble.
+// Same curve as SpringSettle in winl.cs; replaces fixed ease-out and BackEase's fake bounce.
+class Settle : EasingFunctionBase
+{
+    public Settle() { EasingMode = EasingMode.EaseIn; }   // EaseIn = the curve as written
+    protected override double EaseInCore(double t) { double w = 8; return (1 - (1 + w * t) * Math.Exp(-w * t)) / (1 - 9 * Math.Exp(-8)); }
+    protected override Freezable CreateInstanceCore() { return new Settle(); }
+}
 class SettingsUi
 {
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -179,7 +199,7 @@ class SettingsUi
         new[] { "Rounded", "SF Pro Rounded, Segoe UI Variable Display" }, new[] { "Display", "SF Pro Display, Segoe UI Variable Display" },
         new[] { "Serif", "New York, Georgia" }, new[] { "Mono", "SF Mono, Cascadia Mono, Consolas" } };
     static readonly string[][] Colors = {
-        new[] { "Glass", "" }, new[] { "White", "#FFFFFF" }, new[] { "Pink", "#FF7AB8" }, new[] { "Orange", "#FFA24D" },
+        new[] { "Glass", "" }, new[] { "Liquid Glass", "" }, new[] { "White", "#FFFFFF" }, new[] { "Pink", "#FF7AB8" }, new[] { "Orange", "#FFA24D" },
         new[] { "Yellow", "#FFD95A" }, new[] { "Green", "#63E68C" }, new[] { "Blue", "#64BCFF" }, new[] { "Purple", "#BC94FF" } };
 
     public static void Run(string version)
@@ -205,8 +225,68 @@ class SettingsUi
     static TextBlock Tx(string text, double size, string color, FontWeight weight)
     {
         var t = new TextBlock(); t.Text = text; t.FontSize = size; t.FontWeight = weight; t.TextWrapping = TextWrapping.Wrap;
-        if (!string.IsNullOrEmpty(color)) t.Foreground = Br(color);
+        if (string.IsNullOrEmpty(color)) { }
+        else if (color[0] == '#') t.Foreground = Br(color);
+        else t.SetResourceReference(TextBlock.ForegroundProperty, color);   // theme token, e.g. "Label2"
         return t;
+    }
+    // secondary text: 12 pt on the macOS scale, roomy leading for wrapped hints
+    static TextBlock Note(string text)
+    {
+        var t = Tx(text, 12, "Label2"); t.LineHeight = 16; return t;
+    }
+
+    // ---------------- theme: follows the Windows app theme (Settings > Personalization > Colors), no in-app switch ----------------
+    // name, dark, light. Secondary text #98989D on the dark card #2A2A2C is 4.9:1; #636366 on light #F0F0F2 is 5.0:1.
+    static readonly string[][] Tokens = {
+        new[] { "Window", "#1E1E20", "#F0F0F2" }, new[] { "Sidebar", "#161618", "#E4E4E7" }, new[] { "Card", "#2A2A2C", "#FFFFFF" },
+        new[] { "CardBorder", "#333336", "#DCDCE0" }, new[] { "Separator", "#38383B", "#E5E5EA" }, new[] { "Hairline", "#3A3A3D", "#D1D1D6" },
+        new[] { "Label", "#FFFFFF", "#1D1D1F" }, new[] { "Label2", "#98989D", "#636366" }, new[] { "Status", "#232325", "#ECECEF" },
+        new[] { "Control", "#3A3A3C", "#E3E3E8" }, new[] { "Overlay", "#FFFFFF", "#000000" }, new[] { "NavHover", "#2A2A2D", "#D6D6DB" },
+        new[] { "Track", "#48484A", "#D1D1D6" }, new[] { "Field", "#1C1C1E", "#FFFFFF" }, new[] { "FieldBorder", "#48484A", "#C7C7CC" },
+        new[] { "Thumb", "#40FFFFFF", "#40000000" }, new[] { "ToastFill", "#F22C2C2E", "#F5FFFFFF" },
+        new[] { "SideGlass", "#33161618", "#40F2F2F5" },   // light tint over the Acrylic backdrop; Theme() makes it opaque when glass is off
+        new[] { "DangerText", "#FF6961", "#D70015" }, new[] { "DangerFill", "#3A2224", "#FCE8E8" } };   // red label 5.2:1 / 4.6:1 on its fill
+    static bool LightTheme()
+    {
+        try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")) { object v = k == null ? null : k.GetValue("AppsUseLightTheme"); return v is int && (int)v == 1; } }
+        catch { return false; }
+    }
+    void Theme()
+    {
+        bool light = LightTheme();
+        foreach (var t in Tokens) win.Resources[t[0]] = Br(light ? t[2] : t[1]);
+        if (!glass) win.Resources["SideGlass"] = win.Resources["Sidebar"];   // Windows 10, or Transparency effects off: solid sidebar
+        try { int dark = light ? 0 : 1; DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(win).Handle, 20, ref dark, 4); } catch (Exception e) { Sys.Log("dark window border", e); }
+    }
+
+    // sidebar glass: Windows 11 Acrylic system backdrop (blurs and tints what is behind the window, like macOS's
+    // behind-window sidebar material). Honours Settings > Personalization > Colors > Transparency effects.
+    bool glass;
+    void Glass(IntPtr hwnd)
+    {
+        glass = false;
+        try
+        {
+            if (!SystemParameters.IsGlassEnabled) return;
+            using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+            { object v = k == null ? null : k.GetValue("EnableTransparency"); if (v is int && (int)v == 0) return; }
+            var src = System.Windows.Interop.HwndSource.FromHwnd(hwnd);
+            int acrylic = 3;   // DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_TRANSIENTWINDOW (Acrylic); fails before Windows 11 22H2
+            if (DwmSetWindowAttribute(hwnd, 38, ref acrylic, 4) != 0) return;
+            src.CompositionTarget.BackgroundColor = System.Windows.Media.Colors.Transparent;
+            glass = true;
+        }
+        catch (Exception e) { Sys.Log("acrylic backdrop", e); }
+    }
+
+    // ---------------- motion: brief, eased, and off when Windows "Animation effects" is off ----------------
+    static bool Motion { get { return SystemParameters.ClientAreaAnimation; } }
+    static void Ease(IAnimatable o, DependencyProperty p, double to, int ms, IEasingFunction e)
+    {
+        if (!Motion || ms <= 0) { o.BeginAnimation(p, null); ((DependencyObject)o).SetValue(p, to); return; }
+        var a = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)); a.EasingFunction = e ?? new Settle();
+        o.BeginAnimation(p, a);
     }
     static TextBlock Tx(string text, double size, string color) { return Tx(text, size, color, FontWeights.Normal); }
     static TextBlock Tx(string text, double size) { return Tx(text, size, null, FontWeights.Normal); }
@@ -217,7 +297,22 @@ class SettingsUi
     Button Btn(string text, Action click) { return Btn(text, click, "Btn"); }
     CheckBox Switch(bool on, Action<CheckBox> click)
     {
-        var c = new CheckBox(); c.Style = (Style)Res("Switch"); c.IsChecked = on; c.Click += delegate { click(c); }; return c;
+        var c = new CheckBox(); c.Style = (Style)Res("Switch"); c.IsChecked = on; c.Click += delegate { click(c); };
+        c.Loaded += delegate { Paint(c, false); };   // first show: no slide
+        RoutedEventHandler h = delegate { Paint(c, c.IsLoaded); }; c.Checked += h; c.Unchecked += h;
+        return c;
+    }
+    // knob slides on a damping-1 spring curve (settles, no fake bounce), green fades in
+    static void Paint(CheckBox c, bool animate)
+    {
+        if (c.Template == null) return;
+        var k = c.Template.FindName("K", c) as FrameworkElement; var on = c.Template.FindName("On", c) as UIElement;
+        if (k == null || on == null) return;
+        var tt = k.RenderTransform as TranslateTransform;
+        if (tt == null || tt.IsFrozen) { tt = new TranslateTransform(); k.RenderTransform = tt; }
+        bool v = c.IsChecked == true;
+        Ease(tt, TranslateTransform.XProperty, v ? 16 : 0, animate ? 240 : 0, new Settle());
+        Ease(on, UIElement.OpacityProperty, v ? 1 : 0, animate ? 160 : 0, null);
     }
     static StackPanel HStack(params UIElement[] els)
     {
@@ -226,37 +321,55 @@ class SettingsUi
     Border Icon(int glyph, string bg)
     {
         var b = new Border(); b.Width = 28; b.Height = 28; b.CornerRadius = new CornerRadius(7); b.Background = Br(bg);
-        var t = Tx(G(glyph), 14, "#FFFFFF"); t.FontFamily = glyphFont; t.HorizontalAlignment = HorizontalAlignment.Center; t.VerticalAlignment = VerticalAlignment.Center;
+        var t = Tx(G(glyph), 14, bg == "#FFFFFF" ? "#1D1D1F" : "#FFFFFF");   // dark glyph on a white tile (was white on white)
+        if (bg == "#FFFFFF") { b.BorderThickness = new Thickness(1); b.SetResourceReference(Border.BorderBrushProperty, "Hairline"); }   // white tile keeps its edge on a white card
+        t.FontFamily = glyphFont; t.HorizontalAlignment = HorizontalAlignment.Center; t.VerticalAlignment = VerticalAlignment.Center;
         b.Child = t; return b;
     }
     StackPanel Page(string key, int glyph, string label, string title, string sub)
     {
-        var rb = new RadioButton(); rb.Style = (Style)Res("Nav"); rb.GroupName = "nav";
+        var rb = new RadioButton(); rb.Style = (Style)Res("Nav"); rb.GroupName = "nav"; AutomationProperties.SetName(rb, label);
         var g = Tx(G(glyph), 14); g.FontFamily = glyphFont; g.Margin = new Thickness(0, 1, 10, 0); g.Width = 18;
         rb.Content = HStack(g, Tx(label, 13, null, FontWeights.Medium));
         rb.Checked += delegate { ShowPage(key); }; nav.Children.Add(rb); navs[key] = rb;
-        var sv = new ScrollViewer(); sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; sv.Visibility = Visibility.Collapsed;
+        var sv = new ScrollViewer(); sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; sv.Visibility = Visibility.Collapsed; sv.Focusable = false;
         var sp = new StackPanel(); sp.Margin = new Thickness(32, 30, 32, 36); sv.Content = sp;
-        sp.Children.Add(Tx(title, 26, "#FFFFFF", FontWeights.Bold));
-        var s = Tx(sub, 13, "#8E8E93"); s.Margin = new Thickness(0, 4, 0, 4); sp.Children.Add(s);
+        sp.RenderTransform = new TranslateTransform();
+        sp.Children.Add(Tx(title, 26, "Label", FontWeights.Bold));
+        var s = Tx(sub, 13, "Label2"); s.LineHeight = 18; s.Margin = new Thickness(0, 4, 0, 4); sp.Children.Add(s);
         pageHost.Children.Add(sv); pages[key] = sv; return sp;
     }
+    string shown;
     void ShowPage(string key)
     {
         foreach (var kv in pages) kv.Value.Visibility = kv.Key == key ? Visibility.Visible : Visibility.Collapsed;
         if (navs[key].IsChecked != true) navs[key].IsChecked = true;
+        if (shown == key) return;
+        // new page settles in: short fade and 6 px rise (skipped when animations are off)
+        var sv = pages[key]; var sp = (FrameworkElement)sv.Content; sv.ScrollToTop();
+        if (shown != null && Motion)
+        {
+            var tt = (TranslateTransform)sp.RenderTransform;
+            sv.BeginAnimation(UIElement.OpacityProperty, null); tt.BeginAnimation(TranslateTransform.YProperty, null);   // drop the held end value of the last visit
+            sv.Opacity = 0; tt.Y = 6;
+            Ease(sv, UIElement.OpacityProperty, 1, 180, null);
+            Ease((TranslateTransform)sp.RenderTransform, TranslateTransform.YProperty, 0, 240, null);
+        }
+        shown = key;
     }
     static StackPanel Card(StackPanel page, string title)
     {
-        if (!string.IsNullOrEmpty(title)) { var h = Tx(title.ToUpper(), 11, "#8E8E93", FontWeights.SemiBold); h.Margin = new Thickness(6, 22, 0, 7); page.Children.Add(h); }
-        var b = new Border(); b.Background = Br("#2A2A2C"); b.CornerRadius = new CornerRadius(10); b.BorderBrush = Br("#333336"); b.BorderThickness = new Thickness(1);
+        // macOS grouped-form header: 13 pt semibold in title case, not iOS small caps
+        if (!string.IsNullOrEmpty(title)) { var h = Tx(title, 13, "Label", FontWeights.SemiBold); h.Margin = new Thickness(4, 24, 0, 8); page.Children.Add(h); }
+        var b = new Border(); b.CornerRadius = new CornerRadius(10); b.BorderThickness = new Thickness(1);
+        b.SetResourceReference(Border.BackgroundProperty, "Card"); b.SetResourceReference(Border.BorderBrushProperty, "CardBorder");
         if (string.IsNullOrEmpty(title)) b.Margin = new Thickness(0, 18, 0, 0);
         var sp = new StackPanel(); b.Child = sp; page.Children.Add(b); return sp;
     }
     static void Sep(StackPanel card)
     {
         if (card.Children.Count == 0) return;
-        var s = new Border(); s.Height = 1; s.Background = Br("#363639"); s.Margin = new Thickness(14, 0, 0, 0); card.Children.Add(s);
+        var s = new Border(); s.Height = 1; s.SetResourceReference(Border.BackgroundProperty, "Separator"); s.Margin = new Thickness(14, 0, 0, 0); card.Children.Add(s);
     }
     class Row { public Grid Grid; public TextBlock Hint; }
     static Row AddRow(StackPanel card, string title, string hint, FrameworkElement control, FrameworkElement icon)
@@ -266,12 +379,20 @@ class SettingsUi
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        if (icon != null) { icon.Margin = new Thickness(0, 0, 12, 0); icon.VerticalAlignment = VerticalAlignment.Center; g.Children.Add(icon); }
+        if (icon != null)
+        {   // centre narrower marks (24 px step dots) in the 28 px icon column so every title starts at the same x
+            double pad = double.IsNaN(icon.Width) ? 0 : Math.Max(0, (28 - icon.Width) / 2);
+            icon.Margin = new Thickness(pad, 0, 12 + pad, 0); icon.VerticalAlignment = VerticalAlignment.Center; g.Children.Add(icon);
+        }
         var tx = new StackPanel(); tx.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(tx, 1);
         tx.Children.Add(Tx(title, 13));
-        var h = Tx(hint ?? "", 11.5, "#8E8E93"); h.Margin = new Thickness(0, 2, 0, 0); if (string.IsNullOrEmpty(hint)) h.Visibility = Visibility.Collapsed;
+        var h = Note(hint ?? ""); h.Margin = new Thickness(0, 2, 0, 0); if (string.IsNullOrEmpty(hint)) h.Visibility = Visibility.Collapsed;
         tx.Children.Add(h); g.Children.Add(tx);
-        if (control != null) { control.VerticalAlignment = VerticalAlignment.Center; control.Margin = new Thickness(16, 0, 0, 0); Grid.SetColumn(control, 2); g.Children.Add(control); }
+        if (control != null)
+        {
+            control.VerticalAlignment = VerticalAlignment.Center; control.Margin = new Thickness(16, 0, 0, 0); Grid.SetColumn(control, 2); g.Children.Add(control);
+            if (string.IsNullOrEmpty(AutomationProperties.GetName(control))) AutomationProperties.SetName(control, title);   // screen readers hear the row title
+        }
         card.Children.Add(g);
         return new Row { Grid = g, Hint = h };
     }
@@ -292,14 +413,25 @@ class SettingsUi
         }
         return w;
     }
+    // destructive actions: warning with Cancel as the default button
+    bool Confirm(string title, string body)
+    {
+        return MessageBox.Show(win, body, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK;
+    }
     void Say(string t)
     {
         F<TextBlock>("ToastText").Text = t;
+        var toast = F<Border>("Toast"); var tt = (TranslateTransform)toast.RenderTransform;
+        if (!Motion) { toast.BeginAnimation(UIElement.OpacityProperty, null); toast.Opacity = 1; tt.Y = 0; sayTimer.Stop(); sayTimer.Start(); return; }
+        // rises 8 px while fading in (eased), holds, then fades out
+        var ease = new Settle();
         var a = new DoubleAnimationUsingKeyFrames();
-        foreach (var k in new[] { new[] { 0.0, 0 }, new[] { 150.0, 1 }, new[] { 2400.0, 1 }, new[] { 2800.0, 0 } })
-            a.KeyFrames.Add(new LinearDoubleKeyFrame(k[1], KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(k[0]))));
-        F<Border>("Toast").BeginAnimation(UIElement.OpacityProperty, a);
+        foreach (var k in new[] { new[] { 0.0, 0 }, new[] { 200.0, 1 }, new[] { 2400.0, 1 }, new[] { 2800.0, 0 } })
+            a.KeyFrames.Add(new EasingDoubleKeyFrame(k[1], KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(k[0])), ease));
+        toast.BeginAnimation(UIElement.OpacityProperty, a);
+        var y = new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(260)); y.EasingFunction = ease; tt.BeginAnimation(TranslateTransform.YProperty, y);
     }
+    DispatcherTimer sayTimer;   // reduced motion: toast shows, then hides without a fade
     static BitmapImage ReadBmp(string path, int w)
     {
         try
@@ -313,6 +445,19 @@ class SettingsUi
     {
         var d = new OpenFileDialog(); d.Filter = filter;
         return d.ShowDialog() == true ? d.FileName : null;
+    }
+    // swatch / preview stand-in for the Liquid Glass clock (the real one shows the blurred wallpaper through the digits)
+    // face.dat from the current Face ID (header -3.0); an older file needs setting up again
+    static bool FaceSaved()
+    {
+        try { using (var r = new BinaryReader(File.OpenRead(Sys.P("face.dat")))) return r.ReadDouble() == -3.0; } catch { return false; }
+    }
+    static Brush LiquidBrush()
+    {
+        var g = new LinearGradientBrush(); g.StartPoint = new Point(0, 0); g.EndPoint = new Point(0, 1);
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(200, 255, 255, 255), 0));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(70, 200, 220, 255), 0.5));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(140, 255, 255, 255), 1)); return g;
     }
     static Brush GlassBrush()
     {
@@ -340,7 +485,7 @@ class SettingsUi
         {
             var e = (Ellipse)g.Children[0]; var t = (TextBlock)g.Children[1];
             if (img != null) { e.Fill = new ImageBrush(img) { Stretch = Stretch.UniformToFill }; t.Text = ""; }
-            else { e.Fill = Br("#66FFFFFF"); t.Text = Initials(Name()); }
+            else { e.Fill = Br(g.Width < 40 ? "#6E6E73" : "#66FFFFFF"); t.Text = Initials(Name()); }   // solid grey on cards (white initials 5.1:1), glassy only on the wallpaper preview
         }
     }
 
@@ -355,27 +500,39 @@ class SettingsUi
     void Build()
     {
         style = new Dictionary<string, object> { { "font", "Rounded" }, { "weight", "SemiBold" }, { "color", "Glass" }, { "box", "Frosted" } };
-        try
-        {
-            var loaded = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Sys.P("style.json")));
-            foreach (var kv in loaded) style[kv.Key] = kv.Value;
-        }
-        catch { }
+        if (File.Exists(Sys.P("style.json")))
+            try
+            {
+                var loaded = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Sys.P("style.json")));
+                foreach (var kv in loaded) style[kv.Key] = kv.Value;
+            }
+            catch (Exception e) { Sys.Log("style.json unreadable, using defaults", e); }
 
         using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) win = (Window)XamlReader.Load(s);
         win.SourceInitialized += delegate {   // Windows 11 rounded corners + shadow (ignored on Windows 10)
-            int round = 2; DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(win).Handle, 33, ref round, 4); };
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(win).Handle;
+            int round = 2; DwmSetWindowAttribute(hwnd, 33, ref round, 4);
+            Glass(hwnd); Theme(); };
         nav = F<StackPanel>("Nav"); pageHost = F<Grid>("Pages");
-        F<Ellipse>("CloseBtn").MouseLeftButtonUp += delegate { win.Close(); };
-        F<Ellipse>("MinBtn").MouseLeftButtonUp += delegate { win.WindowState = WindowState.Minimized; };
-        F<Border>("Side").MouseLeftButtonDown += (o, e) => { if (!(e.OriginalSource is Ellipse)) try { win.DragMove(); } catch { } };
+        Theme(); win.SourceInitialized += delegate { Theme(); };
+        SystemEvents.UserPreferenceChanged += (o, e) => { if (e.Category == UserPreferenceCategory.General) win.Dispatcher.BeginInvoke(new Action(() => { Glass(new System.Windows.Interop.WindowInteropHelper(win).Handle); Theme(); })); };   // live light / dark and transparency switch
+        sayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2600) };
+        sayTimer.Tick += delegate { sayTimer.Stop(); F<Border>("Toast").Opacity = 0; };
+        F<Button>("CloseBtn").Click += delegate { win.Close(); };
+        F<Button>("MinBtn").Click += delegate { win.WindowState = WindowState.Minimized; };
+        win.KeyDown += (o, e) => {   // standard window shortcuts
+            if (System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.Control) return;
+            if (e.Key == System.Windows.Input.Key.W) { win.Close(); e.Handled = true; }
+            else if (e.Key == System.Windows.Input.Key.M) { win.WindowState = WindowState.Minimized; e.Handled = true; }
+        };
+        F<Border>("Side").MouseLeftButtonDown += (o, e) => { if (!(e.OriginalSource is Ellipse) && e.LeftButton == System.Windows.Input.MouseButtonState.Pressed) win.DragMove(); };
         F<TextBlock>("Ver").Text = "Version " + version.Split('+')[0];
         try
         {
             var ico = new BitmapImage(); ico.BeginInit(); ico.StreamSource = Assembly.GetExecutingAssembly().GetManifestResourceStream("icon.png"); ico.CacheOption = BitmapCacheOption.OnLoad; ico.EndInit();
             F<Image>("Logo").Source = ico; win.Icon = ico;
         }
-        catch { }
+        catch (Exception e) { Sys.Log("app icon", e); }
 
         Sys.Off = !On("enabled");
         BuildStart(); bootSw.IsEnabled = winlSw.IsEnabled = !Sys.Off; BuildLook(); BuildFace(); BuildIsland(); BuildPassword(); BuildUpdates(); BuildAbout();
@@ -395,7 +552,7 @@ class SettingsUi
     }
     static void SetDot(Border d, bool ok)
     {
-        d.Background = ok ? Br("#34C759") : Brushes.Transparent; d.BorderBrush = ok ? Br("#34C759") : Br("#636366");
+        d.Background = ok ? Br("#34C759") : Brushes.Transparent; d.BorderBrush = ok ? Br("#34C759") : Br("#8E8E93");   // 3:1 or more on both card colours
         d.Child.Visibility = ok ? Visibility.Visible : Visibility.Hidden;
     }
 
@@ -466,7 +623,7 @@ class SettingsUi
     void BuildLook()
     {
         var p = Page("look", 0xE72E, "Lock Screen", "Lock Screen", "Your name, picture, clock and wallpaper.");
-        prev = new Border(); prev.Height = 270; prev.CornerRadius = new CornerRadius(12); prev.Margin = new Thickness(0, 18, 0, 0); prev.ClipToBounds = true;
+        prev = new Border(); prev.Height = 270; prev.CornerRadius = new CornerRadius(10); prev.Margin = new Thickness(0, 18, 0, 0); prev.ClipToBounds = true;
         var pg = new Grid(); prev.Child = pg;
         pg.Children.Add(new System.Windows.Shapes.Rectangle { Fill = Br("#26000000") });
         pg.Children.Add(new Border { Width = 92, Height = 22, CornerRadius = new CornerRadius(11), Background = Brushes.Black, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 8, 0, 0) });
@@ -489,7 +646,7 @@ class SettingsUi
         AddRow(c, "Name", "Shown under your picture.", nameBox, Icon(0xE77B, "#8E8E93"));
         AddRow(c, "Picture", "A photo, or your initials.", HStack(
             Btn("Choose photo...", () => { string f = PickFile("Pictures|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"); if (f != null) { File.Copy(f, Sys.P("avatar.jpg"), true); UpdateAvatars(); Say("Picture saved"); } }),
-            Btn("Use initials", () => { try { File.Delete(Sys.P("avatar.jpg")); } catch { } UpdateAvatars(); Say("Using initials"); })), Avatar(28));
+            Btn("Use initials", () => { try { File.Delete(Sys.P("avatar.jpg")); } catch (Exception ex) { Say("Could not remove the photo: " + ex.Message); return; } UpdateAvatars(); Say("Using initials"); })), Avatar(28));
 
         c = Card(p, "Clock");
         AddBlock(c, "Font", Pills("font", Fonts.Select(f => f[0])));
@@ -497,8 +654,8 @@ class SettingsUi
         var sw = new WrapPanel();
         foreach (var col in Colors)
         {
-            var r = new RadioButton(); r.Style = (Style)Res("Swatch"); r.GroupName = "color"; r.ToolTip = col[0];
-            r.Background = col[1].Length > 0 ? Br(col[1]) : GlassBrush(); r.IsChecked = S("color") == col[0];
+            var r = new RadioButton(); r.Style = (Style)Res("Swatch"); r.GroupName = "color"; r.ToolTip = col[0]; AutomationProperties.SetName(r, col[0]);
+            r.Background = col[1].Length > 0 ? Br(col[1]) : col[0] == "Liquid Glass" ? LiquidBrush() : GlassBrush(); r.IsChecked = S("color") == col[0];
             string name = col[0]; r.Checked += delegate { style["color"] = name; Save(); }; sw.Children.Add(r);
         }
         AddBlock(c, "Colour", sw);
@@ -512,12 +669,12 @@ class SettingsUi
         wallHint = wr.Hint;
         AddRow(c, "Play video wallpaper", "Turn off to save battery; the first frame is shown instead.", Switch(On("liveWallpaper"), s => { style["liveWallpaper"] = s.IsChecked == true; Save(); }), Icon(0xE714, "#FF375F"));
     }
-    static void Del(string n) { try { File.Delete(Sys.P(n)); } catch { } }
+    static void Del(string n) { try { File.Delete(Sys.P(n)); } catch (Exception e) { Sys.Log("deleting " + n, e); } }
     static string WallText() { return File.Exists(Sys.P("wallpaper.mp4")) ? "Video: wallpaper.mp4" : File.Exists(Sys.P("wallpaper.jpg")) ? "Your picture" : "Same as your desktop"; }
     static string WallSrc()
     {
         if (File.Exists(Sys.P("wallpaper.jpg"))) return Sys.P("wallpaper.jpg");
-        try { using (var k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop")) { string w = k == null ? null : k.GetValue("WallPaper") as string; if (!string.IsNullOrEmpty(w) && File.Exists(w)) return w; } } catch { }
+        try { using (var k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop")) { string w = k == null ? null : k.GetValue("WallPaper") as string; if (!string.IsNullOrEmpty(w) && File.Exists(w)) return w; } } catch (Exception e) { Sys.Log("reading the desktop wallpaper path", e); }
         return null;
     }
     void UpdateWall()
@@ -531,9 +688,9 @@ class SettingsUi
         if (pTime == null) return;
         var now = DateTime.Now; pDate.Text = now.ToString("dddd, d MMMM"); pTime.Text = now.ToString("HH:mm");
         var f = Fonts.FirstOrDefault(x => x[0] == S("font")); pTime.FontFamily = new FontFamily(f != null ? f[1] : Fonts[0][1]);
-        try { pTime.FontWeight = (FontWeight)new FontWeightConverter().ConvertFromString(S("weight")); } catch { }
+        try { pTime.FontWeight = (FontWeight)new FontWeightConverter().ConvertFromString(S("weight")); } catch { pTime.FontWeight = FontWeights.SemiBold; }   // unknown weight name: the default
         var col = Colors.FirstOrDefault(x => x[0] == S("color"));
-        pTime.Foreground = col != null && col[1].Length > 0 ? Br(col[1]) : GlassBrush(); pDate.Foreground = pTime.Foreground;
+        pTime.Foreground = col != null && col[1].Length > 0 ? Br(col[1]) : col != null && col[0] == "Liquid Glass" ? LiquidBrush() : GlassBrush(); pDate.Foreground = pTime.Foreground;
         pName.Text = Name();
         switch (S("box"))
         {
@@ -551,7 +708,7 @@ class SettingsUi
         AddRow(c, "Scan my face when the lock appears", "Off: click the notch to scan.", Switch(On("faceId"), s => { style["faceId"] = s.IsChecked == true; Save(); }), null);
         AddRow(c, "Unlock as soon as my face matches", "Off: after the scan, press any key or click to open (like the iPhone).", Switch(On("faceAuto"), s => { style["faceAuto"] = s.IsChecked == true; Save(); }), null);
         c = Card(p, "Camera");
-        camWrap = new WrapPanel(); camWrap.Children.Add(Tx("Looking for cameras...", 12, "#8E8E93")); AddBlock(c, "Webcam", camWrap);
+        camWrap = new WrapPanel(); camWrap.Children.Add(Note("Looking for cameras...")); AddBlock(c, "Webcam", camWrap);
         c = Card(p, "Manage");
         facePw = new PasswordBox();
         facePwRow = AddRow(c, "Your password", "Needed to change Face ID.", facePw, Icon(0xE72E, "#8E8E93")).Grid;
@@ -563,14 +720,17 @@ class SettingsUi
         AddRow(c, "Face ID actions", "Set up opens the lock screen and scans your face from 4 directions.", HStack(
             Btn("Set up", () => send("faceSetup", "Opening Face ID setup..."), "Accent"),
             Btn("Test", () => send("faceTest", "Locking to test Face ID...")),
-            Btn("Reset", () => send("faceReset", "Face ID reset"), "Danger")), null);
-        var n = Tx("Face ID here is 2D and has no liveness check: a photo of you can open it. It is for looks, not security.", 11.5, "#8E8E93");
+            Btn("Reset", () => {
+                if (Sys.Ffmpeg() == null) { Say("Install ffmpeg first"); return; }
+                if (!Sys.CheckPassword(facePw.Password)) { Say("Wrong password"); return; }
+                if (Confirm("Reset Face ID?", "Your saved face is deleted. You can set up Face ID again at any time.")) send("faceReset", "Face ID reset"); }, "Danger")), null);
+        var n = Note("Face ID here is 2D and has no liveness check: a photo of you can open it. It is for looks, not security.");
         n.Margin = new Thickness(6, 12, 0, 0); p.Children.Add(n);
     }
     void ShowCameras(List<string> cams, bool ff)
     {
         camWrap.Children.Clear();
-        if (cams.Count == 0) { camWrap.Children.Add(Tx(ff ? "No camera found." : "Install ffmpeg first (Get started).", 12, "#8E8E93")); return; }
+        if (cams.Count == 0) { camWrap.Children.Add(Note(ff ? "No camera found." : "Install ffmpeg first (Get started).")); return; }
         if (!cams.Contains(S("camera"))) { style["camera"] = cams[0]; Save(); }
         foreach (string cam in cams)
         {
@@ -591,6 +751,17 @@ class SettingsUi
                 style["shape"] = s.IsChecked == true ? "island" : "notch"; Save();
                 if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); }
                 Say("Shape: " + (s.IsChecked == true ? "island" : "notch")); }), Icon(0xE91F, "#FFFFFF"));
+        // island height and up/down nudge, for menu bars that differ per PC; read at start, so FakeLock restarts on release
+        Func<string, double, double, double, string, FrameworkElement> slide = (key, min, max, def, unit) => {
+            var sl = new Slider(); sl.Minimum = min; sl.Maximum = max; sl.Width = 180; sl.IsSnapToTickEnabled = true; sl.TickFrequency = 1;
+            sl.Value = style.ContainsKey(key) ? Convert.ToDouble(style[key]) : def;
+            var t = new TextBlock(); t.Width = 48; t.VerticalAlignment = VerticalAlignment.Center; t.Text = sl.Value + unit;
+            sl.ValueChanged += delegate { t.Text = sl.Value + unit; };
+            sl.PreviewMouseLeftButtonUp += delegate { style[key] = sl.Value; Save(); if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } };
+            sl.LostKeyboardFocus += delegate { if (!style.ContainsKey(key) || Convert.ToDouble(style[key]) != sl.Value) { style[key] = sl.Value; Save(); if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } } };
+            return HStack(sl, t); };
+        AddRow(c, "Island height", "Size of the island compared to the menu bar. FakeLock restarts in the background to apply.", slide("islandHeight", 60, 140, 100, "%"), Icon(0xE740, "#FFFFFF"));
+        AddRow(c, "Island position", "Moves the island up (minus) or down (plus) to center it in your menu bar.", slide("islandOffset", -15, 15, 0, " px"), Icon(0xE8CB, "#FFFFFF"));
         c = Card(p, "Live activities");
         object[][] feats = {
             new object[] { "volume", "Volume and brightness", "Level pills, Silent / Ring", 0xE767, "#0A84FF" },
@@ -629,11 +800,12 @@ class SettingsUi
         }, "Accent");
         removePwBtn = Btn("Remove password", () => {
             if (!Sys.CheckPassword(oldPw.Password)) { Say("Current password is wrong"); return; }
+            if (!Confirm("Remove your password?", "Until you set a new one, any key opens the lock screen.")) return;
             Del("password.txt"); clear(); Say("Password removed");
         }, "Danger");
         save.Margin = new Thickness(0);
         var btns = HStack(save, removePwBtn); btns.Margin = new Thickness(0, 14, 0, 0); p.Children.Add(btns);
-        var n = Tx("FakeLock is a cosmetic lock, not real security: Ctrl + Alt + Del still works and the password is stored as a plain SHA-256 hash. Don't reuse an important password.", 11.5, "#8E8E93");
+        var n = Note("FakeLock is a cosmetic lock, not real security: Ctrl + Alt + Del still works and the password is stored as a plain SHA-256 hash. Don't reuse an important password.");
         n.Margin = new Thickness(6, 14, 0, 0); p.Children.Add(n);
     }
 
@@ -647,8 +819,8 @@ class SettingsUi
         updText = row.Hint; updText.Visibility = Visibility.Visible;
         updBtn = Btn("Check again", () => CheckUpdate(), "Btn");
         updBtn.Margin = new Thickness(16, 0, 0, 0); updBtn.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(updBtn, 2); row.Grid.Children.Add(updBtn);
-        updNotes = Tx("", 12, "#C7C7CC"); updNotes.Margin = new Thickness(6, 16, 0, 0); p.Children.Add(updNotes);
-        var n = Tx("Updating keeps your password, Face ID, pictures and settings.", 11.5, "#8E8E93"); n.Margin = new Thickness(6, 12, 0, 0); p.Children.Add(n);
+        updNotes = Tx("", 12, "Label"); updNotes.LineHeight = 17; updNotes.Margin = new Thickness(6, 16, 0, 0); p.Children.Add(updNotes);
+        var n = Note("Updating keeps your password, Face ID, pictures and settings."); n.Margin = new Thickness(6, 12, 0, 0); p.Children.Add(n);
         navs["updates"].Checked += delegate { if (updUrl == null) CheckUpdate(); };
     }
     static Version NumVer(string v) { Version r; return Version.TryParse(Regex.Replace(v ?? "", "^[vV]|[+-].*$", ""), out r) ? r : null; }
@@ -705,7 +877,7 @@ class SettingsUi
                     using (var sha = System.Security.Cryptography.SHA256.Create())
                         got = "sha256:" + BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
                     if (!string.Equals(got, want.Trim(), StringComparison.OrdinalIgnoreCase))
-                    { try { File.Delete(tmp); } catch { } err = "Update rejected: checksum mismatch. Download does not match the published release."; }
+                    { try { File.Delete(tmp); } catch (Exception e) { Sys.Log("deleting the rejected update", e); } err = "Update rejected: checksum mismatch. Download does not match the published release."; }
                 }
             }
             catch (Exception e) { err = e.Message; }
@@ -738,7 +910,7 @@ class SettingsUi
         bool needCams = !camsLoaded;
         Task.Run(() => {
             bool run = Sys.LockPids().Count > 0; bool ff = Sys.Ffmpeg() != null;
-            bool pw = Sys.HasPassword(); bool face = File.Exists(Sys.P("face.dat"));
+            bool pw = Sys.HasPassword(); bool face = FaceSaved();
             List<string> cams = needCams ? Sys.Cameras() : null;
             win.Dispatcher.BeginInvoke(new Action(() => {
                 refreshing = false;

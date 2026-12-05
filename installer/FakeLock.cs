@@ -57,7 +57,7 @@ static class Program
                 string exe = Path.Combine(Dir, "FakeLock.exe");
                 if (!inDir) CopyRetry(self, exe);
                 File.WriteAllText(verFile, ver);
-                Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"), exe, "");
+                Sys.Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"), exe, "", Dir, "FakeLock settings");
                 Register(exe, ver);
                 if (wasRunning) StartLock();   // update: bring the lock back on the new files
             }
@@ -118,7 +118,7 @@ static class Program
             {
                 string cl = (p["CommandLine"] ?? "").ToString();
                 if (cl.IndexOf(Dir, StringComparison.OrdinalIgnoreCase) < 0 || cl.IndexOf("lock.ps1", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                try { Process.GetProcessById(Convert.ToInt32(p["ProcessId"])).Kill(); any = true; } catch { }
+                try { Process.GetProcessById(Convert.ToInt32(p["ProcessId"])).Kill(); any = true; } catch (Exception e) { Sys.Log("stopping lock.ps1 before the update", e); }
             }
         if (any) System.Threading.Thread.Sleep(500);
         return any;
@@ -149,7 +149,7 @@ static class Program
             var f = new CoverForm();
             f.FormBorderStyle = FormBorderStyle.None; f.StartPosition = FormStartPosition.Manual; f.Bounds = Screen.PrimaryScreen.Bounds;
             f.TopMost = true; f.ShowInTaskbar = false; f.BackColor = System.Drawing.Color.Black;
-            try { if (img != null) using (var fs = File.OpenRead(img)) f.Img = System.Drawing.Image.FromStream(new MemoryStream(ReadAll(fs))); } catch { }
+            try { if (img != null) using (var fs = File.OpenRead(img)) f.Img = System.Drawing.Image.FromStream(new MemoryStream(ReadAll(fs))); } catch (Exception e) { Sys.Log("logon cover wallpaper (plain black instead)", e); }
             var t = new Timer { Interval = 50 }; var started = DateTime.Now;
             // fail-safe: never leave a cover with no lock behind it for more than 30 s
             t.Tick += (s, e) => { if (ready.WaitOne(0) || (DateTime.Now - started).TotalSeconds > 30) { t.Stop(); f.Close(); } };
@@ -170,19 +170,6 @@ static class Program
             float w = Img.Width * k, h = Img.Height * k;
             e.Graphics.DrawImage(Img, (Width - w) / 2, (Height - h) / 2, w, h);
         }
-    }
-
-    static void Shortcut(string lnk, string target, string arguments)
-    {
-        Type t = Type.GetTypeFromProgID("WScript.Shell");
-        object sh = Activator.CreateInstance(t);
-        object sc = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
-        Type st = sc.GetType();
-        st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
-        st.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { arguments });
-        st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { Dir });
-        st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "FakeLock settings" });
-        st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
     }
 
     static void Register(string exe, string ver)

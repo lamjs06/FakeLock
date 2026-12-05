@@ -7,7 +7,7 @@ import { FaceField, LockTitle, Screen, Wall } from "./PromoC2";
 
 // Promo C3: relaxed pacing, every animation left to finish. Clips c3_*.mp4 are 1760x600 notch boxes (notch hanging
 // from the top) over a flat colour; shown full width. A scene that continues the one before passes drop={false}.
-const Field3: React.FC<{ bg: string; clip: string; word: string; sub?: string; ink?: string; drop?: boolean; rate?: number; zoom?: number }> = ({ bg, clip, word, sub, ink = "white", drop = true, rate = R, zoom = 1.6 }) => {
+export const Field3: React.FC<{ bg: string; clip: string; word: string; sub?: string; ink?: string; drop?: boolean; rate?: number; zoom?: number }> = ({ bg, clip, word, sub, ink = "white", drop = true, rate = R, zoom = 1.6 }) => {
   const f = useCurrentFrame(); const L = useLayout(); const vw = L.P ? 1080 * zoom : 1920;
   return (
     <AbsoluteFill style={{ background: bg, alignItems: "center", overflow: "hidden" }}>
@@ -42,7 +42,7 @@ const Setup3: React.FC = () => {
 const R = 1.25; const q = (frames: number) => Math.ceil(frames / R);
 // closing card for GitHub, in the video's own language: white field, the notch dropping from the top,
 // light + bold wordmark, black pills; the app icon is the notch itself on a white tile
-const AppIcon: React.FC<{ size: number }> = ({ size }) => (
+export const AppIcon: React.FC<{ size: number }> = ({ size }) => (
   <svg width={size} height={size} viewBox="0 0 100 100">
     <rect x="1" y="1" width="98" height="98" rx="23" fill="white" stroke="#E4E4E8" strokeWidth="1.5" />
     <path d="M22 1 A7 7 0 0 1 29 8 V34 A12 12 0 0 0 41 46 H59 A12 12 0 0 0 71 34 V8 A7 7 0 0 1 78 1 Z" fill="#111" />
@@ -50,7 +50,7 @@ const AppIcon: React.FC<{ size: number }> = ({ size }) => (
     <path d="M46.5 22 V18.5 A3.5 3.5 0 0 1 53.5 18.5" stroke="white" strokeWidth="2" fill="none" strokeLinecap="round" transform="translate(4.6 -1.6)" />
   </svg>
 );
-const Chip: React.FC<{ t: string }> = ({ t }) => (
+export const Chip: React.FC<{ t: string }> = ({ t }) => (
   <div style={{ padding: "12px 26px", borderRadius: 40, background: "#F0F0F2", color: "#111", fontSize: 30, fontWeight: 600 }}>{t}</div>
 );
 const EndCard3: React.FC = () => {
