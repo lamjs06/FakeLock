@@ -40,7 +40,8 @@ foreach ($b in $pngs) { $w.Write($b) }; $w.Flush(); [IO.File]::WriteAllBytes("$o
 # ---- app.zip: only the files the app needs (never user data) ----
 $stamp = Get-Date -Format 'yyyyMMddHHmm'
 Set-Content "$obj\version.txt" "$Version+$stamp" -NoNewline -Encoding ASCII
-$files = @('lock.ps1', 'facecam.cs', 'launcher.vbs', 'record-toggle.vbs', 'buds.png', 'LICENSE', 'agents\chime.wav', 'agents\timer-alert.wav', 'agents\claude-statusline.sh', 'tick.wav') +
+$files = @('lock.ps1', 'winl.cs', 'facecam.cs','launcher.vbs', 'record-toggle.vbs', 'buds.png', 'LICENSE', 'agents\chime.wav', 'agents\timer-alert.wav', 'agents\claude-statusline.sh', 'tick.wav',
+           'models\face_detection_yunet_2023mar.onnx', 'models\face_recognition_sface_2021dec.onnx', 'models\README.md') +
          @(Get-ChildItem "$repo\buds3d" -File | ForEach-Object { "buds3d\$($_.Name)" })
 $zipPath = "$obj\app.zip"; $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
 try {
