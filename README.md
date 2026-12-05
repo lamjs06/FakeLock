@@ -13,7 +13,7 @@
 https://github.com/user-attachments/assets/de993089-9775-44c3-a72c-5a9eac85ed39
 
 
-**Tech stack:** Windows PowerShell 5.1 · WPF / XAML · C# (compiled on first run with the built-in .NET Framework `csc.exe`) · Windows `FaceDetector` (WinRT) · ffmpeg (webcam, screen recording, video wallpaper) · optional Remotion / React promo video in `promo/app`.
+**Tech stack:** Windows PowerShell 5.1 · WPF / XAML · C# (compiled on first run with the built-in .NET Framework `csc.exe`) · YuNet + SFace face models (ONNX) on Windows ML · ffmpeg (webcam, screen recording, video wallpaper) · optional Remotion / React promo video in `promo/app`.
 
 > [!WARNING]
 > FakeLock is a **cosmetic** lock screen, not real security. The password is stored as an unsalted SHA-256 hash in `password.txt`, Face ID is 2D with no liveness check (a photo can unlock it), and `Ctrl+Alt+Del` still works. The optional setup scripts (`fix.ps1`, `autologon.ps1`) turn **off** Windows' own lock and sign-in password. Only use them on a personal machine where that is acceptable.
@@ -222,7 +222,7 @@ powershell -ExecutionPolicy Bypass -File .\fix.ps1
 | `face.dat` | Your Face ID data |
 | `name.txt`, `style.json` | Shown name, Settings choices |
 | `log.txt` | Log |
-| `WinL.dll`, `FaceCam.dll` | Compiled helpers (rebuilt automatically when missing or when `facecam.cs` changes) |
+| `WinL.dll`, `FaceCam.dll` | Compiled helpers (rebuilt automatically when missing or when `winl.cs` / `facecam.cs` changes) |
 
 ## Promo video (optional)
 
