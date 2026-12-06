@@ -837,6 +837,7 @@ function Get-FrameDt([string]$k, [switch]$Reset) {
 function Unlock([switch]$Face, [switch]$Swipe) {
   if ($script:unlocking) { return }
   $script:unlocking = $true
+  if ($script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }   # notch pill back before the handoff (Set-MusicMode)
   $script:lastTick = $null   # a timer gap from while the lock was up must not read as "woke from sleep" and re-lock
   Stop-Face   # camera off the moment we unlock
   (& $f FaceHint).Visibility = 'Hidden'
@@ -3255,6 +3256,10 @@ function Set-MusicMode([int]$n) {
   if ($n -eq $script:muMode) { return }
   Build-Music; $u = $script:muUi; $old = $script:muMode; $script:muMode = $n; Write-Log "lock music view: $n"
   if ($n -eq 2 -and -not $script:lyOn) { Switch-Lyrics }
+  # the notch pill window sits under the lock's notch; the full-screen view repaints the whole layered lock window,
+  # and between repaints that pill flashed through over the lock icon. Fully see-through while a music view is up.
+  if ($n -gt 0 -and -not $script:muActOff) { $script:muActOff = $true; $actWin.Opacity = 0 }
+  elseif ($n -eq 0 -and $script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }
   $mu = & $f Music; $sp = New-Object Spring
   if ($n -gt 0) { $mu.Visibility = 'Visible'; Update-Music }
   $a = New-Anim $mu.Opacity $(if ($n -gt 0) { 1 } else { 0 }) $(if ($n -gt 0) { 300 } else { 180 })
