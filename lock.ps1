@@ -117,6 +117,14 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
       <Grid.RenderTransform><ScaleTransform x:Name="BgScale" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"/></Grid.RenderTransform>
       <Image Name="Bg" Stretch="UniformToFill"/>
     </Grid>
+    <!-- full-screen music views (Set-MusicMode): the cover full-bleed and sharp (album), cross-fading to a pre-blurred copy (lyrics);
+         the big player and the synced lyrics are built in code. The cover opens / closes it, its lyrics button switches views -->
+    <Grid Name="Music" Visibility="Collapsed" Opacity="0">
+      <Image Name="MusicBg" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+      <Image Name="MusicBlur" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" Opacity="0"/>
+      <Rectangle Fill="#59000000"/>
+      <Grid Name="MusicBody"/>
+    </Grid>
     <StackPanel Name="Top" VerticalAlignment="Top" HorizontalAlignment="Center">
       <StackPanel.RenderTransform><TranslateTransform x:Name="TopMove" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"/></StackPanel.RenderTransform>
       <TextBlock Name="DateText" Foreground="#D9FFFFFF" FontWeight="SemiBold"
@@ -139,7 +147,6 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
             <GradientStop Color="#99FFFFFF" Offset="1"/>
           </LinearGradientBrush>
         </TextBlock.Foreground>
-        <TextBlock.Effect><DropShadowEffect BlurRadius="30" ShadowDepth="0" Opacity="0.3"/></TextBlock.Effect>
       </TextBlock>
       <!-- Liquid Glass: thin bright rim round each digit, the edge highlight that sells the glass -->
       <Path Name="ClockRim" Visibility="Collapsed" IsHitTestVisible="False" StrokeThickness="1.3" Opacity="{Binding Opacity, ElementName=TimeText}"/>
@@ -579,7 +586,7 @@ function Apply-Style {
   if ($style.color -eq 'Liquid Glass') {
     $dt.Foreground = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0xD9)   # clock: Update-ClockGlass
   } elseif ($style.color -eq 'Glass' -or -not $colors[$style.color]) {
-    $tt.Foreground = New-Grad (New-Color '#FFFFFF' 0xE6) (New-Color '#FFFFFF' 0x99)
+    $tt.Foreground = (New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0xB3))   # flat, no gradient, a little see-through
     $dt.Foreground = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0xD9)
   } else {
     $hex = $colors[$style.color]
@@ -609,7 +616,7 @@ function Update-ClockGlass {
   $on = $style.color -eq 'Liquid Glass' -and -not $script:vidLive
   if (-not $on) {
     if ($cg.Visibility -ne 'Collapsed') { $cg.Visibility = 'Collapsed'; $cg.Clip = $null; (& $f ClockRim).Visibility = 'Collapsed' }
-    if ($style.color -eq 'Liquid Glass') { $tt.Foreground = New-Grad (New-Color '#FFFFFF' 0xE6) (New-Color '#FFFFFF' 0x99) }
+    if ($style.color -eq 'Liquid Glass') { $tt.Foreground = (New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0xB3)) }
     $script:clockKey = ''; return
   }
   if ($cg.ActualWidth -eq 0 -and $cg.Visibility -eq 'Visible') { return }
@@ -3061,13 +3068,18 @@ function Add-LkGlass($c) {
   $g = New-Object Windows.Controls.Grid; $g.Width = $c.Width; $g.Margin = New-Object Windows.Thickness 0, (10 * $lkS), 0, 0
   $g.RenderTransformOrigin = New-Object Windows.Point 0.5, 0; $g.RenderTransform = New-Object Windows.Media.ScaleTransform 1, 1
   $vb = New-Object Windows.Media.VisualBrush $bgHost; $vb.ViewboxUnits = 'Absolute'; $vb.Stretch = 'Fill'
-  $bl = New-Object Windows.Shapes.Rectangle; $bl.Fill = $vb; $bl.Margin = New-Object Windows.Thickness (-$pad); $bl.Effect = New-Object Windows.Media.Effects.BlurEffect -Property @{ Radius = 34; RenderingBias = 'Performance' }
+  $bl = New-Object Windows.Shapes.Rectangle; $bl.Fill = $vb; $bl.Margin = New-Object Windows.Thickness (-$pad); $bl.Effect = New-Object Windows.Media.Effects.BlurEffect -Property @{ Radius = 8; RenderingBias = 'Performance' }
+  # liquid glass: the refraction shader (winl.cs GlassFx) bends the blurred copy near the card's rounded edge.
+  # It sits on a holder because the copy already carries the blur effect; no shader (old GPU) = plain frost.
+  $hold = New-Object Windows.Controls.Grid; $hold.ClipToBounds = $true; $hold.Margin = $bl.Margin; $bl.Margin = New-Object Windows.Thickness 0; [void]$hold.Children.Add($bl)
+  try { $hold.Effect = New-Object FakeLockFx.GlassFx } catch { Write-LogOnce 'glassfx' "lock card: glass shader off: $_" }
+  $bl = $hold
   $tn = New-Object Windows.Controls.Border; $tn.CornerRadius = New-Object Windows.CornerRadius $r; $tn.BorderThickness = 1
-  $tn.Background = New-Grad (New-Color '#FFFFFF' 0x2E) (New-Color '#FFFFFF' 0x1A)
-  $tn.BorderBrush = New-Grad (New-Color '#FFFFFF' 0x59) (New-Color '#FFFFFF' 0x10)
+  $tn.Background = New-Grad (New-Color '#FFFFFF' 0x14) (New-Color '#FFFFFF' 0x08)
+  $tn.BorderBrush = New-Grad (New-Color '#FFFFFF' 0x40) (New-Color '#FFFFFF' 0x08)
   [void]$g.Children.Add($bl); [void]$g.Children.Add($tn); [void]$g.Children.Add($c)
   # LayoutUpdated has no sender: a closure carries the card, the brush and the wallpaper host
-  $t = @{ G = $g; VB = $vb; K = ''; H = $bgHost; R = $r }
+  $t = @{ G = $g; VB = $vb; K = ''; H = $bgHost; R = $r; FX = $hold.Effect }
   # re-aim the blurred copy at what's behind the card. Layout changes call it, and so does Place-LkCards every
   # time it moves the card (a render move doesn't re-lay-out, so the copy would show the wrong patch of wallpaper)
   $upd = { $q = $t.G; if ($q.ActualWidth -eq 0 -or -not $q.IsVisible) { return }
@@ -3077,6 +3089,7 @@ function Add-LkGlass($c) {
     # the card may be scaled down in the stack: the copy covers its real on-screen size
     try { $sc = $q.TransformToVisual($t.H).Transform((New-Object Windows.Point $q.ActualWidth, 0)).X - $pt.X; $sc = $sc / $q.ActualWidth } catch { $sc = 1.0 }
     $t.VB.Viewbox = New-Object Windows.Rect ($pt.X - 40 * $sc), ($pt.Y - 40 * $sc), (($q.ActualWidth + 80) * $sc), (($q.ActualHeight + 80) * $sc)
+    if ($t.FX) { $t.FX.SetGeo($q.ActualWidth + 80, $q.ActualHeight + 80, 40, $t.R) }
     $q.Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, $q.ActualWidth, $q.ActualHeight), $t.R, $t.R }.GetNewClosure()
   $g.Add_LayoutUpdated($upd); $g.Tag = $upd
   $g
@@ -3102,12 +3115,10 @@ function Get-LkKeys {
   # newest first, like the notch (Get-OngoingOrder keeps the start times)
   $sk = @{ timer = 'timer'; media = 'media'; prog = 'prog' }; [void](Get-OngoingOrder)
   $k = @($k | Sort-Object { $n = if ($_ -like 'ai-*') { 'ai' } else { $sk[$_] }; if ($n -and $script:ongSince -and $script:ongSince[$n]) { $script:ongSince[$n] } else { [datetime]::MinValue } } -Descending)
-  # in front: an agent waiting for you, then the screen recording; behind: charging and earbuds
+  # in front: an agent waiting for you, then the screen recording; behind: earbuds
   $front = @(); foreach ($kv in $script:agents.GetEnumerator()) { if ($kv.Value.State -in 'approval', 'input') { $front += "appr-$($kv.Key)" } }
   if ($script:rec) { $front += 'rec' }
   $back = @()
-  try { $ps = [Windows.Forms.SystemInformation]::PowerStatus; $pc = [int][math]::Round($ps.BatteryLifePercent * 100)
-    if ($ps.PowerLineStatus -eq 'Online' -and $pc -lt 100 -and $ps.BatteryChargeStatus -ne 'NoSystemBattery') { $back += 'charge' } } catch { Write-LogOnce 'power' "power status: $_" }
   if ($script:bdOn -and $script:bdAt -and ((Get-Date) - $script:bdAt).TotalMinutes -lt 5) { $back += 'buds' }
   @($front) + @($k) + @($back)
 }
@@ -3123,29 +3134,193 @@ function New-LkTimer {
   $script:lkUi.timer = @{ T = $tx; P = $pp.T; PB = $pp.B }; $c
 }
 function New-LkMedia {
-  $c = New-LkCard (96 * $lkS); $sp = New-Object Windows.Controls.StackPanel
-  $g = New-LkRow; $d = 44 * $lkS
-  $cv = New-Object Windows.Controls.Border; $cv.Width = $d; $cv.Height = $d; $cv.CornerRadius = New-Object Windows.CornerRadius (9 * $lkS); $cv.ClipToBounds = $true; Set-Squircle $cv -Clip
+  # macOS lock-screen player: art, title / artist, live waveform; scrubbable progress; volume, prev, play, next, output; lyric line
+  $c = New-LkCard (150 * $lkS); $sp = New-Object Windows.Controls.StackPanel
+  $g = New-LkRow; $d = 48 * $lkS
+  $cv = New-Object Windows.Controls.Border; $cv.Width = $d; $cv.Height = $d; $cv.CornerRadius = New-Object Windows.CornerRadius (10 * $lkS); $cv.ClipToBounds = $true; Set-Squircle $cv -Clip
   $im = New-Object Windows.Controls.Image; $im.Stretch = 'UniformToFill'; [Windows.Media.RenderOptions]::SetBitmapScalingMode($im, 'HighQuality')
   $cv.Background = New-Object Windows.Media.ImageBrush; $cv.Child = $im
+  $cv.Cursor = 'Hand'; $cv.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; Set-MusicMode 1; [void]$pw.Focus() })   # cover: full-screen album view
   $mid = New-Object Windows.Controls.StackPanel; $mid.Margin = New-Object Windows.Thickness (12 * $lkS), 0, (8 * $lkS), 0; $mid.VerticalAlignment = 'Center'
-  $ti = New-LkText '' 15; $ar = New-LkText '' 13 '#A6FFFFFF' 'Normal'; [void]$mid.Children.Add($ti); [void]$mid.Children.Add($ar)
-  $ctl = New-Object Windows.Controls.StackPanel; $ctl.Orientation = 'Horizontal'
-  $pv = New-LkButton 0xE892 $null '#FFFFFF' 34 { Invoke-Media 'prev' }
-  $pl = New-LkButton 0xE769 $null '#FFFFFF' 34 { Invoke-Media 'toggle'; $script:mdPlaying = -not $script:mdPlaying }
-  $nx = New-LkButton 0xE893 $null '#FFFFFF' 34 { Invoke-Media 'next' }
-  foreach ($x in $pv, $pl, $nx) { [void]$ctl.Children.Add($x.B) }
-  Add-LkCell $g $cv 0; Add-LkCell $g $mid 1; Add-LkCell $g $ctl 2; [void]$sp.Children.Add($g)
-  # progress: elapsed - bar - remaining
+  $ti = New-LkText '' 15 '#FFFFFF' 'Bold'; $ar = New-LkText '' 13 '#A6FFFFFF' 'Normal'; [void]$mid.Children.Add($ti); [void]$mid.Children.Add($ar)
+  $wv = New-Object Windows.Controls.Border; $wv.VerticalAlignment = 'Center'; $wv.Margin = New-Object Windows.Thickness 0, 0, (4 * $lkS), 0
+  Add-LkCell $g $cv 0; Add-LkCell $g $mid 1; Add-LkCell $g $wv 2; [void]$sp.Children.Add($g)
+  # progress: elapsed - bar - remaining. The bar takes a press and a drag (seeks on release), with a taller hit area
+  $body = New-Object Windows.Controls.StackPanel
   $pr = New-LkRow; $pr.Margin = New-Object Windows.Thickness 0, (10 * $lkS), 0, 0
   $e = New-LkText '' 11 '#99FFFFFF' 'Normal'; $rm = New-LkText '' 11 '#99FFFFFF' 'Normal'
-  $bar = New-Object Windows.Controls.Grid; $bar.Height = 5 * $lkS; $bar.Margin = New-Object Windows.Thickness (8 * $lkS), 0, (8 * $lkS), 0
+  $hit = New-Object Windows.Controls.Border; $hit.Background = [Windows.Media.Brushes]::Transparent; $hit.Height = 18 * $lkS; $hit.Cursor = 'Hand'; $hit.Margin = New-Object Windows.Thickness (8 * $lkS), 0, (8 * $lkS), 0
+  $bar = New-Object Windows.Controls.Grid; $bar.Height = 5 * $lkS; $bar.VerticalAlignment = 'Center'; $hit.Child = $bar
   $tr = New-Object Windows.Controls.Border; $tr.Background = New-Brush '#33FFFFFF'; $tr.CornerRadius = New-Object Windows.CornerRadius (2.5 * $lkS)
   $fl = New-Object Windows.Controls.Border; $fl.Background = New-Brush '#E6FFFFFF'; $fl.CornerRadius = $tr.CornerRadius
   $fl.RenderTransformOrigin = New-Object Windows.Point 0, 0.5; $fs = New-Object Windows.Media.ScaleTransform 0, 1; $fl.RenderTransform = $fs
-  [void]$bar.Children.Add($tr); [void]$bar.Children.Add($fl); Add-LkCell $pr $e 0; Add-LkCell $pr $bar 1; Add-LkCell $pr $rm 2; [void]$sp.Children.Add($pr)
-  $ly = New-LkText '' 14 '#E6FFFFFF'; $ly.Margin = New-Object Windows.Thickness 0, (8 * $lkS), 0, 0; $ly.HorizontalAlignment = 'Center'; [void]$sp.Children.Add($ly)
-  $c.Child = $sp; $script:lkUi.media = @{ I = $im; Ti = $ti; Ar = $ar; P = $pl.T; E = $e; R = $rm; F = $fs; L = $ly }; $c
+  [void]$bar.Children.Add($tr); [void]$bar.Children.Add($fl)
+  $hit.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; [void]$this.CaptureMouse(); $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-LkCards })
+  $hit.Add_MouseMove({ if ($null -ne $script:lkDrag -and $this.IsMouseCaptured) { $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-LkCards } })
+  $hit.Add_PreviewMouseLeftButtonUp({ $_.Handled = $true; $this.ReleaseMouseCapture(); $fr = $script:lkDrag; $script:lkDrag = $null
+    if ($null -ne $fr -and [double]$script:mdEnd -gt 0) { Seek-Media ($fr * [double]$script:mdEnd) }; [void]$pw.Focus() })
+  Add-LkCell $pr $e 0; Add-LkCell $pr $hit 1; Add-LkCell $pr $rm 2; [void]$body.Children.Add($pr)
+  # controls: volume left, transport centred, audio output right
+  $bt = New-Object Windows.Controls.Grid; $bt.Margin = New-Object Windows.Thickness 0, (6 * $lkS), 0, 0
+  foreach ($w in 'Auto', '*', 'Auto', '*', 'Auto') { $cd = New-Object Windows.Controls.ColumnDefinition
+    $cd.Width = $(if ($w -eq '*') { New-Object Windows.GridLength 1, 'Star' } else { [Windows.GridLength]::Auto }); $bt.ColumnDefinitions.Add($cd) }
+  $vo = New-LkButton 0xE767 $null '#CCFFFFFF' 30 { Show-LkVolume $true }; $vo.B.Margin = New-Object Windows.Thickness 0
+  $ot = New-LkButton 0xE8D6 $null '#CCFFFFFF' 30 { Switch-Lyrics };   # lyrics on / off (dim when off, Update-LkCards) $ot.B.Margin = New-Object Windows.Thickness 0
+  $ctl = New-Object Windows.Controls.StackPanel; $ctl.Orientation = 'Horizontal'
+  $pv = New-LkButton 0xE892 $null '#FFFFFF' 36 { Invoke-Media 'prev' }
+  $pl = New-LkButton 0xE769 $null '#FFFFFF' 40 { Invoke-Media 'toggle'; $script:mdPlaying = -not $script:mdPlaying }
+  $nx = New-LkButton 0xE893 $null '#FFFFFF' 36 { Invoke-Media 'next' }
+  foreach ($x in $pv, $pl, $nx) { $x.B.Margin = New-Object Windows.Thickness (6 * $lkS), 0, (6 * $lkS), 0; [void]$ctl.Children.Add($x.B) }
+  Add-LkCell $bt $vo.B 0; Add-LkCell $bt $ctl 2; Add-LkCell $bt $ot.B 4
+  # volume row: takes the controls' place when the volume icon is pressed (Show-LkVolume). Mute, slider, 0-100
+  $vr = New-LkRow; $vr.Opacity = 0; $vr.Visibility = 'Collapsed'
+  $mu = New-LkButton 0xE767 $null '#FFFFFF' 30 { $m = $false; $v = [WinL]::Volume([ref]$m); [void][WinL]::SetMuted(-not $m); Show-LkVolume $true }
+  $mu.B.Margin = New-Object Windows.Thickness 0
+  $vh = New-Object Windows.Controls.Border; $vh.Background = [Windows.Media.Brushes]::Transparent; $vh.Height = 26 * $lkS; $vh.Cursor = 'Hand'; $vh.Margin = New-Object Windows.Thickness (8 * $lkS), 0, (10 * $lkS), 0
+  $vb2 = New-Object Windows.Controls.Grid; $vb2.Height = 7 * $lkS; $vb2.VerticalAlignment = 'Center'; $vh.Child = $vb2
+  $vt = New-Object Windows.Controls.Border; $vt.Background = New-Brush '#33FFFFFF'; $vt.CornerRadius = New-Object Windows.CornerRadius (3.5 * $lkS)
+  $vf = New-Object Windows.Controls.Border; $vf.Background = New-Brush '#F2FFFFFF'; $vf.CornerRadius = $vt.CornerRadius
+  $vf.RenderTransformOrigin = New-Object Windows.Point 0, 0.5; $vs = New-Object Windows.Media.ScaleTransform 0, 1; $vf.RenderTransform = $vs
+  [void]$vb2.Children.Add($vt); [void]$vb2.Children.Add($vf)
+  $setV = { param($el, $ev) $fr = [math]::Max(0.0, [math]::Min(1.0, $ev.GetPosition($el).X / $el.ActualWidth)); [void][WinL]::SetVolume([float]$fr); Show-LkVolume $true }
+  $vh.Tag = $setV
+  $vh.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; [void]$this.CaptureMouse(); & $this.Tag $this $_ })
+  $vh.Add_MouseMove({ if ($this.IsMouseCaptured) { & $this.Tag $this $_ } })
+  $vh.Add_PreviewMouseLeftButtonUp({ $_.Handled = $true; $this.ReleaseMouseCapture(); [void]$pw.Focus() })
+  $vn = New-LkText '' 13 '#FFFFFF' 'SemiBold'; $vn.MinWidth = 26 * $lkS; $vn.TextAlignment = 'Right'
+  Add-LkCell $vr $mu.B 0; Add-LkCell $vr $vh 1; Add-LkCell $vr $vn 2
+  $bh = New-Object Windows.Controls.Grid; $bh.Margin = $bt.Margin; $bt.Margin = New-Object Windows.Thickness 0
+  [void]$bh.Children.Add($bt); [void]$bh.Children.Add($vr); [void]$body.Children.Add($bh)
+  $ly = New-LkText '' 13 '#E6FFFFFF'; $ly.Margin = New-Object Windows.Thickness 0, (8 * $lkS), 0, 0; $ly.HorizontalAlignment = 'Center'; [void]$body.Children.Add($ly)
+  [void]$sp.Children.Add($body)
+  $c.Child = $sp; $script:lkUi.media = @{ I = $im; Ti = $ti; Ar = $ar; P = $pl.T; E = $e; R = $rm; F = $fs; L = $ly; W = $wv; WP = $null; Vo = $vo; Ot = $ot; Ctl = $bt; VR = $vr; VM = $mu.T; VS = $vs; VN = $vn }; $c
+}
+# volume morph on the lock player: the control row cross-fades (with a little scale) into the volume row, which
+# goes back after 4 s without a touch or on a press outside it. $on = $true also refreshes the readout and restarts the wait.
+$script:lkVolT = New-Object Windows.Threading.DispatcherTimer; $script:lkVolT.Interval = [TimeSpan]::FromSeconds(4)
+$script:lkVolT.Add_Tick({ $script:lkVolT.Stop(); Show-LkVolume $false })
+# a press anywhere outside the volume row puts the controls back
+$win.Add_PreviewMouseDown({ if (-not $script:lkVolT.IsEnabled -or -not $script:lkUi.media) { return }
+  $o = $_.OriginalSource; if ($o -is [Windows.Media.Visual] -and $script:lkUi.media.VR.IsAncestorOf($o)) { return }; Show-LkVolume $false })
+# ----- full-screen music on the lock screen: 0 = normal, 1 = big centred cover, 2 = cover left + synced lyrics right -----
+$script:muMode = 0; $script:muUi = $null
+function Build-Music {
+  if ($script:muUi) { return }
+  $mb = & $f MusicBody; $cd = $H * 0.30
+  $pl = New-Object Windows.Controls.StackPanel; $pl.HorizontalAlignment = 'Center'; $pl.VerticalAlignment = 'Top'; $pl.Margin = New-Object Windows.Thickness 0, ($H * 0.265), 0, 0
+  $pt = New-Object Windows.Media.TranslateTransform; $pl.RenderTransform = $pt
+  # BitmapCache: the shadow (and each blurred lyric line) is drawn once, not again on every repaint of the layered
+  # lock window; full-screen repaints with live effects were slow enough to let the notch pill show through (blink)
+  $sh = New-Object Windows.Controls.Grid; $sh.Effect = New-Object Windows.Media.Effects.DropShadowEffect -Property @{ BlurRadius = 50; ShadowDepth = 12; Direction = 270; Opacity = 0.45 }
+  $sh.CacheMode = New-Object Windows.Media.BitmapCache
+  $cv = New-Object Windows.Controls.Border; $cv.Width = $cd; $cv.Height = $cd; $cv.CornerRadius = New-Object Windows.CornerRadius (14 * $lkS); $cv.Background = New-Brush '#33FFFFFF'
+  $im = New-Object Windows.Controls.Image; $im.Stretch = 'UniformToFill'; [Windows.Media.RenderOptions]::SetBitmapScalingMode($im, 'HighQuality')
+  $cv.Child = $im; $cv.Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, $cd, $cd), (14 * $lkS), (14 * $lkS)
+  $cv.Cursor = 'Hand'; $cv.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; Set-MusicMode 0; [void]$pw.Focus() })   # cover again: back to the lock screen
+  [void]$sh.Children.Add($cv); [void]$pl.Children.Add($sh)
+  $ti = New-LkText '' 20 '#FFFFFF' 'Bold'; $ti.HorizontalAlignment = 'Center'; $ti.MaxWidth = $cd; $ti.Margin = New-Object Windows.Thickness 0, (22 * $lkS), 0, 0
+  $ar = New-LkText '' 16 '#A6FFFFFF' 'Normal'; $ar.HorizontalAlignment = 'Center'; $ar.MaxWidth = $cd
+  [void]$pl.Children.Add($ti); [void]$pl.Children.Add($ar)
+  $pr = New-LkRow; $pr.Width = $cd; $pr.Margin = New-Object Windows.Thickness 0, (16 * $lkS), 0, 0
+  $e = New-LkText '' 11 '#99FFFFFF' 'Normal'; $rm = New-LkText '' 11 '#99FFFFFF' 'Normal'
+  $hit = New-Object Windows.Controls.Border; $hit.Background = [Windows.Media.Brushes]::Transparent; $hit.Height = 20 * $lkS; $hit.Cursor = 'Hand'; $hit.Margin = New-Object Windows.Thickness (8 * $lkS), 0, (8 * $lkS), 0
+  $bar = New-Object Windows.Controls.Grid; $bar.Height = 5 * $lkS; $bar.VerticalAlignment = 'Center'; $hit.Child = $bar
+  $tr = New-Object Windows.Controls.Border; $tr.Background = New-Brush '#33FFFFFF'; $tr.CornerRadius = New-Object Windows.CornerRadius (2.5 * $lkS)
+  $fl = New-Object Windows.Controls.Border; $fl.Background = New-Brush '#E6FFFFFF'; $fl.CornerRadius = $tr.CornerRadius
+  $fl.RenderTransformOrigin = New-Object Windows.Point 0, 0.5; $fs = New-Object Windows.Media.ScaleTransform 0, 1; $fl.RenderTransform = $fs
+  [void]$bar.Children.Add($tr); [void]$bar.Children.Add($fl)
+  # press and drag to scrub, seeks on release (same as the card's bar, shares $script:lkDrag)
+  $hit.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; [void]$this.CaptureMouse(); $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-Music })
+  $hit.Add_MouseMove({ if ($null -ne $script:lkDrag -and $this.IsMouseCaptured) { $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-Music } })
+  $hit.Add_PreviewMouseLeftButtonUp({ $_.Handled = $true; $this.ReleaseMouseCapture(); $fr = $script:lkDrag; $script:lkDrag = $null
+    if ($null -ne $fr -and [double]$script:mdEnd -gt 0) { Seek-Media ($fr * [double]$script:mdEnd) }; [void]$pw.Focus() })
+  Add-LkCell $pr $e 0; Add-LkCell $pr $hit 1; Add-LkCell $pr $rm 2; [void]$pl.Children.Add($pr)
+  $ctl = New-Object Windows.Controls.StackPanel; $ctl.Orientation = 'Horizontal'; $ctl.HorizontalAlignment = 'Center'; $ctl.Margin = New-Object Windows.Thickness 0, (10 * $lkS), 0, 0
+  $pv = New-LkButton 0xE892 $null '#FFFFFF' 46 { Invoke-Media 'prev' }
+  $pp = New-LkButton 0xE769 $null '#FFFFFF' 54 { Invoke-Media 'toggle'; $script:mdPlaying = -not $script:mdPlaying }
+  $nx = New-LkButton 0xE893 $null '#FFFFFF' 46 { Invoke-Media 'next' }
+  $lyB = New-LkButton 0xE8D6 $null '#FFFFFF' 40 { Set-MusicMode $(if ($script:muMode -eq 2) { 1 } else { 2 }) }   # lyrics view on / off
+  foreach ($x in $pv, $pp, $nx, $lyB) { $x.B.Margin = New-Object Windows.Thickness (12 * $lkS), 0, (12 * $lkS), 0; [void]$ctl.Children.Add($x.B) }
+  [void]$pl.Children.Add($ctl); [void]$mb.Children.Add($pl)
+  # lyrics: a clipped box on the right; the lines scroll so the current one sits 40% down
+  $lw = $W * 0.38; $lh = $H * 0.5
+  $lb = New-Object Windows.Controls.Canvas; $lb.Width = $lw; $lb.Height = $lh; $lb.HorizontalAlignment = 'Left'; $lb.VerticalAlignment = 'Top'
+  $lb.Margin = New-Object Windows.Thickness ($W * 0.52), ($H * 0.265), 0, 0; $lb.ClipToBounds = $true; $lb.Opacity = 0; $lb.IsHitTestVisible = $false
+  $ls = New-Object Windows.Controls.StackPanel; $ls.Width = $lw; $lt = New-Object Windows.Media.TranslateTransform; $ls.RenderTransform = $lt
+  [void]$lb.Children.Add($ls); [void]$mb.Children.Add($lb)
+  $script:muUi = @{ PL = $pl; PT = $pt; I = $im; Ti = $ti; Ar = $ar; E = $e; R = $rm; F = $fs; P = $pp.T; LY = $lyB.T; LB = $lb; LS = $ls; LT = $lt; Lines = $null; Idx = -9; Cover = $null }
+}
+function Set-MusicMode([int]$n) {
+  if ($n -gt 0 -and -not $script:mdTitle) { $n = 0 }
+  if ($n -eq $script:muMode) { return }
+  Build-Music; $u = $script:muUi; $old = $script:muMode; $script:muMode = $n; Write-Log "lock music view: $n"
+  if ($n -eq 2 -and -not $script:lyOn) { Switch-Lyrics }
+  $mu = & $f Music; $sp = New-Object Spring
+  if ($n -gt 0) { $mu.Visibility = 'Visible'; Update-Music }
+  $a = New-Anim $mu.Opacity $(if ($n -gt 0) { 1 } else { 0 }) $(if ($n -gt 0) { 300 } else { 180 })
+  if ($n -eq 0) { $a.Add_Completed({ if ($script:muMode -eq 0) { (& $f Music).Visibility = 'Collapsed' } }) }
+  $mu.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
+  $u.PT.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (New-Keys @(@(0,$u.PT.X), @(560,$(if ($n -eq 2) { -$W * 0.21 } else { 0 }),$sp))))
+  if ($old -eq 0 -and $n -gt 0) { $u.PT.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Keys @(@(0,(30 * $lkS)), @(520,0,$sp)))) }
+  $u.LB.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $u.LB.Opacity $(if ($n -eq 2) { 1 } else { 0 }) 300 $(if ($n -eq 2) { 120 } else { 0 })))
+  $u.LY.Opacity = $(if ($n -eq 2) { 1 } else { 0.45 })
+  # lyrics view: the background blurs once the cover has moved left; back to album: sharp again straight away
+  $bl = & $f MusicBlur; $bl.BeginAnimation([Windows.UIElement]::OpacityProperty, $(if ($n -eq 2) { New-Anim $bl.Opacity 1 420 380 } else { New-Anim $bl.Opacity 0 260 }))
+}
+# the cover blurred once into a 160 px bitmap (zoomed a little so the blur doesn't fade the edges); the Image
+# stretches it to full screen smoothly, so there's no per-frame full-screen blur
+function Get-SmallCover($src) {
+  try { $n = 160; $im = New-Object Windows.Controls.Image; $im.Source = $src; $im.Stretch = 'UniformToFill'; $im.Width = $n * 1.4; $im.Height = $n * 1.4
+    $im.Effect = New-Object Windows.Media.Effects.BlurEffect -Property @{ Radius = 18; KernelType = 'Gaussian' }
+    $cv = New-Object Windows.Controls.Canvas; $cv.Width = $n; $cv.Height = $n; [Windows.Controls.Canvas]::SetLeft($im, -$n * 0.2); [Windows.Controls.Canvas]::SetTop($im, -$n * 0.2); [void]$cv.Children.Add($im)
+    $cv.Measure((New-Object Windows.Size $n, $n)); $cv.Arrange((New-Object Windows.Rect 0, 0, $n, $n)); $cv.UpdateLayout()
+    $rt = New-Object Windows.Media.Imaging.RenderTargetBitmap $n, $n, 96, 96, 'Pbgra32'; $rt.Render($cv); $rt.Freeze(); $rt
+  } catch { Write-LogOnce 'mubg' "music background: $_"; $src } }
+# sharp cover for the full-screen views: Windows only hands over a ~300 px thumbnail, so while a music view is open
+# the song is looked up on the iTunes Search API once and its 1200 px artwork used (only when the artist matches)
+$script:hiKey = $null; $script:hiTask = $null; $script:hiCover = $null; $script:hiStep = 0
+function Update-HiCover {
+  $k = "$($script:mdTitle)|$($script:mdArtist)"
+  if ($k -ne $script:hiKey) { $script:hiKey = $k; $script:hiCover = $null; $script:hiTask = $null; $script:hiStep = 0
+    if (-not $script:mdTitle) { return }
+    try { $q = [Uri]::EscapeDataString("$($script:mdArtist) $($script:mdTitle)"); $script:hiTask = $script:lyHttp.GetStringAsync("https://itunes.apple.com/search?media=music&entity=song&limit=5&term=$q"); $script:hiStep = 1 } catch { Write-LogOnce 'hicov' "cover lookup: $_" }
+    return }
+  $t = $script:hiTask; if (-not $t -or -not $t.IsCompleted) { return }; $script:hiTask = $null
+  if ($t.IsFaulted) { Write-Log "cover lookup failed: $($t.Exception.InnerException.Message)"; return }
+  try {
+    if ($script:hiStep -eq 1) { $a = "$($script:mdArtist)".ToLower()
+      $r = @(($t.Result | ConvertFrom-Json).results | Where-Object { $_.artworkUrl100 -and $a -and ("$($_.artistName)".ToLower().Contains($a) -or $a.Contains("$($_.artistName)".ToLower())) }) | Select-Object -First 1
+      if ($r) { $script:hiTask = $script:lyHttp.GetByteArrayAsync(($r.artworkUrl100 -replace '100x100bb', '1200x1200bb')); $script:hiStep = 2 } }
+    elseif ($script:hiStep -eq 2) { $bi = New-Object Windows.Media.Imaging.BitmapImage; $bi.BeginInit(); $bi.CacheOption = 'OnLoad'
+      $bi.StreamSource = New-Object IO.MemoryStream (, $t.Result); $bi.EndInit(); $bi.Freeze(); $script:hiCover = $bi; Write-Log "cover: 1200 px artwork for $($script:mdTitle)" }
+  } catch { Write-Log "cover lookup: $_" }
+}
+function Update-Music {
+  $u = $script:muUi; if (-not $u) { return }
+  Update-HiCover
+  $src = if ($script:hiCover) { $script:hiCover } elseif ($script:mdCover) { $script:mdCover } else { $script:mdIcon }
+  if ($u.Cover -ne $src) { $u.Cover = $src; $u.I.Source = $src; (& $f MusicBg).Source = $src; (& $f MusicBlur).Source = $(if ($src) { Get-SmallCover $src } else { $null }) }
+  $u.Ti.Text = $script:mdTitle; $u.Ar.Text = $script:mdArtist; $u.P.Text = [string][char]$(if ($script:mdPlaying) { 0xE769 } else { 0xE768 })
+  $p = Get-MediaPos; $e = [double]$script:mdEnd; $dr = $null -ne $script:lkDrag -and $e -gt 0; if ($dr) { $p = $script:lkDrag * $e }; $tx = Format-Secs $p
+  if ($dr -or $u.E.Text -ne $tx) { $u.E.Text = $tx; $u.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $u.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 }) }   # repaint once a second, not every tick
+  if ($script:muMode -ne 2) { return }
+  # lyrics: rebuilt when the song's lines change; the current line crisp and bright, the rest dim and softly blurred
+  $ll = $script:lyLines
+  if (-not [object]::ReferenceEquals($ll, $u.Lines)) { $u.Lines = $ll; $u.Idx = -9; $u.LS.Children.Clear(); $u.LT.Y = 0
+    $src2 = if ($ll) { @($ll | ForEach-Object { if ($_.L) { $_.L } else { [string][char]0x266A } }) } else { @($(if ($script:lyOn) { 'No lyrics for this song' } else { 'Lyrics are off' })) }
+    foreach ($t in $src2) { $x = New-Object Windows.Controls.TextBlock; $x.Text = $t; $x.FontSize = 30 * $lkS; $x.FontWeight = 'Bold'; $x.FontFamily = $actTextFont
+      $x.Foreground = [Windows.Media.Brushes]::White; $x.TextWrapping = 'Wrap'; $x.Margin = New-Object Windows.Thickness 0, 0, 0, (20 * $lkS); $x.Opacity = 0.35
+      $x.CacheMode = New-Object Windows.Media.BitmapCache; [void]$u.LS.Children.Add($x) }
+    $u.LS.UpdateLayout() }
+  $i = $(if ($ll) { Get-LyIdx } else { 0 }); if ($i -eq $u.Idx) { return }; $u.Idx = $i
+  $n = $u.LS.Children.Count
+  for ($k = 0; $k -lt $n; $k++) { $x = $u.LS.Children[$k]; $dd = [math]::Abs($k - $i)
+    if ($k -eq $i) { $x.Effect = $null; $x.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $x.Opacity 1 260)) }
+    elseif ($dd -le 8) { $x.Effect = New-Object Windows.Media.Effects.BlurEffect -Property @{ Radius = [math]::Min(5, 1.5 + $dd * 0.6) }; $x.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $x.Opacity 0.38 260)) }
+    else { $x.Effect = $null; $x.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $x.Opacity 0.2 260)) } }
+  $c = $u.LS.Children[[math]::Max(0, [math]::Min($n - 1, $i))]
+  $y = try { $c.TranslatePoint((New-Object Windows.Point 0, 0), $u.LS).Y } catch { 0 }
+  $sp = New-Object Spring; $u.LT.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Keys @(@(0,$u.LT.Y), @(620,($u.LB.Height * 0.4 - $y),$sp))))
 }
 function New-LkAgent([string]$k) {
   # iOS-style live activity (delivery / ride / flight cards): a small header (logo, app, status chip), one big
@@ -3256,11 +3431,6 @@ function New-LkAppr([string]$n) {
   $i = New-LkInfo $lg $who $(if ($inp) { 'Needs input' } else { 'Needs approval' }) $acc 'Waiting for you' ('since ' + (Get-Date).ToString('HH:mm')) $(if ($inp) { 'Claude asked a question: answer it to carry on' } else { 'Allow or deny the action to carry on' }) 'none'
   $i.C
 }
-function New-LkCharge {
-  $ps = [Windows.Forms.SystemInformation]::PowerStatus; $pc = [int][math]::Round($ps.BatteryLifePercent * 100)
-  $i = New-LkInfo (New-LkGlyph 0xE945 '#34C759') 'Battery' 'Charging' '#34C759' "$pc%" 'plugged in' $null 'pct' ($pc / 100)
-  $script:lkUi.charge = $i; $i.C
-}
 function New-LkBuds {
   $b = $script:bdBat; $has = $null -ne $b -and "$b" -ne ''
   $i = New-LkInfo (New-LkGlyph 0xE7F6 '#0A84FF') $(if ($script:bdName) { $script:bdName } else { 'Earbuds' }) 'Connected' '#0A84FF' $(if ($has) { "$b%" } else { 'Connected' }) $(if ($has) { 'battery' } else { 'battery not reported' }) $null $(if ($has) { 'pct' } else { 'none' }) $(if ($has) { [double]$b / 100 } else { 1 })
@@ -3284,19 +3454,22 @@ function Update-LkCards {
   if ($u.timer -and $script:tm) { $u.timer.T.Text = $(if ($script:tm.Done) { 'Done' } else { Format-Timer (Get-TimerLeft) }); $u.timer.T.Opacity = $(if ($script:tm.Paused) { 0.55 } else { 1 }); $u.timer.PB.Visibility = $(if ($script:tm.Done) { 'Collapsed' } else { 'Visible' })
     $u.timer.P.Text = [string][char]$(if ($script:tm.Paused) { 0xE768 } else { 0xE769 }) }
   if ($u.media) { $m = $u.media; $src = if ($script:mdCover) { $script:mdCover } else { $script:mdIcon }; if ($m.I.Source -ne $src) { $m.I.Source = $src }
+    $m.Ot.T.Opacity = $(if ($script:lyOn) { 1 } else { 0.4 })
     $m.Ti.Text = $script:mdTitle; $m.Ar.Text = $script:mdArtist; $m.P.Text = [string][char]$(if ($script:mdPlaying) { 0xE769 } else { 0xE768 })
-    $p = Get-MediaPos; $e = [double]$script:mdEnd; $m.E.Text = Format-Secs $p; $m.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $m.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 })
+    # waveform: rebuilt only when play state flips (New-MediaWave starts or freezes its bars from mdPlaying)
+    if ($m.WP -ne [bool]$script:mdPlaying) { $m.WP = [bool]$script:mdPlaying; $m.W.Child = New-MediaWave (18 * $lkS) }
+    $p = Get-MediaPos; $e = [double]$script:mdEnd; if ($null -ne $script:lkDrag -and $e -gt 0) { $p = $script:lkDrag * $e }
+    $m.E.Text = Format-Secs $p; $m.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $m.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 })
     $lt = if ($script:lyOn -and $script:lyLines) { Get-LyText (Get-LyIdx) } else { '' }; $m.L.Text = $lt; $m.L.Visibility = $(if ($lt) { 'Visible' } else { 'Collapsed' }) }
   if ($u.ai) { $wa = Get-WorkingAgent; if ($wa) { $u.ai.E.Text = Format-Elapsed $wa.Since; $u.ai.T.Text = Get-AgentDoing $u.ai.N } }
   if ($u.rec -and $script:rec -and $script:recStart) { $u.rec.Big.Text = Format-Elapsed $script:recStart }
-  if ($u.charge) { $pc = [int][math]::Round([Windows.Forms.SystemInformation]::PowerStatus.BatteryLifePercent * 100); $u.charge.Big.Text = "$pc%"; if ($u.charge.Fill) { $u.charge.Fill.ScaleX = $pc / 100 } }
   if ($u.prog) { $t = Get-ProgTop; if ($t) { $u.prog.I.Source = $t.P.Icon; $u.prog.N.Text = $(if ($t.P.Name) { $t.P.Name } else { 'Working' })
     if ($t.P.Pct -ge 0) { $u.prog.P.Text = "$([int]$t.P.Pct)%"; $u.prog.F.ScaleX = [math]::Min(1, $t.P.Pct / 100) } else { $u.prog.P.Text = $t.P.Label; $u.prog.F.ScaleX = 1 } } }
 }
 function New-LkFor([string]$k) {
   $c = switch -Wildcard ($k) { 'timer' { New-LkTimer } 'media' { New-LkMedia } 'prog' { New-LkProg } 'rec' { New-LkRec } 'appr-*' { New-LkAppr ($k -replace '^appr-', '') }
-    'charge' { New-LkCharge } 'buds' { New-LkBuds } default { New-LkAgent $k } }
-  if ($k -eq 'media') { Add-LkGlass $c } else { Add-LkSolid $c }   # player frosted, the rest solid (Apple's timer / activity cards)
+    'buds' { New-LkBuds } default { New-LkAgent $k } }
+  Add-LkGlass $c   # every card is liquid glass
 }
 # ----- lock-screen cards, driven by the mouse wheel like iPhone notifications -----
 # One number, $script:lkV, says where you are: 0 = folded into a stack, $lkE = laid out as a list, beyond that
@@ -3425,11 +3598,14 @@ $win.Add_PreviewMouseWheel({ if (-not $win.IsVisible -or $script:unlocking -or -
   else { $script:lkRaw = $raw; $script:lkT = Get-Stretch $raw -1.0 $hi 0.6 }; Start-Frames })
 $lkTick = New-Object Windows.Threading.DispatcherTimer; $lkTick.Interval = [TimeSpan]::FromMilliseconds(250)
 $lkTick.Add_Tick({
-  if (-not $win.IsVisible -or $script:unlocking) { if ($script:lkSig) { $script:lkSig = $null }; $script:lkV = $null; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShift = 0; $script:lkCards = $null; return }
+  if (-not $win.IsVisible -or $script:unlocking) { if ($script:muMode) { Set-MusicMode 0 }; if ($script:lkSig) { $script:lkSig = $null }; $script:lkV = $null; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShift = 0; $script:lkCards = $null; return }
   try { Sync-LkCards -Intro:(-not $script:lkSig)
+    # the music stops = back to the lock screen
+    $hasMd = [bool]$script:lkUi.media; if (-not $hasMd -and $script:muMode) { Set-MusicMode 0 }
+    if ($script:muMode) { Update-Music }
     # typing or a Face ID scan: the cards step back so the photo, name and box lead
     # only the early-space clean scan hides the cards; scanning, matched and typing leave them fully visible
-    $dim = if ($script:clean) { 0 } else { 1 }
+    $dim = if ($script:clean -or $script:muMode) { 0 } else { 1 }
     if ($dim -ne $script:lkDim) { $script:lkDim = $dim; $st = & $f Cards; $ease = New-Object SpringSettle
       $st.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $st.Opacity $dim 320 0 $ease)); $st.IsHitTestVisible = $dim -gt 0
       (& $f CardsMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim (& $f CardsMove).Y $(if ($dim -lt 1) { -8 * $lkS } else { 0 }) 320 0 $ease)) }
@@ -3675,6 +3851,8 @@ $volTimer.Add_Tick({
   [WinL]::VolChanged = $false
   if ($script:fsHidden) { return }
   $mu = [WinL]::VolMuted; $v = [double][WinL]::VolLevel
+  # the lock player's own volume row shows the level: no notch pill (its window would take the slider's mouse capture)
+  if ($script:lkVolT -and $script:lkVolT.IsEnabled) { $script:lastMute = $mu; return }
   if ($null -ne $script:lastMute -and $mu -ne $script:lastMute) { $script:lastMute = $mu; Show-Silent $mu; return }
   $script:lastMute = $mu
   Show-Volume $mu $v

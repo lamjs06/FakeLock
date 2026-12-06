@@ -182,6 +182,13 @@ public static class WinL {
     } catch { return false; }
   }
   // master volume (Core Audio), 0..1
+  // set master volume 0..1 (unmutes) / mute on the default output; false when there's no device
+  public static bool SetVolume(float v) { var o = VolEp(); if (o == null) return false; o.SetMute(false, IntPtr.Zero); return o.SetMasterVolumeLevelScalar(Math.Max(0f, Math.Min(1f, v)), IntPtr.Zero) >= 0; }
+  public static bool SetMuted(bool m) { var o = VolEp(); return o != null && o.SetMute(m, IntPtr.Zero) >= 0; }
+  static IAudioEndpointVolume VolEp() {
+    try { var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
+      var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o); return (IAudioEndpointVolume)o; } catch { return null; }
+  }
   public static float Volume(out bool mute) {
     mute = false;
     try {
@@ -302,9 +309,12 @@ class VolCallback : IAudioEndpointVolumeCallback {
 [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioEndpointVolume {
   int RegisterControlChangeNotify(IAudioEndpointVolumeCallback cb);
-  int b(); int c(); int d(); int e(); int f();
+  int b(); int c(); int d();
+  int SetMasterVolumeLevelScalar(float level, IntPtr ctx);
+  int f();
   int GetMasterVolumeLevelScalar(out float level);
-  int g(); int h(); int i(); int j(); int k();
+  int g(); int h(); int i(); int j();
+  int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, IntPtr ctx);
   int GetMute(out bool mute);
 }
 // Apple-style spring curves (damped harmonic oscillator, like SwiftUI .spring), normalised to t=0..1.
@@ -460,4 +470,67 @@ public static class Kb {
   public static int Profile { get { return Op(0xCA, 0); } }
   public static int Brightness { get { return Op(0xCD, 0); } }
   public static void SetBrightness(int v) { Op(0xCE, (byte)Math.Max(0, Math.Min(9, v))); }
+}
+
+namespace FakeLockFx {
+  using System.IO;
+  using System.Runtime.InteropServices;
+  using System.Windows;
+  using System.Windows.Media;
+  using System.Windows.Media.Effects;
+  using System.Windows.Media.Media3D;
+// Liquid glass refraction for the lock screen (look tuned to match Apple / glisse). Applied to a layer that holds the
+// blurred wallpaper copy, 'Pad' DIPs larger than the card on every side: near the card's rounded edge it bends the
+// picture (samples from further out, so the edge looks like a thick lens), adds a faint colour fringe and a lit rim.
+// The HLSL is compiled at first use by d3dcompiler_47.dll, which ships with Windows 10/11 (no SDK needed).
+public class GlassFx : ShaderEffect {
+  [DllImport("d3dcompiler_47.dll", CharSet = CharSet.Ansi)]
+  static extern int D3DCompile(string src, IntPtr len, string name, IntPtr defs, IntPtr inc, string entry, string target, uint f1, uint f2, out IntPtr code, out IntPtr err);
+  [ComImport, Guid("8BA5FB08-5195-40e2-AC58-0D989C3A0102"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface ID3DBlob { [PreserveSig] IntPtr GetBufferPointer(); [PreserveSig] IntPtr GetBufferSize(); }
+  const string Src = @"
+sampler2D s0 : register(s0);
+float4 geo : register(c0);   // layer width, layer height, pad, corner radius (DIPs)
+float4 opt : register(c1);   // edge band, bend strength, rim strength, colour fringe
+float4 main(float2 uv : TEXCOORD) : COLOR {
+  float2 sz = geo.xy; float2 p = uv * sz; float2 c = sz * 0.5;
+  float2 hs = c - geo.z; float r = min(geo.w, min(hs.x, hs.y));
+  float2 dp = p - c; float2 sg = sign(dp); float2 q = abs(dp) - (hs - r);
+  float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - r;            // signed distance to the card edge, <0 inside
+  float2 nc = (q.x > 0 && q.y > 0) ? normalize(q) : (q.x > q.y ? float2(1, 0) : float2(0, 1));
+  float2 n = nc * sg;                                                  // outward normal
+  float t = saturate(1 + d / opt.x);                                   // 0 in the middle, 1 at the edge
+  float b = 1 - sqrt(1 - t * t);                                       // round lens profile: steep right at the edge
+  float2 off = n * b * opt.y / sz;
+  float4 col;
+  col.r = tex2D(s0, uv + off * (1 + opt.w)).r;
+  col.g = tex2D(s0, uv + off).g;
+  col.b = tex2D(s0, uv + off * (1 - opt.w)).b;
+  col.a = tex2D(s0, uv + off).a;
+  float lt = saturate(dot(n, float2(-0.7071, -0.7071))); float lb = saturate(dot(n, float2(0.7071, 0.7071)));
+  float lit = lt * lt + 0.6 * lb * lb;                             // diagonal light: glints gather on the corners
+  col.rgb = col.rgb + pow(t, 8) * lit * opt.z * col.a;
+  return col;
+}";
+  static PixelShader shader;
+  static PixelShader Load() { if (shader == null) shader = Compile(Src); return shader; }
+  internal static PixelShader Compile(string Src) {
+    IntPtr code, err;
+    int hr = D3DCompile(Src, (IntPtr)Src.Length, "glass", IntPtr.Zero, IntPtr.Zero, "main", "ps_2_0", 1u << 15, 0, out code, out err);
+    if (hr < 0) { string m = "D3DCompile failed"; if (err != IntPtr.Zero) { var e = (ID3DBlob)Marshal.GetObjectForIUnknown(err); m = Marshal.PtrToStringAnsi(e.GetBufferPointer()); Marshal.Release(err); } throw new Exception(m); }
+    var b = (ID3DBlob)Marshal.GetObjectForIUnknown(code);
+    var bytes = new byte[(int)b.GetBufferSize()]; Marshal.Copy(b.GetBufferPointer(), bytes, 0, bytes.Length); Marshal.Release(code);
+    var ps = new PixelShader(); ps.SetStreamSource(new MemoryStream(bytes)); return ps;
+  }
+  public static readonly DependencyProperty InputProperty = RegisterPixelShaderSamplerProperty("Input", typeof(GlassFx), 0);
+  public static readonly DependencyProperty GeoProperty = DependencyProperty.Register("Geo", typeof(Point4D), typeof(GlassFx), new UIPropertyMetadata(new Point4D(100, 100, 0, 20), PixelShaderConstantCallback(0)));
+  public static readonly DependencyProperty OptProperty = DependencyProperty.Register("Opt", typeof(Point4D), typeof(GlassFx), new UIPropertyMetadata(new Point4D(28, 34, 0.9, 0.25), PixelShaderConstantCallback(1)));
+  public GlassFx() { PixelShader = Load(); UpdateShaderValue(InputProperty); UpdateShaderValue(GeoProperty); UpdateShaderValue(OptProperty); }
+  public Brush Input { get { return (Brush)GetValue(InputProperty); } set { SetValue(InputProperty, value); } }
+  public Point4D Geo { get { return (Point4D)GetValue(GeoProperty); } set { SetValue(GeoProperty, value); } }
+  public Point4D Opt { get { return (Point4D)GetValue(OptProperty); } set { SetValue(OptProperty, value); } }
+  // the layer's size, how much of it hangs past the card, and the card's corner radius
+  public void SetGeo(double w, double h, double pad, double r) { Geo = new Point4D(w, h, pad, r); }
+}
+
 }
