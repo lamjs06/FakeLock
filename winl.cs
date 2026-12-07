@@ -30,6 +30,9 @@ public static class WinL {
   }
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll", EntryPoint = "ShowWindow")] static extern bool ShowWin(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  // the foreground window is maximized (a player filling the screen: its notch pill steps aside)
+  public static bool FgZoomed() { return IsZoomed(GetForegroundWindow()); }
   // click the notch: bring the first running app (by process name, in order) to the front, restoring it if minimised
   public static bool FocusApp(string[] names) {
     foreach (var n in names) foreach (var p in Process.GetProcessesByName(n)) {

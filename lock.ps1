@@ -847,6 +847,7 @@ function Unlock([switch]$Face, [switch]$Swipe) {
   if ($script:unlocking) { return }
   $script:unlocking = $true
   if ($script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }   # notch pill back before the handoff (Set-MusicMode)
+  if (-not $actWin.IsVisible) { $actWin.ShowActivated = $false; $actWin.Show() }   # the empty notch under the lock island (Show-Lock hid it)
   $script:lastTick = $null   # a timer gap from while the lock was up must not read as "woke from sleep" and re-lock
   Stop-Face   # camera off the moment we unlock
   (& $f FaceHint).Visibility = 'Hidden'
@@ -1185,9 +1186,12 @@ function Save-DeskShot {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+    # the activity pill window was just hidden (Show-Lock): give the compositor a frame to drop it, so a now-playing pill
+    # isn't baked into the shot (the unlock fades the shot in: it showed as a second island beside the lock's)
+    Start-Sleep -Milliseconds 40
     $g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
-    # our own notch pills (recording / activity) are in the shot; cover that spot with the strip beside it
-    if ($recWin.IsVisible -or $script:actShown) {
+    # the recording pill is in the shot; cover that spot with the strip beside it
+    if ($recWin.IsVisible) {
       $k = $b.Width / $W; $pw = [int]($recW * 1.6 * $k); $ph = [int]($islH * 1.4 * $k); $px = [int](($b.Width - $pw) / 2)
       $strip = $bmp.Clone((New-Object Drawing.Rectangle ($px - $pw), 0, $pw, $ph), $bmp.PixelFormat)
       $g.DrawImage($strip, $px, 0, $pw, $ph); $strip.Dispose()
@@ -1243,7 +1247,14 @@ function Show-Lock([switch]$Instant) {
   $isl.BeginAnimation([Windows.UIElement]::OpacityProperty, $null)
   # the lock notch carries the recording ball itself: the normal notch's side ball (music / AI) steps away
   if ($script:nOn) { $script:nOn = $false; $script:nPersist = $null; $nHold.Stop(); (& $af NBall).Visibility = 'Collapsed'; if ($script:nGooOn) { $nGoo.Data = $null; $script:nGooOn = $false } }
-  if ($script:actShown -or $script:actOpen) { $actTimer.Stop(); $script:actOpen = $false; $script:actBall = $false; $script:actShown = $false; (& $af ActBall).Visibility = 'Collapsed'; (& $af ActBallL).Visibility = 'Collapsed'; (& $af ActBallL2).Visibility = 'Collapsed'; $script:l2Kind = $null; $script:lb.On = $false; $script:lb.RipT = -1.0; $lGoo.Data = $null; Set-IdleNotch }
+  # always back to the bare notch: a stale pill (now playing etc.) under the lock showed as a second island beside it
+  # while locked or unlocking; the lock owns the notch, so the pill window stays see-through until the unlock starts
+  $lockFromW = if ($actWin.Opacity -gt 0 -and $actPill.ActualWidth -gt 0) { $actPill.ActualWidth } else { $islW }   # the lock island grows out of the pill as it was
+  # hidden, not only see-through: a WPF opacity change reaches the screen only on its next render, too late for Save-DeskShot
+  $script:muActOff = $true; $actWin.Opacity = 0; $actWin.Hide()
+  # actKind / lyUi too: left as 'media', the lyrics tick kept resizing the hidden pill and it came back during the unlock
+  $script:actKind = ''; $script:lyUi = $null; $script:lyX = $null
+  $actTimer.Stop(); $script:actOpen = $false; $script:actBall = $false; $script:actShown = $false; (& $af ActBall).Visibility = 'Collapsed'; (& $af ActBallL).Visibility = 'Collapsed'; (& $af ActBallL2).Visibility = 'Collapsed'; $script:l2Kind = $null; $script:lb.On = $false; $script:lb.RipT = -1.0; $lGoo.Data = $null; Set-IdleNotch
   Hide-Ball
   if ($script:shrinkTimer) { $script:shrinkTimer.Stop() }
   # back to full screen after the unlock shrank it to the notch: set the bounds explicitly, because
@@ -1282,9 +1293,9 @@ function Show-Lock([switch]$Instant) {
   if ($intro) { foreach ($n in 'Shade', 'BgHost', 'Top', 'Bottom') { if (-not $Instant -or $n -in 'Top', 'Bottom') { (& $f $n).Opacity = 0 } } }
   $handoff = $intro -and $script:rec -and $recWin.IsVisible
   if ($handoff) { (& $f IslandLock).Opacity = 0 }   # the notch pops its lock in after the pill has shrunk away
-  elseif ($intro -and $lockW -ne $islW) {
-    # island: grow out of the desktop notch (same size and place) instead of popping up wider over it
-    $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$islW), @(480,$lockW,(New-Object Spring)))))
+  elseif ($intro -and $lockFromW -ne $lockW) {
+    # grow (or shrink) out of the desktop pill (idle notch or now playing) instead of popping up over it
+    $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$lockFromW), @(480,$lockW,(New-Object Spring)))))
     (& $f IslandLock).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,0), @(120,0), @(300,1,(New-Object SpringSettle)))))
   }
   if ($intro -and -not $Instant) {
@@ -1737,6 +1748,13 @@ $keyTimer.Add_Tick({
   # Settings "Dynamic Island" switch off: no notch at all on the desktop (the lock screen keeps its own)
   if ($actWin) { $nv = if (On 'notch') { 'Visible' } else { 'Hidden' }
     if ($actWin.Visibility -ne $nv) { $actWin.Visibility = $nv; Write-Log "notch: $nv" } }
+  # the player app itself in front, maximized or full screen: its own song / lyrics are on screen, so the
+  # now-playing pill steps aside to the empty notch, and comes back once it is minimised or not filling the screen
+  if ($actWin -and -not $win.IsVisible) {
+    $mh = $false; if ($script:mdApp) { $fp = [WinL]::FgProcess(); $mh = $fp -and $script:mdApp -match "^$([regex]::Escape($fp))(\.exe)?$" -and ([WinL]::FgZoomed() -or [WinL]::FullScreen()) }
+    if ($mh -ne [bool]$script:mdHid) { $script:mdHid = $mh; Write-Log "player in front: $mh"
+      if ($mh -and $script:actOpen -and $script:actKind -like 'media*') { Close-Activity } else { Refresh-Ongoing } }
+  }
   if ($actWin -and -not $win.IsVisible) {
     # desktop / shell / Alt+Tab can report "busy" for a moment: ignore them and wait 1 s so the notch never blinks
     $fs = [WinL]::FullScreen() -and [WinL]::FgProcess() -notmatch '^(explorer|WacOS.*|ShellExperienceHost|SearchHost|StartMenuExperienceHost|powershell|FakeLock)$'
@@ -2300,7 +2318,7 @@ function Close-Activity {
 # media playing), with the one you pinned by swiping moved to the front.
 function Get-OngoingOrder {
   $wa = if (Get-Command Get-WorkingAgent -ErrorAction SilentlyContinue) { Get-WorkingAgent } else { $null }
-  $all = @(); if ($script:rec) { $all += 'rec' }; if ($wa) { $all += 'ai' }; if ($script:progActive -and $script:progActive.Count) { $all += 'prog' }; if ($script:tm) { $all += 'timer' }; if ($script:mdPlaying -and $script:mdIcon) { $all += 'media' }
+  $all = @(); if ($script:rec) { $all += 'rec' }; if ($wa) { $all += 'ai' }; if ($script:progActive -and $script:progActive.Count) { $all += 'prog' }; if ($script:tm) { $all += 'timer' }; if ($script:mdPlaying -and $script:mdIcon -and -not $script:mdHid) { $all += 'media' }
   # newest first: whatever started last is the main pill, older ones ride as balls. A key that drops out for
   # under 10 s (next track, the agent between steps) keeps its place; a new one also ends any swipe pin.
   $now = Get-Date; if (-not $script:ongSince) { $script:ongSince = @{}; $script:ongGone = @{} }
@@ -3351,7 +3369,7 @@ function Complete-MusicClose {
       @($u.CL, [Windows.Media.RectangleGeometry]::RadiusYProperty, (14 * $lkS)), @($u.RS, [Windows.UIElement]::OpacityProperty, 1))) {
     $t[0].BeginAnimation($t[1], $null); $t[0].SetValue($t[1], [double]$t[2]) }
   if ($script:lkUi.media) { $script:lkUi.media.CV.Opacity = 1 }
-  if ($script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }
+  if ($script:muActOff -and -not ($win.IsVisible -and -not $script:unlocking)) { $script:muActOff = $false; $actWin.Opacity = 1 }   # still locked: the pill stays off until Unlock
 }
 # the cover blurred once into a 160 px bitmap (zoomed a little so the blur doesn't fade the edges); the Image
 # stretches it to full screen smoothly, so there's no per-frame full-screen blur
@@ -4359,7 +4377,7 @@ function Update-Lyrics {
       $x.P.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0.15 1 400 0 $se)) } }
 }
 # Show-Media [img]: the "now playing" pill, showing the song cover (or the player app's icon); with lyrics on, wider, the current line rolling in.
-function Show-Media($img) { if (-not (On 'media')) { return };
+function Show-Media($img) { if (-not (On 'media') -or $script:mdHid) { return };
   $script:mdImg = $img; if ($img) { $script:mdIcon = $img }
   $lyW = 0; $lyW0 = $islH * 2.7  # pill width not for text: margins, cover + gap, waveform + gap
   if ($script:lyOn -and $script:lyLines) {   # open at the width the current line needs (Set-LyLine keeps it fitted after)
