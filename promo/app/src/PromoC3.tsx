@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, interpolate, Series, staticFile, useCurrentFrame } from "remotion";
+import { AbsoluteFill, Img, interpolate, Series, staticFile, useCurrentFrame } from "remotion";
 import { Audio, Video } from "@remotion/media";
 import { c, FONT, Notch, OUT, useLayout } from "./common";
 import { Hello } from "./PromoC";
@@ -59,7 +59,7 @@ const EndCard3: React.FC = () => {
   const person = (src: string | null, name: string, at: number) => (
     <div style={{ display: "flex", alignItems: "center", gap: 14, ...up(at) }}>
       <div style={{ width: 64, height: 64, borderRadius: "50%", overflow: "hidden", background: "#111", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        {src ? <img src={staticFile(src)} style={{ width: "100%", height: "100%", objectFit: "cover" }} /> :
+        {src ? <Img src={staticFile(src)} style={{ width: "100%", height: "100%", objectFit: "cover" }} /> :
           <svg width="34" height="34" viewBox="0 0 24 24"><path d="M12 2 L13.8 9.2 L21 12 L13.8 14.8 L12 22 L10.2 14.8 L3 12 L10.2 9.2 Z" fill="white" /></svg>}
       </div>
       <div style={{ fontSize: 30, fontWeight: 600, color: "#111" }}>{name}</div>
