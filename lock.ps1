@@ -119,10 +119,13 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
     </Grid>
     <!-- full-screen music views (Set-MusicMode): the cover full-bleed and sharp (album), cross-fading to a pre-blurred copy (lyrics);
          the big player and the synced lyrics are built in code. The cover opens / closes it, its lyrics button switches views -->
-    <Grid Name="Music" Visibility="Collapsed" Opacity="0">
-      <Image Name="MusicBg" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
-      <Image Name="MusicBlur" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" Opacity="0"/>
-      <Rectangle Fill="#59000000"/>
+    <!-- MusicBack fades on its own: the cover in MusicBody must stay solid while it flies out of / back into the lock card -->
+    <Grid Name="Music" Visibility="Collapsed">
+      <Grid Name="MusicBack" Opacity="0">
+        <Image Name="MusicBg" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+        <Image Name="MusicBlur" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" Opacity="0"/>
+        <Rectangle Fill="#59000000"/>
+      </Grid>
       <Grid Name="MusicBody"/>
     </Grid>
     <StackPanel Name="Top" VerticalAlignment="Top" HorizontalAlignment="Center">
@@ -191,6 +194,8 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
         <TextBlock.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity="0.35"/></TextBlock.Effect>
       </TextBlock>
     </StackPanel>
+    <!-- the music cover while it flies between the lock card and the full-screen view: above the cards, which hid it (Set-MusicMode) -->
+    <Canvas IsHitTestVisible="False"><Border Name="MusicFly" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5"/></Canvas>
     <!-- after a Face ID match: iPhone-style "swipe up" hint with the home bar under it -->
     <StackPanel Name="OpenHint" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,10"
                 Visibility="Collapsed" IsHitTestVisible="False">
@@ -424,6 +429,10 @@ if ($isIsland -and $islCfg) {
 }
 # activity sizes keep the notch's base width ($islWA); the island rests short like the iPhone's (~3.6:1, no camera inside)
 $islWA = $islW; if ($isIsland) { $islWA = [math]::Round($islH * 3.6) * 1.5; $islW = [math]::Round($islH * 3.6) }   # island: rests ~3.6:1 (2.4 looked too small); activities keep their iPhone-proportion sizes
+# resting width as width:height (style.json "notchRatio", 1-6); default 1.8 matches a real Mac's small, almost round pill
+$nr = 1.8; if ($islCfg -and $islCfg.notchRatio) { $nr = [math]::Max(1, [math]::Min(6, [double]$islCfg.notchRatio)) }
+if ($isIsland) { $islW = [math]::Round($islH * $nr) }   # island only; notch keeps its MacBook width
+$lockW = if ($isIsland) { [math]::Round($islH * 4.4) } else { $islW }   # lock screen only: rests wider, like the iPhone's island
 # compact pills with nothing in the middle (progress ring, now playing without lyrics) hug their two ends
 $cmpW = [math]::Max($islW * 1.1, $islH * 4.4)
 # corners of a pill $h tall: the notch rounds only its bottom; the island rounds all four, fully round when compact
@@ -453,7 +462,7 @@ function Add-NotchEars($pill) {
   $pill.Tag = $ears; $pill.Add_SizeChanged({ & $place $this }.GetNewClosure()); $pill.Add_IsVisibleChanged({ & $place $this }.GetNewClosure())
 }
 $isl = & $f Island
-$isl.Width = $islW; $isl.Height = $islH
+$isl.Width = $lockW; $isl.Height = $islH
 $isl.CornerRadius = New-PillCR (Get-PillR $islH ($islH * 0.35)); $isl.Margin = New-Object Windows.Thickness 0, $islGap, 0, 0   # notch: square top, rounded bottom
 Add-NotchEars $isl
 (& $f IslandGrid).Margin = "$([int]($islH * 0.5)),0"
@@ -480,7 +489,7 @@ $isl.Add_SizeChanged({ if (-not $script:slotLock) { (& $f BallSlot).X = ($isl.Ac
 # right-hand icons sit further out so the WacOS notch underneath doesn't cover them while shrinking
 foreach ($n in 'IslandOk', 'IslandSpin', 'IslandDone') { (& $f $n).Width = $islH * 0.75; (& $f $n).Height = $islH * 0.75; (& $f $n).Margin = "0,0,$([int](-$islH * 0.22)),0" }   # near the edge: the mic/camera dot needs the room
 # Face ID card: roughly square like the iPhone's, a little narrower than the closed notch is wide
-$cardW = $islWA * 1.5; $cardH = $islH * 1.3   # widens to both sides, only a little down (iOS 26)
+$cardH = $islH * 1.6; $cardW = $cardH * 3.4 * 0.95   # a little narrower than the volume HUD (Show-Activity)
 foreach ($n in @('CardR')) { (& $f $n).Width = $cardH * 0.58; (& $f $n).Height = $cardH * 0.58 }
 (& $f Card).Margin = "$([int]($cardH * 0.05)),0"
 # corners grow with the height, so the pill rounds smoothly into the card while it opens and back
@@ -920,14 +929,12 @@ function Unlock([switch]$Face, [switch]$Swipe) {
   (& $f TopMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim 0 (-$H * 0.025) 300 $d $out))
   }
   if (-not $env:FAKELOCK_LOCKDEMO) { [WinL]::ForceFocus($script:prevFg) }   # hand the keyboard back to the app you were using (demo: stay on the home screen, refocusing restored a minimised window)
-  # once the scene has faded, shrink the window to just the notch: WacOS hides its own notch while a
-  # full-screen window is on top, so this lets the original notch show underneath ours straight away
+  # once the scene has faded, drop everything but the notch. The window keeps its size: resizing it to just the
+  # notch (as before) drew one empty frame, and the desktop notch blinked through mid-animation (two islands).
+  # The see-through window is click-through anyway and hides once the pill has landed on the desktop notch.
   $script:shrinkTimer = New-Object Windows.Threading.DispatcherTimer
-  # desk motion: wait for the motion (700) and the cross-fade (220) to finish, so the shrink happens unseen
+  # desk motion: wait for the motion (700) and the cross-fade (220) to finish, so the clean-up happens unseen
   $script:shrinkTimer.Interval = [TimeSpan]::FromMilliseconds($(if ($script:deskMotion) { $d + 120 + 700 + 260 } else { 460 + $d }))
-  # the Face ID card is taller than the password notch, so the shrunken window must fit it
-  if ($Face) { $script:shrinkW = [math]::Max($islW2, $cardW) * 1.1; $script:shrinkH = $cardH * 1.15 } else { $script:shrinkW = $islW2 * 1.1; $script:shrinkH = $islH2 * 1.2 }
-  if ($script:rec) { $script:shrinkW = [math]::Max($script:shrinkW, $recW * 1.2) }   # room for the ball stretching into the recording notch
   $script:shrinkTimer.Add_Tick({
     $script:shrinkTimer.Stop()
     foreach ($n in 'Shade', 'BgHost', 'Top', 'Bottom') { (& $f $n).Visibility = 'Collapsed' }
@@ -937,19 +944,20 @@ function Unlock([switch]$Face, [switch]$Swipe) {
     $script:lockSnapImg.Visibility = 'Collapsed'; $script:lockSnapImg.Source = $null
     foreach ($n in 'Top', 'OpenHint') { (& $f $n).BeginAnimation([Windows.UIElement]::OpacityProperty, $null) }; (& $f TopMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $null)
     (& $f Shade).Fill = [Windows.Media.Brushes]::Black; $script:swiping = $false
-    if ($script:rec) { (& $f BgHost).Effect = $null; return }   # recording: our pill takes over from this window, WacOS notch stays hidden
-    $bw = $script:shrinkW; $bh = $script:shrinkH + $islGap
-    $win.WindowState = 'Normal'
-    $dpi = [Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11
-    [WinL]::Place((New-Object Windows.Interop.WindowInteropHelper $win).Handle, [int][math]::Round(($W - $bw) / 2 * $dpi), 0, [int][math]::Round($bw * $dpi), [int][math]::Round($bh * $dpi))
-    $win.Content.RenderTransform = $null
     (& $f BgHost).Effect = $null   # drop the blur so the next lock starts sharp (and no blur cost while hidden)
   })
   $script:shrinkTimer.Start()
   if ($Face) {
     # card already shows the green tick (Show-CardSuccess); hold it only until it has drawn (~0.6 s), then spring shut
     # into the notch with the lock already open, like the iPhone after Face ID
-    $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @(600,$isl.ActualWidth), @(1160,$islW,$spring))))
+    # the small notch with the open lock stays long enough to see before it hands over to the desktop notch
+    # (~0.6 s; shorter while recording, so the recording pill can come back without popping over it)
+    $hold = if ($script:rec) { 1250 } else { 1750 }
+    $wk = @(@(0,$isl.ActualWidth), @(600,$isl.ActualWidth), @(1160,$lockW,$spring))
+    # not recording: narrow to the desktop notch's own width before the window goes, so it reads as one island
+    # (settle ease, no undershoot: the notch underneath must not peek out at the sides)
+    if (-not $script:rec) { $wk += @(@($hold,$lockW), @(($hold + 450),$islW,$out)) }
+    $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys $wk))
     $isl.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$isl.ActualHeight), @(600,$isl.ActualHeight), @(1100,$islH,$spring))))
     $co = (& $f Card).Opacity   # 0 when the tick already went away while waiting for space: don't bring it back
     (& $f Card).BeginAnimation($OP, (New-Keys @(@(0,$co), @(600,$co), @(750,0,$out))))
@@ -959,17 +967,16 @@ function Unlock([switch]$Face, [switch]$Swipe) {
       (& $f Shackle).BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (New-Keys @(@(0,0), @(570,0), @(870,4.6,$pop))))
     }
     foreach ($p in $SX, $SY) { (& $f LockScale).BeginAnimation($p, (New-Keys @(@(0,1), @(510,0.88,$out), @(850,1,$pop)))) }
-    (& $f IslandLock).BeginAnimation($OP, $null); (& $f IslandLock).Opacity = 1
-    # the small notch with the open lock stays long enough to see before it hands over to the WacOS notch
-    # (~0.6 s; shorter while recording, so the recording pill can come back without popping over it)
-    $hold = if ($script:rec) { 1250 } else { 1750 }
-    $fade = New-Keys @(@(0,1), @($hold,1), @(($hold + 200),0,$out))
+    if ($script:rec) { (& $f IslandLock).BeginAnimation($OP, $null); (& $f IslandLock).Opacity = 1 }
+    else { (& $f IslandLock).BeginAnimation($OP, (New-Keys @(@(0,1), @($hold,1), @(($hold + 150),0,$out)))) }   # lock goes as the pill narrows
+    # window goes once the pill has landed on the desktop notch (same size and place, so no visible swap)
+    $fade = New-Keys @(@(0,1), @(($hold + 460),1), @(($hold + 480),0))
   } else {
   if ($script:cardOpen) { $script:cardOpen = $false; Stop-Loops; (& $f Card).BeginAnimation($OP, (New-Anim (& $f Card).Opacity 0 150 0 $out)) }
   # Dynamic-Island feel: fast start, visible overshoot, then settle (bouncier spring); height leads
   # width slightly, and the close at the end is a spring too instead of a plain fade
   # (starts from the current size, in case you typed the password while the Face ID card was open)
-  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @(480,$islW2,$pop), @(1100,$islW2), @(1550,$islW,$spring))))
+  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @(480,$islW2,$pop), @(1100,$islW2), @(1550,$islW,$out))))   # lands on the desktop notch's width: one island, no swap
   $isl.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$isl.ActualHeight), @(400,$islH2,$pop), @(1100,$islH2), @(1500,$islH,$spring))))
   # Face ID
   (& $f IslandOk).BeginAnimation($OP, (New-Keys @(@(0,0), @(120,1,$out), @(380,1), @(470,0,$soft))))
@@ -997,7 +1004,7 @@ function Unlock([switch]$Face, [switch]$Swipe) {
   }
   foreach ($p in $SX, $SY) { (& $f LockScale).BeginAnimation($p, (New-Keys @(@(0,1), @(110,0.88,$out), @(450,1,$pop)))) }
   (& $f IslandLock).BeginAnimation($OP, (New-Keys @(@(0,1), @(1100,1), @(1250,0,$soft))))
-  $fade = New-Keys @(@(0,1), @(1450,1), @(1600,0,$out))   # fade only once the spring has closed it, so the close reads as a spring, not a fade
+  $fade = New-Keys @(@(0,1), @(1560,1), @(1580,0))   # window goes once the pill has landed on the desktop notch (same size: no visible swap)
   }
   if ($script:rec) {
     # recording: no ball on the lock notch any more, so no split / join dance. Once the notch is back to its small
@@ -1275,6 +1282,11 @@ function Show-Lock([switch]$Instant) {
   if ($intro) { foreach ($n in 'Shade', 'BgHost', 'Top', 'Bottom') { if (-not $Instant -or $n -in 'Top', 'Bottom') { (& $f $n).Opacity = 0 } } }
   $handoff = $intro -and $script:rec -and $recWin.IsVisible
   if ($handoff) { (& $f IslandLock).Opacity = 0 }   # the notch pops its lock in after the pill has shrunk away
+  elseif ($intro -and $lockW -ne $islW) {
+    # island: grow out of the desktop notch (same size and place) instead of popping up wider over it
+    $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$islW), @(480,$lockW,(New-Object Spring)))))
+    (& $f IslandLock).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,0), @(120,0), @(300,1,(New-Object SpringSettle)))))
+  }
   if ($intro -and -not $Instant) {
     # WacOS drops its Dock and menu bar the instant a window covers the screen from the top-left corner, so they
     # popped off before the lock had faded in. Sit 1 px right (content shifted back) until the fade has covered them.
@@ -1395,7 +1407,7 @@ function Open-Card {
 function Close-Card([int]$delay = 0) {
   $spring = New-Ease 'spring'; $out = New-Ease 'out'
   $script:cardOpen = $false
-  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @($delay,$isl.ActualWidth), @(($delay + 560),$islW,$spring))))
+  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @($delay,$isl.ActualWidth), @(($delay + 560),$lockW,$spring))))
   $isl.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$isl.ActualHeight), @($delay,$isl.ActualHeight), @(($delay + 500),$islH,$spring))))
   # whatever is showing (rings keep looping, no tick) shrinks and fades as the card closes
   foreach ($p in $SXp, $SYp) {
@@ -1576,7 +1588,7 @@ function Finish-Enroll([bool]$ok) {
   # hold, then the card springs back into the notch with everything inside shrinking in proportion
   # (same spring, same time), fading only at the very end
   $hold = if ($ok) { 2500 } else { 1300 }; $dur = 600
-  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @($hold,$isl.ActualWidth), @(($hold + $dur),$islW,$spring))))
+  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @($hold,$isl.ActualWidth), @(($hold + $dur),$lockW,$spring))))
   $isl.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$isl.ActualHeight), @($hold,$isl.ActualHeight), @(($hold + $dur),$islH,$spring))))
   $k = $islH / $enH
   foreach ($pp in $SXp, $SYp) { (& $f EnrollScale).BeginAnimation($pp, (New-Keys @(@(0,1), @($hold,1), @(($hold + $dur),$k,$spring)))) }
@@ -1739,7 +1751,10 @@ $keyTimer.Add_Tick({
   if ($actWin) {
     if ([WinL]::UsagePressed) { [WinL]::UsagePressed = $false; Show-AgentUsage }
     if ([WinL]::CapsPressed) { [WinL]::CapsPressed = $false; Show-Caps ([Windows.Forms.Control]::IsKeyLocked('CapsLock')) }
-    if ([WinL]::NumPressed) { [WinL]::NumPressed = $false; Show-NumLock ([Windows.Forms.Control]::IsKeyLocked('NumLock')) }
+    if ([WinL]::NumPressed) { [WinL]::NumPressed = $false; 
+      # read the toggle a beat later: on key-down the LED state hadn't flipped yet, so it always read "on"
+      $nt = New-Object Windows.Threading.DispatcherTimer; $nt.Interval = [TimeSpan]::FromMilliseconds(150)
+      $nt.Add_Tick({ $this.Stop(); Show-NumLock ([Windows.Forms.Control]::IsKeyLocked('NumLock')) }); $nt.Start() }
     if (-not $script:volWatch) {
       # fallback when the volume event isn't available: read a moment after the key
       if ([WinL]::VolPressed) { [WinL]::VolPressed = $false; $script:volAt = Get-Date }
@@ -2150,6 +2165,13 @@ function Set-LBall2([string]$k, $img, [double]$x) {
 function Test-Transient([string]$k) { $k -in 'volume', 'brightness' -or $k -like 'rr-*' -or $k -like 'pmode-*' -or $k -like 'kbl-[0-9]*' -or $k -like 'copy-*' }
 function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill, [int]$hold = 1800) {
   if ($win.IsVisible) { return }   # the lock screen owns the notch
+  # short HUDs (volume, brightness, Fn keys, copied) open big like the MacBook's, then shrink back after 3 s
+  # volume / brightness copy the MacBook HUD: a short, tall pill (~3.3:1); other HUDs just grow taller
+  if ($isIsland -and $kind -in 'volume', 'brightness') { $h = $islH * 1.6; $w = $h * 3.4; $hold = 3000 }
+  # Fn+Space / Fn+Q / Fn+R and the lock keys: same size as the lock screen's Face ID card ($cardW x $cardH)
+  elseif ($isIsland -and ($kind -like 'kbl-[0-9]*' -or $kind -like 'pmode-*' -or $kind -like 'rr-*' -or $kind -match '^(caps|num|fnl|cam|mic|tpad)-(on|off)$')) { $h = $cardH; $w = $cardW; $hold = 3000; if ($kind -like 'kbl-*') { $w = $cardW * 1.45 } elseif ($kind -like 'tpad-*') { $w = $cardW * 1.3 } }   # island only; Fn+Space (name + 6 dots) and Touchpad need more room
+  elseif (Test-Transient $kind) { $h *= 1.3; $hold = 3000 }
+  $script:actBig = [math]::Abs($h - $cardH) -lt 0.5 -and $w -ge $cardW - 0.5; $script:actBigW = $w   # HUD-size pill: New-ActRow balances a bigger icon and label
   if ($env:FAKELOCK_AUDIT) { $script:actSeen[$kind] = Get-Date }   # audit: what was shown, even if it already moved on
   $pop = New-Object SpringPop; $out = New-Object SpringSettle
   $WP = [Windows.FrameworkElement]::WidthProperty; $HP = [Windows.FrameworkElement]::HeightProperty; $OP = [Windows.UIElement]::OpacityProperty
@@ -3135,7 +3157,7 @@ function New-LkTimer {
   $script:lkUi.timer = @{ T = $tx; P = $pp.T; PB = $pp.B }; $c
 }
 function New-LkMedia {
-  # macOS lock-screen player: art, title / artist, live waveform; scrubbable progress; volume, prev, play, next, output; lyric line
+  # macOS lock-screen player: art, title / artist, live waveform; scrubbable progress; volume, prev, play, next, lyrics (no lyric line: full screen only)
   $c = New-LkCard (150 * $lkS); $sp = New-Object Windows.Controls.StackPanel
   $g = New-LkRow; $d = 48 * $lkS
   $cv = New-Object Windows.Controls.Border; $cv.Width = $d; $cv.Height = $d; $cv.CornerRadius = New-Object Windows.CornerRadius (10 * $lkS); $cv.ClipToBounds = $true; Set-Squircle $cv -Clip
@@ -3166,7 +3188,7 @@ function New-LkMedia {
   foreach ($w in 'Auto', '*', 'Auto', '*', 'Auto') { $cd = New-Object Windows.Controls.ColumnDefinition
     $cd.Width = $(if ($w -eq '*') { New-Object Windows.GridLength 1, 'Star' } else { [Windows.GridLength]::Auto }); $bt.ColumnDefinitions.Add($cd) }
   $vo = New-LkButton 0xE767 $null '#CCFFFFFF' 30 { Show-LkVolume $true }; $vo.B.Margin = New-Object Windows.Thickness 0
-  $ot = New-LkButton 0xE8D6 $null '#CCFFFFFF' 30 { Switch-Lyrics };   # lyrics on / off (dim when off, Update-LkCards) $ot.B.Margin = New-Object Windows.Thickness 0
+  $ot = New-LkButton 0xE8D6 $null '#CCFFFFFF' 30 { Set-MusicMode 2; [void]$pw.Focus() };   # lyrics show only full screen: opens the lyrics view (dim when lyrics are off, Update-LkCards) $ot.B.Margin = New-Object Windows.Thickness 0
   $ctl = New-Object Windows.Controls.StackPanel; $ctl.Orientation = 'Horizontal'
   $pv = New-LkButton 0xE892 $null '#FFFFFF' 36 { Invoke-Media 'prev' }
   $pl = New-LkButton 0xE769 $null '#FFFFFF' 40 { Invoke-Media 'toggle'; $script:mdPlaying = -not $script:mdPlaying }
@@ -3192,9 +3214,8 @@ function New-LkMedia {
   Add-LkCell $vr $mu.B 0; Add-LkCell $vr $vh 1; Add-LkCell $vr $vn 2
   $bh = New-Object Windows.Controls.Grid; $bh.Margin = $bt.Margin; $bt.Margin = New-Object Windows.Thickness 0
   [void]$bh.Children.Add($bt); [void]$bh.Children.Add($vr); [void]$body.Children.Add($bh)
-  $ly = New-LkText '' 13 '#E6FFFFFF'; $ly.Margin = New-Object Windows.Thickness 0, (8 * $lkS), 0, 0; $ly.HorizontalAlignment = 'Center'; [void]$body.Children.Add($ly)
   [void]$sp.Children.Add($body)
-  $c.Child = $sp; $script:lkUi.media = @{ I = $im; Ti = $ti; Ar = $ar; P = $pl.T; E = $e; R = $rm; F = $fs; L = $ly; W = $wv; WP = $null; Vo = $vo; Ot = $ot; Ctl = $bt; VR = $vr; VM = $mu.T; VS = $vs; VN = $vn }; $c
+  $c.Child = $sp; $script:lkUi.media = @{ CV = $cv; I = $im; Ti = $ti; Ar = $ar; P = $pl.T; E = $e; R = $rm; F = $fs; W = $wv; WP = $null; Vo = $vo; Ot = $ot; Ctl = $bt; VR = $vr; VM = $mu.T; VS = $vs; VN = $vn }; $c
 }
 # volume morph on the lock player: the control row cross-fades (with a little scale) into the volume row, which
 # goes back after 4 s without a touch or on a press outside it. $on = $true also refreshes the readout and restarts the wait.
@@ -3219,9 +3240,20 @@ function Build-Music {
   $cv.Child = $im; $cv.Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, $cd, $cd), (14 * $lkS), (14 * $lkS)
   $cv.Cursor = 'Hand'; $cv.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; Set-MusicMode 0; [void]$pw.Focus() })   # cover again: back to the lock screen
   [void]$sh.Children.Add($cv); [void]$pl.Children.Add($sh)
+  # a copy of the cover flies between the lock card's thumbnail and here (Set-MusicMode) in MusicFly, above the cards:
+  # placed on this cover's spot, scaled about its centre, then moved
+  $sh.HorizontalAlignment = 'Center'
+  $fy = & $f MusicFly; $fy.Width = $cd; $fy.Height = $cd; $fy.Background = New-Brush '#33FFFFFF'
+  $fy.Effect = New-Object Windows.Media.Effects.DropShadowEffect -Property @{ BlurRadius = 30; ShadowDepth = 8; Direction = 270; Opacity = 0.35 }
+  $fi = New-Object Windows.Controls.Image; $fi.Stretch = 'UniformToFill'; [Windows.Media.RenderOptions]::SetBitmapScalingMode($fi, 'HighQuality'); $fy.Child = $fi
+  $fy.Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, $cd, $cd), (14 * $lkS), (14 * $lkS)
+  $cs = New-Object Windows.Media.ScaleTransform; $ct = New-Object Windows.Media.TranslateTransform; $tg = New-Object Windows.Media.TransformGroup
+  $tg.Children.Add($cs); $tg.Children.Add($ct); $fy.RenderTransform = $tg
+  # title, progress and controls: one group that slides out of the card into place below the cover
+  $rs = New-Object Windows.Controls.StackPanel; $rt = New-Object Windows.Media.TranslateTransform; $rs.RenderTransform = $rt; [void]$pl.Children.Add($rs)
   $ti = New-LkText '' 20 '#FFFFFF' 'Bold'; $ti.HorizontalAlignment = 'Center'; $ti.MaxWidth = $cd; $ti.Margin = New-Object Windows.Thickness 0, (22 * $lkS), 0, 0
   $ar = New-LkText '' 16 '#A6FFFFFF' 'Normal'; $ar.HorizontalAlignment = 'Center'; $ar.MaxWidth = $cd
-  [void]$pl.Children.Add($ti); [void]$pl.Children.Add($ar)
+  [void]$rs.Children.Add($ti); [void]$rs.Children.Add($ar)
   $pr = New-LkRow; $pr.Width = $cd; $pr.Margin = New-Object Windows.Thickness 0, (16 * $lkS), 0, 0
   $e = New-LkText '' 11 '#99FFFFFF' 'Normal'; $rm = New-LkText '' 11 '#99FFFFFF' 'Normal'
   $hit = New-Object Windows.Controls.Border; $hit.Background = [Windows.Media.Brushes]::Transparent; $hit.Height = 20 * $lkS; $hit.Cursor = 'Hand'; $hit.Margin = New-Object Windows.Thickness (8 * $lkS), 0, (8 * $lkS), 0
@@ -3235,42 +3267,91 @@ function Build-Music {
   $hit.Add_MouseMove({ if ($null -ne $script:lkDrag -and $this.IsMouseCaptured) { $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-Music } })
   $hit.Add_PreviewMouseLeftButtonUp({ $_.Handled = $true; $this.ReleaseMouseCapture(); $fr = $script:lkDrag; $script:lkDrag = $null
     if ($null -ne $fr -and [double]$script:mdEnd -gt 0) { Seek-Media ($fr * [double]$script:mdEnd) }; [void]$pw.Focus() })
-  Add-LkCell $pr $e 0; Add-LkCell $pr $hit 1; Add-LkCell $pr $rm 2; [void]$pl.Children.Add($pr)
+  Add-LkCell $pr $e 0; Add-LkCell $pr $hit 1; Add-LkCell $pr $rm 2; [void]$rs.Children.Add($pr)
   $ctl = New-Object Windows.Controls.StackPanel; $ctl.Orientation = 'Horizontal'; $ctl.HorizontalAlignment = 'Center'; $ctl.Margin = New-Object Windows.Thickness 0, (10 * $lkS), 0, 0
   $pv = New-LkButton 0xE892 $null '#FFFFFF' 46 { Invoke-Media 'prev' }
   $pp = New-LkButton 0xE769 $null '#FFFFFF' 54 { Invoke-Media 'toggle'; $script:mdPlaying = -not $script:mdPlaying }
   $nx = New-LkButton 0xE893 $null '#FFFFFF' 46 { Invoke-Media 'next' }
   $lyB = New-LkButton 0xE8D6 $null '#FFFFFF' 40 { Set-MusicMode $(if ($script:muMode -eq 2) { 1 } else { 2 }) }   # lyrics view on / off
   foreach ($x in $pv, $pp, $nx, $lyB) { $x.B.Margin = New-Object Windows.Thickness (12 * $lkS), 0, (12 * $lkS), 0; [void]$ctl.Children.Add($x.B) }
-  [void]$pl.Children.Add($ctl); [void]$mb.Children.Add($pl)
+  [void]$rs.Children.Add($ctl); [void]$mb.Children.Add($pl)
   # lyrics: a clipped box on the right; the lines scroll so the current one sits 40% down
   $lw = $W * 0.38; $lh = $H * 0.5
   $lb = New-Object Windows.Controls.Canvas; $lb.Width = $lw; $lb.Height = $lh; $lb.HorizontalAlignment = 'Left'; $lb.VerticalAlignment = 'Top'
   $lb.Margin = New-Object Windows.Thickness ($W * 0.52), ($H * 0.265), 0, 0; $lb.ClipToBounds = $true; $lb.Opacity = 0; $lb.IsHitTestVisible = $false
   $ls = New-Object Windows.Controls.StackPanel; $ls.Width = $lw; $lt = New-Object Windows.Media.TranslateTransform; $ls.RenderTransform = $lt
   [void]$lb.Children.Add($ls); [void]$mb.Children.Add($lb)
-  $script:muUi = @{ PL = $pl; PT = $pt; I = $im; Ti = $ti; Ar = $ar; E = $e; R = $rm; F = $fs; P = $pp.T; LY = $lyB.T; LB = $lb; LS = $ls; LT = $lt; Lines = $null; Idx = -9; Cover = $null }
+  $script:muUi = @{ PL = $pl; PT = $pt; SH = $sh; FY = $fy; FI = $fi; CS = $cs; CT = $ct; CL = $fy.Clip; CD = $cd; RS = $rs; RT = $rt; I = $im; Ti = $ti; Ar = $ar; E = $e; R = $rm; F = $fs; P = $pp.T; LY = $lyB.T; LB = $lb; LS = $ls; LT = $lt; Lines = $null; Idx = -9; Cover = $null }
 }
-function Set-MusicMode([int]$n) {
+function Set-MusicMode([int]$n, [switch]$Snap) {
   if ($n -gt 0 -and -not $script:mdTitle) { $n = 0 }
   if ($n -eq $script:muMode) { return }
   Build-Music; $u = $script:muUi; $old = $script:muMode; $script:muMode = $n; Write-Log "lock music view: $n"
   if ($n -eq 2 -and -not $script:lyOn) { Switch-Lyrics }
   # the notch pill window sits under the lock's notch; the full-screen view repaints the whole layered lock window,
-  # and between repaints that pill flashed through over the lock icon. Fully see-through while a music view is up.
+  # and between repaints that pill flashed through over the lock icon. Fully see-through while a music view is up
+  # (back only once the close has landed, Complete-MusicClose)
   if ($n -gt 0 -and -not $script:muActOff) { $script:muActOff = $true; $actWin.Opacity = 0 }
-  elseif ($n -eq 0 -and $script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }
-  $mu = & $f Music; $sp = New-Object Spring
-  if ($n -gt 0) { $mu.Visibility = 'Visible'; Update-Music }
-  $a = New-Anim $mu.Opacity $(if ($n -gt 0) { 1 } else { 0 }) $(if ($n -gt 0) { 300 } else { 180 })
-  if ($n -eq 0) { $a.Add_Completed({ if ($script:muMode -eq 0) { (& $f Music).Visibility = 'Collapsed' } }) }
-  $mu.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
-  $u.PT.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (New-Keys @(@(0,$u.PT.X), @(560,$(if ($n -eq 2) { -$W * 0.21 } else { 0 }),$sp))))
-  if ($old -eq 0 -and $n -gt 0) { $u.PT.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Keys @(@(0,(30 * $lkS)), @(520,0,$sp)))) }
-  $u.LB.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $u.LB.Opacity $(if ($n -eq 2) { 1 } else { 0 }) 300 $(if ($n -eq 2) { 120 } else { 0 })))
+  $OP = [Windows.UIElement]::OpacityProperty; $XP = [Windows.Media.TranslateTransform]::XProperty; $YP = [Windows.Media.TranslateTransform]::YProperty
+  $SX = [Windows.Media.ScaleTransform]::ScaleXProperty; $SY = [Windows.Media.ScaleTransform]::ScaleYProperty
+  $RX = [Windows.Media.RectangleGeometry]::RadiusXProperty; $RY = [Windows.Media.RectangleGeometry]::RadiusYProperty
+  $sp = New-Object Spring; $st = New-Object SpringSettle; $px = if ($n -eq 2) { -$W * 0.21 } else { 0 }
+  $u.LB.BeginAnimation($OP, (New-Anim $u.LB.Opacity $(if ($n -eq 2) { 1 } else { 0 }) $(if ($n -eq 2) { 300 } else { 100 }) $(if ($n -eq 2) { 120 } else { 0 })))
   $u.LY.Opacity = $(if ($n -eq 2) { 1 } else { 0.45 })
   # lyrics view: the background blurs once the cover has moved left; back to album: sharp again straight away
-  $bl = & $f MusicBlur; $bl.BeginAnimation([Windows.UIElement]::OpacityProperty, $(if ($n -eq 2) { New-Anim $bl.Opacity 1 420 380 } else { New-Anim $bl.Opacity 0 260 }))
+  $bl = & $f MusicBlur; $bl.BeginAnimation($OP, $(if ($n -eq 2) { New-Anim $bl.Opacity 1 420 380 } else { New-Anim $bl.Opacity 0 260 }))
+  if ($old -gt 0 -and $n -gt 0) { $u.PT.BeginAnimation($XP, (New-Keys @(@(0,$u.PT.X), @(560,$px,$sp)))); return }   # album <-> lyrics: the cover slides
+  # lock card <-> full screen (as the reference video): the cover pops out of the card's thumbnail and grows into its
+  # place while the rest of the player slides out of the card below it; closing shrinks it back onto the thumbnail
+  $mu = & $f Music; $bk = & $f MusicBack; $m = $script:lkUi.media
+  if ($n -gt 0) { $mu.Visibility = 'Visible'; Update-Music; $u.PT.BeginAnimation($XP, $null); $u.PT.X = $px; $mu.UpdateLayout() }
+  if ($Snap) { Set-LkDim; $bk.BeginAnimation($OP, $null); $bk.Opacity = 0; Complete-MusicClose; return }   # lock going away: no flight
+  # the thumbnail relative to the cover's resting place (layout offsets, so the flight's own transform is left out)
+  $cd = $u.CD; $k = 1.0; $dx = 0.0; $dy = 0.0; $th = $cd
+  $ox = $u.PT.X; $oy = 0.0; foreach ($el in (& $f MusicBody), $u.PL, $u.SH) { $o = [Windows.Media.VisualTreeHelper]::GetOffset($el); $ox += $o.X; $oy += $o.Y }
+  [Windows.Controls.Canvas]::SetLeft($u.FY, $ox); [Windows.Controls.Canvas]::SetTop($u.FY, $oy); $u.FI.Source = $u.I.Source
+  $u.FY.Visibility = 'Visible'; $u.SH.Opacity = 0   # the copy above the cards flies; the real cover shows once it has landed
+  if ($m) { try {
+    $r = $m.CV.TransformToVisual($mu).TransformBounds((New-Object Windows.Rect 0, 0, $m.CV.ActualWidth, $m.CV.ActualHeight))
+    $cy = $r.Y - (& $f CardsMove).Y   # closing: the cards settle back to 0 while the cover flies
+    if ($r.Width -gt 0) { $k = $r.Width / $cd; $th = $r.Height; $dx = $r.X + $r.Width / 2 - ($ox + $cd / 2); $dy = $cy + $r.Height / 2 - ($oy + $cd / 2) }
+  } catch { Write-Log "music cover flight: $_" } }
+  $rad = 14 * $lkS; $rad0 = 10 * $lkS / $k   # the thumbnail's own corner, seen through the scale
+  $ty = $dy + ($th - $cd) / 2   # the player's top follows the cover's bottom edge
+  if ($n -gt 0) {
+    if ($m) { $m.CV.Opacity = 0 }; Set-LkDim 120   # the card gets out of the way at once: the cover grows out from under it
+    $bk.BeginAnimation($OP, (New-Anim 0 1 220))
+    foreach ($p in $SX, $SY) { $u.CS.BeginAnimation($p, (New-Keys @(@(0,$k), @(460,1,$st)))) }
+    $u.CT.BeginAnimation($YP, (New-Keys @(@(0,$dy), @(460,0,$st))))
+    $a = New-Keys @(@(0,$dx), @(460,0,$st)); $a.Add_Completed({ Complete-MusicOpen }); $u.CT.BeginAnimation($XP, $a)
+    foreach ($p in $RX, $RY) { $u.CL.BeginAnimation($p, (New-Keys @(@(0,$rad0), @(460,$rad,$st)))) }
+    $u.RT.BeginAnimation($XP, (New-Keys @(@(0,$dx), @(520,0,$st)))); $u.RT.BeginAnimation($YP, (New-Keys @(@(0,$ty), @(520,0,$st))))
+    $u.RS.BeginAnimation($OP, (New-Keys @(@(0,0), @(80,0), @(300,1))))
+  } else {
+    if ($m) { $m.CV.Opacity = 0 }   # (a card rebuilt meanwhile comes with its thumbnail showing)
+    $bk.BeginAnimation($OP, (New-Anim $bk.Opacity 0 300)); Set-LkDim 200 160   # the card fades back in under the cover as it lands
+    $u.RS.BeginAnimation($OP, (New-Anim $u.RS.Opacity 0 120))
+    $u.RT.BeginAnimation($XP, (New-Keys @(@(0,$u.RT.X), @(380,$dx,$st)))); $u.RT.BeginAnimation($YP, (New-Keys @(@(0,$u.RT.Y), @(380,$ty,$st))))
+    foreach ($p in $SX, $SY) { $u.CS.BeginAnimation($p, (New-Keys @(@(0,$u.CS.ScaleX), @(380,$k,$st)))) }
+    foreach ($p in $RX, $RY) { $u.CL.BeginAnimation($p, (New-Keys @(@(0,$u.CL.RadiusX), @(380,$rad0,$st)))) }
+    $u.CT.BeginAnimation($YP, (New-Keys @(@(0,$u.CT.Y), @(380,$dy,$st))))
+    $a = New-Keys @(@(0,$u.CT.X), @(380,$dx,$st)); $a.Add_Completed({ Complete-MusicClose }); $u.CT.BeginAnimation($XP, $a)
+  }
+}
+# the flying copy has landed: the real cover takes over (unless it is already on its way back)
+function Complete-MusicOpen { if ($script:muMode -gt 0) { $script:muUi.SH.Opacity = 1; $script:muUi.FY.Visibility = 'Collapsed' } }
+# the cover has landed on the card: the card's own thumbnail takes over, the full-screen layer goes and resets
+function Complete-MusicClose {
+  if ($script:muMode -ne 0) { return }   # opened again meanwhile
+  $u = $script:muUi; (& $f Music).Visibility = 'Collapsed'; $u.FY.Visibility = 'Collapsed'; $u.SH.Opacity = 1
+  foreach ($t in @(@($u.CS, [Windows.Media.ScaleTransform]::ScaleXProperty, 1), @($u.CS, [Windows.Media.ScaleTransform]::ScaleYProperty, 1),
+      @($u.CT, [Windows.Media.TranslateTransform]::XProperty, 0), @($u.CT, [Windows.Media.TranslateTransform]::YProperty, 0),
+      @($u.RT, [Windows.Media.TranslateTransform]::XProperty, 0), @($u.RT, [Windows.Media.TranslateTransform]::YProperty, 0),
+      @($u.PT, [Windows.Media.TranslateTransform]::XProperty, 0), @($u.CL, [Windows.Media.RectangleGeometry]::RadiusXProperty, (14 * $lkS)),
+      @($u.CL, [Windows.Media.RectangleGeometry]::RadiusYProperty, (14 * $lkS)), @($u.RS, [Windows.UIElement]::OpacityProperty, 1))) {
+    $t[0].BeginAnimation($t[1], $null); $t[0].SetValue($t[1], [double]$t[2]) }
+  if ($script:lkUi.media) { $script:lkUi.media.CV.Opacity = 1 }
+  if ($script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }
 }
 # the cover blurred once into a 160 px bitmap (zoomed a little so the blur doesn't fade the edges); the Image
 # stretches it to full screen smoothly, so there's no per-frame full-screen blur
@@ -3464,8 +3545,7 @@ function Update-LkCards {
     # waveform: rebuilt only when play state flips (New-MediaWave starts or freezes its bars from mdPlaying)
     if ($m.WP -ne [bool]$script:mdPlaying) { $m.WP = [bool]$script:mdPlaying; $m.W.Child = New-MediaWave (18 * $lkS) }
     $p = Get-MediaPos; $e = [double]$script:mdEnd; if ($null -ne $script:lkDrag -and $e -gt 0) { $p = $script:lkDrag * $e }
-    $m.E.Text = Format-Secs $p; $m.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $m.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 })
-    $lt = if ($script:lyOn -and $script:lyLines) { Get-LyText (Get-LyIdx) } else { '' }; $m.L.Text = $lt; $m.L.Visibility = $(if ($lt) { 'Visible' } else { 'Collapsed' }) }
+    $m.E.Text = Format-Secs $p; $m.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $m.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 }) }
   if ($u.ai) { $wa = Get-WorkingAgent; if ($wa) { $u.ai.E.Text = Format-Elapsed $wa.Since; $u.ai.T.Text = Get-AgentDoing $u.ai.N } }
   if ($u.rec -and $script:rec -and $script:recStart) { $u.rec.Big.Text = Format-Elapsed $script:recStart }
   if ($u.prog) { $t = Get-ProgTop; if ($t) { $u.prog.I.Source = $t.P.Icon; $u.prog.N.Text = $(if ($t.P.Name) { $t.P.Name } else { 'Working' })
@@ -3603,19 +3683,22 @@ $win.Add_PreviewMouseWheel({ if (-not $win.IsVisible -or $script:unlocking -or -
   else { $script:lkRaw = $raw; $script:lkT = Get-Stretch $raw -1.0 $hi 0.6 }; Start-Frames })
 $lkTick = New-Object Windows.Threading.DispatcherTimer; $lkTick.Interval = [TimeSpan]::FromMilliseconds(250)
 $lkTick.Add_Tick({
-  if (-not $win.IsVisible -or $script:unlocking) { if ($script:muMode) { Set-MusicMode 0 }; if ($script:lkSig) { $script:lkSig = $null }; $script:lkV = $null; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShift = 0; $script:lkCards = $null; return }
+  if (-not $win.IsVisible -or $script:unlocking) { if ($script:muMode) { Set-MusicMode 0 -Snap }; if ($script:lkSig) { $script:lkSig = $null }; $script:lkV = $null; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShift = 0; $script:lkCards = $null; return }
   try { Sync-LkCards -Intro:(-not $script:lkSig)
     # the music stops = back to the lock screen
     $hasMd = [bool]$script:lkUi.media; if (-not $hasMd -and $script:muMode) { Set-MusicMode 0 }
     if ($script:muMode) { Update-Music }
-    # typing or a Face ID scan: the cards step back so the photo, name and box lead
-    # only the early-space clean scan hides the cards; scanning, matched and typing leave them fully visible
-    $dim = if ($script:clean -or $script:muMode) { 0 } else { 1 }
-    if ($dim -ne $script:lkDim) { $script:lkDim = $dim; $st = & $f Cards; $ease = New-Object SpringSettle
-      $st.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $st.Opacity $dim 320 0 $ease)); $st.IsHitTestVisible = $dim -gt 0
-      (& $f CardsMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim (& $f CardsMove).Y $(if ($dim -lt 1) { -8 * $lkS } else { 0 }) 320 0 $ease)) }
+    Set-LkDim
   } catch { Write-Log "lock cards: $_" }
 })
+# typing or a Face ID scan: the cards step back so the photo, name and box lead
+# only the early-space clean scan (and a full-screen music view) hides the cards; scanning, matched and typing leave them fully visible
+function Set-LkDim([int]$ms = 320, [int]$delay = 0) {
+  $dim = if ($script:clean -or $script:muMode) { 0 } else { 1 }
+  if ($dim -ne $script:lkDim) { $script:lkDim = $dim; $st = & $f Cards; $ease = New-Object SpringSettle
+    $st.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $st.Opacity $dim $ms $delay $ease)); $st.IsHitTestVisible = $dim -gt 0
+    (& $f CardsMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim (& $f CardsMove).Y $(if ($dim -lt 1) { -8 * $lkS } else { 0 }) $ms $delay $ease)) }
+}
 $lkTick.Start()
 # ----- swipe to choose which ongoing activity sits in the centre -----
 function Select-Ongoing([string]$k, [int]$dir = 1) {
@@ -3685,6 +3768,12 @@ function New-ActRow($b, [string]$glyph, [string]$color, $right) {
   $i.Foreground = New-Brush $color; $i.HorizontalAlignment = 'Left'; $i.VerticalAlignment = 'Center'
   $i.RenderTransformOrigin = New-Object Windows.Point 0.5, 0.5; $sc = New-Object Windows.Media.ScaleTransform; $i.RenderTransform = $sc
   $right.HorizontalAlignment = 'Right'; $right.VerticalAlignment = 'Center'
+  if ($script:actBig) {   # tall HUD pill: icon and label sized to its height, same inset both ends
+    $g.Margin = New-Object Windows.Thickness ($cardH * 0.36), 0, ($cardH * 0.36), 0; $i.FontSize = $cardH * 0.42
+    if ($right -is [Windows.Controls.TextBlock]) { $right.FontSize = $cardH * 0.3; $right.TextTrimming = 'CharacterEllipsis'; $right.MaxWidth = $script:actBigW - $cardH * 1.3 }
+    else {   # label + dots / keypad: shrink to fit beside the icon instead of running over it
+      $vb = New-Object Windows.Controls.Viewbox; $vb.StretchDirection = 'DownOnly'; $vb.MaxWidth = $script:actBigW - $cardH * 1.35; $vb.Height = $cardH * 0.5
+      $vb.HorizontalAlignment = 'Right'; $vb.VerticalAlignment = 'Center'; $vb.Child = $right; $right = $vb } }
   [void]$g.Children.Add($i); [void]$g.Children.Add($right); [void]$b.Children.Add($g)
   $sp = New-Object Spring
   foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $sc.BeginAnimation($p, (New-Keys @(@(0,0.4), @(120,0.4), @(560,1,$sp)))) }
@@ -3793,7 +3882,7 @@ $actWin.Add_Drop({ param($s, $e) $dzLeave.Stop(); $e.Handled = $true
 function Show-Volume([bool]$mu, [double]$v) { Show-Level 'volume' $(if ($mu -or $v -le 0) { [string][char]0xE74F } else { [string][char]0xE767 }) $(if ($mu) { 0 } else { $v }) }
 function Show-Level([string]$kind, [string]$glyph, [double]$v) { if (-not (On 'volume')) { return };
   if ($win.IsVisible) { return }
-  $v = [math]::Max([double]0, [math]::Min([double]1, $v)); $barW = $islWA * 0.6
+  $v = [math]::Max([double]0, [math]::Min([double]1, $v)); $barW = if ($isIsland) { $islH * 1.6 * 3.4 * 0.62 } else { $islWA * 0.6 }   # notch keeps its slim bar; ~62% of the MacBook-style HUD pill Show-Activity sizes it to
   $script:lvGlyph = $glyph; $script:lvBarW = $barW
   $fresh = -not ($script:actOpen -and $script:actKind -eq $kind)
   Show-Activity $kind ($islWA * 1.27) $islH {
@@ -3806,7 +3895,7 @@ function Show-Level([string]$kind, [string]$glyph, [double]$v) { if (-not (On 'v
     [void]$bar.Children.Add($tr); [void]$bar.Children.Add($fl); $script:lvFill = $fl; $script:lvBar = $bar
     New-ActRow $b $script:lvGlyph '#FFFFFF' $bar } 1500
   try {
-  $script:actIcon.Text = $glyph
+  $script:actIcon.Text = $glyph; if ($isIsland) { $script:actIcon.FontSize = $islH * 0.6 }   # bigger icon for the taller island HUD
   $sp = New-Object Spring
   $fs = $script:lvFill.RenderTransform
   $qk = New-Object SpringSettle
@@ -4587,10 +4676,18 @@ $pmT.Add_Tick({
     Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
     try {
       $k = if ($null -ne $ev.MessageData) { [int]$ev.MessageData } else { [int]$ev.SourceEventArgs.NewEvent.CimInstanceProperties['KeyLockState'].Value }
-      Write-Log "fn lock: $k"; if (-not $script:fsHidden) { Show-FnLock ($k -ne 0) }
+      # this Lenovo event is the touchpad key (Fn+Esc arrives as LENOVO_UTILITY_EVENT 2/3): 0 = on, 2 = off (touchpad enabled after a 0)
+      Write-Log "touchpad key: $k"; if (-not $script:fsHidden) { Show-Touchpad ($k -eq 0) }
     } catch { Write-Log "fn lock event: $_" }
   }
 })
+# Touchpad key: same HUD size as the other key pills
+function Show-Touchpad([bool]$on) { if (-not (On 'keyboard')) { return }
+  $script:tpOn = $on
+  Show-Activity $(if ($on) { 'tpad-on' } else { 'tpad-off' }) ($islWA * 1.45) $islH {
+    param($b); $c = if ($script:tpOn) { '#FFFFFF' } else { '#8E8E93' }
+    New-ActRow $b ([string][char]0xEFA5) $c (New-ActText $(if ($script:tpOn) { 'Touchpad on' } else { 'Touchpad off' }) $c) } 1700
+}
 # Fn Lock (Fn+Esc): on = the top row types F1-F12, off = it runs the printed shortcuts (volume, brightness...)
 function Show-FnLock([bool]$on) { if (-not (On 'keyboard')) { return }
   $script:fnLk = $on

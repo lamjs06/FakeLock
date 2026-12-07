@@ -932,3 +932,38 @@ if ($env:FAKELOCK_AIDONE) {
   })
   $ad.Start()
 }
+# self-test: FAKELOCK_MUSICTEST=<folder> lock-screen music: the cover flies out of the card (album), album -> lyrics,
+# back into the card, then the card's lyrics button and back; lock window frames saved as <step>-<ms>.png
+if ($env:FAKELOCK_MUSICTEST) {
+  Enter-Quiet; $mdPoll.Stop()
+  $dv = New-Object Windows.Media.DrawingVisual; $dc = $dv.RenderOpen()
+  $lg = New-Object Windows.Media.LinearGradientBrush ([Windows.Media.Color]::FromRgb(255, 94, 98)), ([Windows.Media.Color]::FromRgb(98, 54, 255)), 45
+  $dc.DrawRectangle($lg, $null, (New-Object Windows.Rect 0, 0, 256, 256))
+  $dc.DrawEllipse((New-Brush '#EEFFFFFF'), $null, (New-Object Windows.Point 128, 128), 16, 16); $dc.Close()
+  $script:mtCvr = New-Object Windows.Media.Imaging.RenderTargetBitmap 256, 256, 96, 96, ([Windows.Media.PixelFormats]::Pbgra32); $script:mtCvr.Render($dv); $script:mtCvr.Freeze()
+  $script:mtN = 0; $script:mtCap = $null; $script:mtShots = New-Object System.Collections.Generic.List[object]; $script:mtSw = [Diagnostics.Stopwatch]::StartNew()
+  [Windows.Media.CompositionTarget]::add_Rendering([EventHandler]{ if ($script:mtCap) { $c = $win.Content; $s = 0.3
+    $rtb = New-Object Windows.Media.Imaging.RenderTargetBitmap ([int]($c.ActualWidth * $s)), ([int]($c.ActualHeight * $s)), (96 * $s), (96 * $s), ([Windows.Media.PixelFormats]::Pbgra32)
+    $rtb.Render($c); $rtb.Freeze(); $script:mtShots.Add(@($script:mtCap, ($script:mtSw.ElapsedMilliseconds - $script:mtAt), $rtb)) } })
+  $mt = New-Object Windows.Threading.DispatcherTimer ([Windows.Threading.DispatcherPriority]::Normal); $mt.Interval = [TimeSpan]::FromMilliseconds(100)
+  $mt.Add_Tick({ $script:mtN++
+    $cap = { param($s) $script:mtAt = $script:mtSw.ElapsedMilliseconds; $script:mtCap = $s }
+    try {
+      switch ($script:mtN) {
+        5 { $script:lyOn = $true; $script:mdCover = $script:mtCvr; $script:mdIcon = $script:mtCvr; $script:mdTitle = 'Midnight Drive'; $script:mdArtist = 'Neon Coast'
+            $script:mdEnd = 215; $script:mdPos = 41; $script:mdPosAt = Get-Date; $script:mdPlaying = $true
+            $script:lyLines = ConvertFrom-Lrc "[00:00.50]First line here`n[00:40.00]Second line now`n[00:44.00]Third line`n[01:00.00]"; Refresh-Ongoing }
+        25 { Write-Log "music-test: card=$([bool]$script:lkUi.media)"; & $cap 'a-open'; Set-MusicMode 1 }
+        35 { & $cap 'b-lyrics'; Set-MusicMode 2 }
+        45 { & $cap 'c-close'; Set-MusicMode 0 }
+        55 { & $cap 'd-lybtn'; Set-MusicMode 2 }
+        65 { & $cap 'e-close'; Set-MusicMode 0 }
+        75 { $script:mtCap = $null; Write-Log "music-test: cover thumb opacity=$($script:lkUi.media.CV.Opacity) music=$((& $f Music).Visibility) shots=$($script:mtShots.Count)"
+             foreach ($x in $script:mtShots) { $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder; $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($x[2]))
+               $fs = [IO.File]::Create((Join-Path $env:FAKELOCK_MUSICTEST ('{0}-{1:D4}.png' -f $x[0], [int]$x[1]))); $enc.Save($fs); $fs.Close() }
+             Write-Log 'music-test: end'; [Environment]::Exit(0) }
+      }
+    } catch { Write-Log "music-test error at $($script:mtN): $_" }
+  })
+  $mt.Start()
+}
