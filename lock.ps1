@@ -3,15 +3,124 @@
 # Not real security: the password hash sits in a plain file and Ctrl+Alt+Del still works.
 param([switch]$SetPassword)
 $pwFile = Join-Path $PSScriptRoot 'password.txt'
-function Get-Hash([string]$s) {
+$script:settingsNonces = @{}
+function Get-LegacyHash([string]$s) {
   [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($s))) -replace '-'
+}
+function New-PasswordHash([string]$password, [byte[]]$salt = $null) {
+  $iterations = 150000
+  if ($null -eq $salt) {
+    $salt = New-Object byte[] 16
+    $random = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $random.GetBytes($salt) } finally { $random.Dispose() }
+  }
+  if ($salt.Length -ne 16) { throw 'Password salt must be 16 bytes.' }
+  $derive = [Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, $iterations)
+  try {
+    $hash = $derive.GetBytes(32)
+    return ('pbkdf2-sha1$' + $iterations + '$' + [Convert]::ToBase64String($salt) + '$' + [Convert]::ToBase64String($hash))
+  } finally { $derive.Dispose() }
+}
+function Test-FixedTimeBytes([byte[]]$left, [byte[]]$right) {
+  if ($null -eq $left -or $null -eq $right -or $left.Length -ne $right.Length) { return $false }
+  $diff = 0
+  for ($i = 0; $i -lt $left.Length; $i++) { $diff = $diff -bor ($left[$i] -bxor $right[$i]) }
+  return $diff -eq 0
+}
+function Test-PasswordHash([string]$password, [string]$stored, [switch]$UpgradeLegacy) {
+  if ($stored -match '^[A-Fa-f0-9]{64}$') {
+    $valid = Test-FixedTimeText (Get-LegacyHash $password) $stored
+    if ($valid -and $UpgradeLegacy) {
+      try {
+        [IO.File]::WriteAllText($pwFile, (New-PasswordHash $password), [Text.Encoding]::ASCII)
+        Write-Log 'password: upgraded legacy SHA-256 hash to PBKDF2'
+      } catch { Write-Log "password hash migration failed: $_" }
+    }
+    return $valid
+  }
+  $parts = $stored -split '\$', 4
+  if ($parts.Count -ne 4 -or $parts[0] -cne 'pbkdf2-sha1' -or
+      $parts[1] -notmatch '^\d+$' -or $parts[2] -notmatch '^[A-Za-z0-9+/]+={0,2}$' -or
+      $parts[3] -notmatch '^[A-Za-z0-9+/]+={0,2}$') { return $false }
+  $iterations = 0
+  if (-not [int]::TryParse($parts[1], [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$iterations) -or
+      $iterations -lt 100000 -or $iterations -gt 1000000) { return $false }
+  try { $salt = [Convert]::FromBase64String($parts[2]); $expected = [Convert]::FromBase64String($parts[3]) }
+  catch [FormatException] { return $false }
+  if ($salt.Length -ne 16 -or $expected.Length -ne 32) { return $false }
+  $derive = [Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, $iterations)
+  try { return (Test-FixedTimeBytes $derive.GetBytes($expected.Length) $expected) }
+  finally { $derive.Dispose() }
+}
+function Test-Password([string]$password) {
+  if (-not (Test-Path -LiteralPath $pwFile)) { return $true }
+  $stored = (Get-Content -LiteralPath $pwFile -Raw -ErrorAction Stop).Trim()
+  return (Test-PasswordHash $password $stored -UpgradeLegacy)
+}
+function Get-RequestMac([string]$key, [string]$action, [string]$ticks, [string]$nonce) {
+  $hmac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::ASCII.GetBytes($key))
+  try {
+    $payload = "v1`n$action`n$ticks`n$nonce"
+    [BitConverter]::ToString($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($payload))).Replace('-', '')
+  } finally { $hmac.Dispose() }
+}
+function Test-FixedTimeText([string]$left, [string]$right) {
+  if ($left.Length -ne $right.Length) { return $false }
+  $diff = 0
+  for ($i = 0; $i -lt $left.Length; $i++) {
+    $diff = $diff -bor (([int][char]$left[$i]) -bxor ([int][char]$right[$i]))
+  }
+  return $diff -eq 0
+}
+function Get-AuthorizedSettingsAction([string]$request, [bool]$passwordConfigured, [string]$passwordHash) {
+  $allowed = '^(faceSetup|faceTest|faceReset|lock|timerSet|timer \d+)$'
+  $parts = $request -split '\|', 5
+  if (-not $passwordConfigured) {
+    if ($parts.Count -eq 1 -and $request -match $allowed) { return $request }
+    return $null
+  }
+  if ($parts.Count -ne 5 -or $parts[0] -cne 'v1' -or $parts[1] -notmatch $allowed -or
+      $parts[2] -notmatch '^\d+$' -or $parts[3] -notmatch '^[0-9a-f]{32}$' -or
+      $parts[4] -notmatch '^[A-F0-9]{64}$' -or -not $passwordHash) { return $null }
+  $ticks = 0L
+  if (-not [long]::TryParse($parts[2], [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$ticks)) { return $null }
+  $nowTicks = [DateTime]::UtcNow.Ticks; $age = $nowTicks - $ticks; $maxAge = [TimeSpan]::FromMinutes(5).Ticks
+  if ($age -lt 0 -or $age -gt $maxAge) { return $null }
+  foreach ($seen in @($script:settingsNonces.Keys)) {
+    if (($nowTicks - [long]$script:settingsNonces[$seen]) -gt $maxAge) { [void]$script:settingsNonces.Remove($seen) }
+  }
+  $nonce = $parts[3]
+  if ($script:settingsNonces.ContainsKey($nonce)) { return $null }
+  $expected = Get-RequestMac $passwordHash $parts[1] $parts[2] $nonce
+  if (-not (Test-FixedTimeText $parts[4] $expected)) { return $null }
+  $script:settingsNonces[$nonce] = $nowTicks
+  return $parts[1]
+}
+function Write-PasswordAudit([string]$action) {
+  $line = "$(Get-Date -Format 'MM-dd HH:mm:ss') password: $action"
+  try { Add-Content -LiteralPath (Join-Path $PSScriptRoot 'log.txt') -Value $line -ErrorAction Stop }
+  catch { [Diagnostics.Trace]::WriteLine("FakeLock $line (log.txt write failed: $_)") }
 }
 if ($SetPassword) {
   $sec = Read-Host 'New password (leave empty to remove the password)' -AsSecureString
   $p = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
-  if ($p) { Get-Hash $p | Set-Content $pwFile; 'Password set.' } else { Remove-Item $pwFile -ErrorAction SilentlyContinue; 'Password removed.' }
+  $hadPassword = Test-Path -LiteralPath $pwFile
+  if ($p) {
+    [IO.File]::WriteAllText($pwFile, (New-PasswordHash $p), [Text.Encoding]::ASCII)
+    Write-PasswordAudit $(if ($hadPassword) { 'password changed' } else { 'password set' })
+    'Password set.'
+  } elseif ($hadPassword) {
+    $confirm = Read-Host 'Type REMOVE to confirm password removal'
+    if ($confirm -cne 'REMOVE') { 'Password removal cancelled.'; return }
+    Remove-Item -LiteralPath $pwFile -Force -ErrorAction Stop
+    Write-PasswordAudit 'password removed'
+    'Password removed.'
+  } else { 'No password was set.' }
   return
 }
+
+$script:activity = @{}
+$script:media = @{}
 
 # load at low priority so WacOS starts first (High under the FAKELOCK_* self-tests); Normal once loaded
 $script:bootNotes = @()   # problems hit before Write-Log exists; logged once it does
@@ -71,9 +180,9 @@ Mark 'faceid'
 # Put wallpaper.jpg / avatar.jpg next to this script to use your own pictures.
 $avatar = Join-Path $PSScriptRoot 'avatar.jpg'
 $video = Join-Path $PSScriptRoot 'wallpaper.mp4'
-# Which still to show, decided again every time it locks (so a changed or removed video / desktop
-# wallpaper is picked up without a restart): wallpaper.jpg > first frame of wallpaper.mp4 > desktop wallpaper
-function Get-WallpaperPath {
+# Resolve the still to show on each lock: wallpaper.jpg > wallpaper.mp4's first frame > desktop wallpaper.
+# This may run ffmpeg and write wallpaper-frame.jpg when the video has changed.
+function Resolve-WallpaperStill {
   $own = Join-Path $PSScriptRoot 'wallpaper.jpg'
   if (Test-Path $own) { return $own }
   if (Test-Path $video) {
@@ -87,7 +196,7 @@ function Get-WallpaperPath {
   }
   "$env:APPDATA\Microsoft\Windows\Themes\TranscodedWallpaper"
 }
-$img = Get-WallpaperPath
+$img = Resolve-WallpaperStill
 # name lookup is slow (~1 s), so cache it in name.txt (edit that file to change the shown name)
 $nameFile = Join-Path $PSScriptRoot 'name.txt'
 if (Test-Path $nameFile) { $name = (Get-Content $nameFile -Raw).Trim() } else {
@@ -119,10 +228,13 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
     </Grid>
     <!-- full-screen music views (Set-MusicMode): the cover full-bleed and sharp (album), cross-fading to a pre-blurred copy (lyrics);
          the big player and the synced lyrics are built in code. The cover opens / closes it, its lyrics button switches views -->
-    <Grid Name="Music" Visibility="Collapsed" Opacity="0">
-      <Image Name="MusicBg" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
-      <Image Name="MusicBlur" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" Opacity="0"/>
-      <Rectangle Fill="#59000000"/>
+    <!-- MusicBack fades on its own: the cover in MusicBody must stay solid while it flies out of / back into the lock card -->
+    <Grid Name="Music" Visibility="Collapsed">
+      <Grid Name="MusicBack" Opacity="0">
+        <Image Name="MusicBg" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+        <Image Name="MusicBlur" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" Opacity="0"/>
+        <Rectangle Fill="#59000000"/>
+      </Grid>
       <Grid Name="MusicBody"/>
     </Grid>
     <StackPanel Name="Top" VerticalAlignment="Top" HorizontalAlignment="Center">
@@ -191,6 +303,8 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
         <TextBlock.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity="0.35"/></TextBlock.Effect>
       </TextBlock>
     </StackPanel>
+    <!-- the music cover while it flies between the lock card and the full-screen view: above the cards, which hid it (Set-MusicMode) -->
+    <Canvas IsHitTestVisible="False"><Border Name="MusicFly" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5"/></Canvas>
     <!-- after a Face ID match: iPhone-style "swipe up" hint with the home bar under it -->
     <StackPanel Name="OpenHint" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,10"
                 Visibility="Collapsed" IsHitTestVisible="False">
@@ -388,7 +502,20 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
 '@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 Mark 'xaml'
-$f = { param($n) $win.FindName($n) }
+function New-XamlLookup($root) {
+  $cache = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+  $lookup = {
+    param($name)
+    if (-not $cache.ContainsKey($name)) {
+      $element = $root.FindName($name)
+      if ($null -eq $element) { throw "Required XAML element '$name' was not found." }
+      $cache[$name] = $element
+    }
+    $cache[$name]
+  }
+  $lookup.GetNewClosure()
+}
+$f = New-XamlLookup $win
 
 # sizes follow the screen height (ratios measured from the macOS reference)
 $H = [Windows.SystemParameters]::PrimaryScreenHeight
@@ -404,7 +531,7 @@ $d = $H * 0.05
 $W = [Windows.SystemParameters]::PrimaryScreenWidth
 $islH = $H * 0.035; $islH2 = $H * 0.044; $islW = $W * 0.112; $islW2 = $W * 0.155
 # other screens / scaling: match the WacOS menu bar height instead, keeping the same proportions
-$mbr = [WinL]::MenuBarRatio()
+$mbr = [WinWindow]::MenuBarRatio()
 if ($mbr -gt 0.01 -and $mbr -lt 0.1) { $islH = $H * $mbr; $islH2 = $islH * 1.257; $islW = $islH * 5.69; $islW2 = $islH * 7.87 }
 # Dynamic Island shape (style.json "shape": "island", FakeLock.exe Settings): the pill floats a small gap below the
 # top edge and the same gap above the menu bar's bottom edge, so it sits inside the bar (no screen space lost).
@@ -424,6 +551,10 @@ if ($isIsland -and $islCfg) {
 }
 # activity sizes keep the notch's base width ($islWA); the island rests short like the iPhone's (~3.6:1, no camera inside)
 $islWA = $islW; if ($isIsland) { $islWA = [math]::Round($islH * 3.6) * 1.5; $islW = [math]::Round($islH * 3.6) }   # island: rests ~3.6:1 (2.4 looked too small); activities keep their iPhone-proportion sizes
+# resting width as width:height (style.json "notchRatio", 1-6); default 1.8 matches a real Mac's small, almost round pill
+$nr = 1.8; if ($islCfg -and $islCfg.notchRatio) { $nr = [math]::Max(1, [math]::Min(6, [double]$islCfg.notchRatio)) }
+if ($isIsland) { $islW = [math]::Round($islH * $nr) }   # island only; notch keeps its MacBook width
+$lockW = if ($isIsland) { [math]::Round($islH * 4.4) } else { $islW }   # lock screen only: rests wider, like the iPhone's island
 # compact pills with nothing in the middle (progress ring, now playing without lyrics) hug their two ends
 $cmpW = [math]::Max($islW * 1.1, $islH * 4.4)
 # corners of a pill $h tall: the notch rounds only its bottom; the island rounds all four, fully round when compact
@@ -453,7 +584,7 @@ function Add-NotchEars($pill) {
   $pill.Tag = $ears; $pill.Add_SizeChanged({ & $place $this }.GetNewClosure()); $pill.Add_IsVisibleChanged({ & $place $this }.GetNewClosure())
 }
 $isl = & $f Island
-$isl.Width = $islW; $isl.Height = $islH
+$isl.Width = $lockW; $isl.Height = $islH
 $isl.CornerRadius = New-PillCR (Get-PillR $islH ($islH * 0.35)); $isl.Margin = New-Object Windows.Thickness 0, $islGap, 0, 0   # notch: square top, rounded bottom
 Add-NotchEars $isl
 (& $f IslandGrid).Margin = "$([int]($islH * 0.5)),0"
@@ -480,7 +611,7 @@ $isl.Add_SizeChanged({ if (-not $script:slotLock) { (& $f BallSlot).X = ($isl.Ac
 # right-hand icons sit further out so the WacOS notch underneath doesn't cover them while shrinking
 foreach ($n in 'IslandOk', 'IslandSpin', 'IslandDone') { (& $f $n).Width = $islH * 0.75; (& $f $n).Height = $islH * 0.75; (& $f $n).Margin = "0,0,$([int](-$islH * 0.22)),0" }   # near the edge: the mic/camera dot needs the room
 # Face ID card: roughly square like the iPhone's, a little narrower than the closed notch is wide
-$cardW = $islWA * 1.5; $cardH = $islH * 1.3   # widens to both sides, only a little down (iOS 26)
+$cardH = $islH * 1.6; $cardW = $cardH * 3.4 * 0.95   # a little narrower than the volume HUD (Show-Activity)
 foreach ($n in @('CardR')) { (& $f $n).Width = $cardH * 0.58; (& $f $n).Height = $cardH * 0.58 }
 (& $f Card).Margin = "$([int]($cardH * 0.05)),0"
 # corners grow with the height, so the pill rounds smoothly into the card while it opens and back
@@ -576,9 +707,9 @@ $box.Add_LayoutUpdated({
   $rr = $box.ActualHeight / 2 - 1
   (& $f BoxGrid).Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, ($box.ActualWidth - 2), ($box.ActualHeight - 2)), $rr, $rr
 })
-# Apply-Style: applies the current $style (from style.json / the Customise panel: font, weight,
+# Set-Style: applies the current $style (from style.json / the Customise panel: font, weight,
 # colour, password-box look) to the clock, date and password box.
-function Apply-Style {
+function Set-Style {
   $tt = & $f TimeText; $dt = & $f DateText
   $fam = New-Object Windows.Media.FontFamily $fonts[$style.font]
   $tt.FontFamily = $fam; $dt.FontFamily = $fam
@@ -643,16 +774,16 @@ function Update-ClockGlass {
   $cg.Visibility = 'Visible'
 }
 (& $f ClockBox).Add_LayoutUpdated({ if ($style.color -eq 'Liquid Glass') { Update-ClockGlass } })
-Apply-Style
+Set-Style
 # Sync-Settings: picks up changes saved by FakeLock.exe Settings (style.json, name.txt, avatar) and its
-# one-shot requests in request.txt (faceSetup / faceTest / faceReset / lock).
+# one-shot requests in request.txt (faceSetup / faceTest / faceReset / lock), authenticated when a password is configured.
 $reqFile = Join-Path $PSScriptRoot 'request.txt'
 function Sync-Settings {
   $stamp = (@($styleFile, $nameFile, $avatar) | ForEach-Object { if (Test-Path $_) { (Get-Item $_).LastWriteTimeUtc.Ticks } }) -join ','
   if ($script:setStamp -and $stamp -ne $script:setStamp) {
     try {
       Read-StyleFile
-      Apply-Style; Apply-Avatar
+      Set-Style; Apply-Avatar
       if ($faceOk -and $style.camera) { [FaceCam]::Device = $style.camera }
       if (Test-Path $nameFile) { $script:name = (Get-Content $nameFile -Raw).Trim(); (& $f NameText).Text = $script:name }
       Write-Log 'settings reloaded'
@@ -660,15 +791,27 @@ function Sync-Settings {
   }
   $script:setStamp = $stamp
   if (-not (Test-Path $reqFile)) { return }
-  $req = (Get-Content $reqFile -Raw).Trim(); Remove-Item $reqFile -ErrorAction SilentlyContinue
+  try {
+    $requestText = (Get-Content $reqFile -Raw -ErrorAction Stop).Trim()
+    $passwordConfigured = Test-Path -LiteralPath $pwFile
+    $passwordHash = if ($passwordConfigured) { (Get-Content $pwFile -Raw -ErrorAction Stop).Trim() } else { '' }
+  } catch {
+    Remove-Item $reqFile -ErrorAction SilentlyContinue
+    Write-Log "settings request could not be read: $_"
+    return
+  }
+  Remove-Item $reqFile -ErrorAction SilentlyContinue
+  $req = Get-AuthorizedSettingsAction $requestText $passwordConfigured $passwordHash
+  if ($null -eq $req) { Write-Log 'settings request rejected'; return }
   Write-Log "settings request: $req"
   switch ($req) {
     'faceReset' { if ($faceOk) { try { [FaceCam]::Reset(); Write-Log 'Face ID reset' } catch { Write-Log "Face ID reset failed: $_" } } }
-    'faceSetup' { if ($faceOk) { if (-not $win.IsVisible) { Show-Lock }; Start-Enroll } }
+    'faceSetup' { if ($faceOk) { if (-not $win.IsVisible) { Show-Lock }; Start-FaceEnrollment } }
     'faceTest'  { if ($faceOk) { if (-not $win.IsVisible) { Show-Lock }; Start-Face } }
     'lock'      { if (-not $win.IsVisible) { Show-Lock } }
     { $_ -match '^timer \d+$' } { Start-NotchTimer ([int]($req -split ' ')[1]) }   # "timer <seconds>": start the notch timer
-    'timerSet'  { if ($script:actKind -eq 'timer-set') { Close-Activity } else { Show-TimerSet } }   # open / close the timer ruler
+    'timerSet'  { if ($script:activity.Kind -eq 'timer-set') { Close-Activity } else { Show-TimerSet } }   # open / close the timer ruler
+    default     { Write-Log "unknown settings request: $req" }
   }
 }
 
@@ -746,7 +889,7 @@ function Start-Video {
   $vs = New-Object Windows.Threading.DispatcherTimer; $vs.Interval = [TimeSpan]::FromMilliseconds(50)
   $vs.Add_Tick({ $this.Stop()
     if (-not $vidWin.IsVisible) { return }
-    if ($win.IsVisible -and -not $script:unlocking) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle); $vidWin.Left = 0 } else { Stop-Video; return }
+    if ($win.IsVisible -and -not $script:unlocking) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle); $vidWin.Left = 0 } else { Stop-Video; return }
     if ($script:vidResume) { Set-VidLive } })
   $vs.Start()
 }
@@ -775,13 +918,19 @@ function Stop-Video {
 }
 
 $pw = & $f Pwd
+$passwordDebounce = New-Object Windows.Threading.DispatcherTimer
+$passwordDebounce.Interval = [TimeSpan]::FromMilliseconds(250)
+$passwordDebounce.Add_Tick({
+  $passwordDebounce.Stop()
+  if ($pw.Password -and (Test-Path $pwFile) -and (Test-Password $pw.Password)) {
+    if ($faceOk -and $script:faceUi -eq 'failed' -and [FaceCam]::LearnLast()) { Write-Log 'Face ID: learned this look (password after a miss)' }
+    Unlock
+  }
+})
 $pw.Add_PasswordChanged({
   (& $f Hint).Visibility = if ($pw.Password) { 'Hidden' } else { 'Visible' }
-  # unlock the moment the right password is typed, no Enter needed
-  if ($pw.Password -and (Test-Path $pwFile) -and (Get-Hash $pw.Password) -eq (Get-Content $pwFile -Raw).Trim()) {
-    # Face ID just missed and you proved it's you: learn that look (hair, background, light) for next time
-    if ($faceOk -and $script:faceUi -eq 'failed' -and [FaceCam]::LearnLast()) { Write-Log 'Face ID: learned this look (password after a miss)' }
-    Unlock }
+  $passwordDebounce.Stop()
+  if ($pw.Password -and (Test-Path $pwFile)) { $passwordDebounce.Start() }
 })
 # New-Anim from to ms [begin] [ease]: one DoubleAnimation from -> to over <ms>, starting after <begin> ms.
 # Returns the animation; the caller starts it with BeginAnimation(property, anim).
@@ -838,6 +987,7 @@ function Unlock([switch]$Face, [switch]$Swipe) {
   if ($script:unlocking) { return }
   $script:unlocking = $true
   if ($script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }   # notch pill back before the handoff (Set-MusicMode)
+  if (-not $actWin.IsVisible) { $actWin.ShowActivated = $false; $actWin.Show() }   # the empty notch under the lock island (Show-Lock hid it)
   $script:lastTick = $null   # a timer gap from while the lock was up must not read as "woke from sleep" and re-lock
   Stop-Face   # camera off the moment we unlock
   (& $f FaceHint).Visibility = 'Hidden'
@@ -919,15 +1069,13 @@ function Unlock([switch]$Face, [switch]$Swipe) {
   # the clock lifts away as it fades
   (& $f TopMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim 0 (-$H * 0.025) 300 $d $out))
   }
-  if (-not $env:FAKELOCK_LOCKDEMO) { [WinL]::ForceFocus($script:prevFg) }   # hand the keyboard back to the app you were using (demo: stay on the home screen, refocusing restored a minimised window)
-  # once the scene has faded, shrink the window to just the notch: WacOS hides its own notch while a
-  # full-screen window is on top, so this lets the original notch show underneath ours straight away
+  if (-not $env:FAKELOCK_LOCKDEMO) { [WinWindow]::ForceFocus($script:prevFg) }   # hand the keyboard back to the app you were using (demo: stay on the home screen, refocusing restored a minimised window)
+  # once the scene has faded, drop everything but the notch. The window keeps its size: resizing it to just the
+  # notch (as before) drew one empty frame, and the desktop notch blinked through mid-animation (two islands).
+  # The see-through window is click-through anyway and hides once the pill has landed on the desktop notch.
   $script:shrinkTimer = New-Object Windows.Threading.DispatcherTimer
-  # desk motion: wait for the motion (700) and the cross-fade (220) to finish, so the shrink happens unseen
+  # desk motion: wait for the motion (700) and the cross-fade (220) to finish, so the clean-up happens unseen
   $script:shrinkTimer.Interval = [TimeSpan]::FromMilliseconds($(if ($script:deskMotion) { $d + 120 + 700 + 260 } else { 460 + $d }))
-  # the Face ID card is taller than the password notch, so the shrunken window must fit it
-  if ($Face) { $script:shrinkW = [math]::Max($islW2, $cardW) * 1.1; $script:shrinkH = $cardH * 1.15 } else { $script:shrinkW = $islW2 * 1.1; $script:shrinkH = $islH2 * 1.2 }
-  if ($script:rec) { $script:shrinkW = [math]::Max($script:shrinkW, $recW * 1.2) }   # room for the ball stretching into the recording notch
   $script:shrinkTimer.Add_Tick({
     $script:shrinkTimer.Stop()
     foreach ($n in 'Shade', 'BgHost', 'Top', 'Bottom') { (& $f $n).Visibility = 'Collapsed' }
@@ -937,19 +1085,20 @@ function Unlock([switch]$Face, [switch]$Swipe) {
     $script:lockSnapImg.Visibility = 'Collapsed'; $script:lockSnapImg.Source = $null
     foreach ($n in 'Top', 'OpenHint') { (& $f $n).BeginAnimation([Windows.UIElement]::OpacityProperty, $null) }; (& $f TopMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $null)
     (& $f Shade).Fill = [Windows.Media.Brushes]::Black; $script:swiping = $false
-    if ($script:rec) { (& $f BgHost).Effect = $null; return }   # recording: our pill takes over from this window, WacOS notch stays hidden
-    $bw = $script:shrinkW; $bh = $script:shrinkH + $islGap
-    $win.WindowState = 'Normal'
-    $dpi = [Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11
-    [WinL]::Place((New-Object Windows.Interop.WindowInteropHelper $win).Handle, [int][math]::Round(($W - $bw) / 2 * $dpi), 0, [int][math]::Round($bw * $dpi), [int][math]::Round($bh * $dpi))
-    $win.Content.RenderTransform = $null
     (& $f BgHost).Effect = $null   # drop the blur so the next lock starts sharp (and no blur cost while hidden)
   })
   $script:shrinkTimer.Start()
   if ($Face) {
     # card already shows the green tick (Show-CardSuccess); hold it only until it has drawn (~0.6 s), then spring shut
     # into the notch with the lock already open, like the iPhone after Face ID
-    $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @(600,$isl.ActualWidth), @(1160,$islW,$spring))))
+    # the small notch with the open lock stays long enough to see before it hands over to the desktop notch
+    # (~0.6 s; shorter while recording, so the recording pill can come back without popping over it)
+    $hold = if ($script:rec) { 1250 } else { 1750 }
+    $wk = @(@(0,$isl.ActualWidth), @(600,$isl.ActualWidth), @(1160,$lockW,$spring))
+    # not recording: narrow to the desktop notch's own width before the window goes, so it reads as one island
+    # (settle ease, no undershoot: the notch underneath must not peek out at the sides)
+    if (-not $script:rec) { $wk += @(@($hold,$lockW), @(($hold + 450),$islW,$out)) }
+    $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys $wk))
     $isl.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$isl.ActualHeight), @(600,$isl.ActualHeight), @(1100,$islH,$spring))))
     $co = (& $f Card).Opacity   # 0 when the tick already went away while waiting for space: don't bring it back
     (& $f Card).BeginAnimation($OP, (New-Keys @(@(0,$co), @(600,$co), @(750,0,$out))))
@@ -959,17 +1108,16 @@ function Unlock([switch]$Face, [switch]$Swipe) {
       (& $f Shackle).BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (New-Keys @(@(0,0), @(570,0), @(870,4.6,$pop))))
     }
     foreach ($p in $SX, $SY) { (& $f LockScale).BeginAnimation($p, (New-Keys @(@(0,1), @(510,0.88,$out), @(850,1,$pop)))) }
-    (& $f IslandLock).BeginAnimation($OP, $null); (& $f IslandLock).Opacity = 1
-    # the small notch with the open lock stays long enough to see before it hands over to the WacOS notch
-    # (~0.6 s; shorter while recording, so the recording pill can come back without popping over it)
-    $hold = if ($script:rec) { 1250 } else { 1750 }
-    $fade = New-Keys @(@(0,1), @($hold,1), @(($hold + 200),0,$out))
+    if ($script:rec) { (& $f IslandLock).BeginAnimation($OP, $null); (& $f IslandLock).Opacity = 1 }
+    else { (& $f IslandLock).BeginAnimation($OP, (New-Keys @(@(0,1), @($hold,1), @(($hold + 150),0,$out)))) }   # lock goes as the pill narrows
+    # window goes once the pill has landed on the desktop notch (same size and place, so no visible swap)
+    $fade = New-Keys @(@(0,1), @(($hold + 460),1), @(($hold + 480),0))
   } else {
   if ($script:cardOpen) { $script:cardOpen = $false; Stop-Loops; (& $f Card).BeginAnimation($OP, (New-Anim (& $f Card).Opacity 0 150 0 $out)) }
   # Dynamic-Island feel: fast start, visible overshoot, then settle (bouncier spring); height leads
   # width slightly, and the close at the end is a spring too instead of a plain fade
   # (starts from the current size, in case you typed the password while the Face ID card was open)
-  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @(480,$islW2,$pop), @(1100,$islW2), @(1550,$islW,$spring))))
+  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @(480,$islW2,$pop), @(1100,$islW2), @(1550,$islW,$out))))   # lands on the desktop notch's width: one island, no swap
   $isl.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$isl.ActualHeight), @(400,$islH2,$pop), @(1100,$islH2), @(1500,$islH,$spring))))
   # Face ID
   (& $f IslandOk).BeginAnimation($OP, (New-Keys @(@(0,0), @(120,1,$out), @(380,1), @(470,0,$soft))))
@@ -997,7 +1145,7 @@ function Unlock([switch]$Face, [switch]$Swipe) {
   }
   foreach ($p in $SX, $SY) { (& $f LockScale).BeginAnimation($p, (New-Keys @(@(0,1), @(110,0.88,$out), @(450,1,$pop)))) }
   (& $f IslandLock).BeginAnimation($OP, (New-Keys @(@(0,1), @(1100,1), @(1250,0,$soft))))
-  $fade = New-Keys @(@(0,1), @(1450,1), @(1600,0,$out))   # fade only once the spring has closed it, so the close reads as a spring, not a fade
+  $fade = New-Keys @(@(0,1), @(1560,1), @(1580,0))   # window goes once the pill has landed on the desktop notch (same size: no visible swap)
   }
   if ($script:rec) {
     # recording: no ball on the lock notch any more, so no split / join dance. Once the notch is back to its small
@@ -1028,7 +1176,7 @@ function Unlock([switch]$Face, [switch]$Swipe) {
     try { (Get-Process -Id $PID).PriorityClass = 'Normal' } catch { Write-Log "priority: $_" }
     $win.Hide()
     [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-    [WinL]::Trim()
+    [WinWindow]::Trim()
   })
   if (-not $fadeTarget) { $fadeTarget = $isl }
   $fadeTarget.BeginAnimation($OP, $fade)
@@ -1125,9 +1273,9 @@ function Retract-Ball {
 }
 # Win+L while recording: the recording notch shrinks to the notch (dot and timer fade), then the lock notch
 # expands with its lock icon bouncing in, and at the same moment the recording pops out as the red ball
-function Hand-RecToLock {
+function Move-RecordingToLock {
   $script:recShrink = $true
-  [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle)   # pill stays on top while it shrinks
+  [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle)   # pill stays on top while it shrinks
   $inout = New-Object Windows.Media.Animation.CubicEase; $inout.EasingMode = 'EaseInOut'
   $out = New-Object SpringSettle
   $recPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$recPill.ActualWidth), @(260,$islW,$inout))))
@@ -1167,7 +1315,7 @@ function Show-RecBack {
   (& $rf RecTime).BeginAnimation($OP, (New-Keys @(@(0,0), @(60,0), @(260,1,$out))))
   $pulse = New-Keys @(@(0,0), @(180,1,$out), @(880,0.35,$soft), @(1580,1,$soft)); $pulse.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
   (& $rf RecDot).BeginAnimation($OP, $pulse)
-  $recWin.Show(); [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle)
+  $recWin.Show(); [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle)
 }
 # screenshot of the desktop before the lock covers it, for the swipe unlock's zoom-in
 # the unlock's flattened lock picture (see Unlock): sits right above Bottom, below the notch island
@@ -1179,9 +1327,13 @@ function Save-DeskShot {
     $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
     $g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
-    # our own notch pills (recording / activity) are in the shot; cover that spot with the strip beside it
-    if ($recWin.IsVisible -or $script:actShown) {
-      $k = $b.Width / $W; $pw = [int]($recW * 1.6 * $k); $ph = [int]($islH * 1.4 * $k); $px = [int](($b.Width - $pw) / 2)
+    # our notch pills (recording / activity) are in the shot: Show-Lock keeps the activity pill up until the lock has
+    # drawn (hiding it first left ~200 ms with no notch at all). Cover that spot with the strip beside it, or the
+    # unlock fades the shot in with a second island beside the lock's.
+    if ($recWin.IsVisible -or $actWin.IsVisible) {
+      $k = $b.Width / $W
+      $pw = [int]([math]::Max($(if ($recWin.IsVisible) { $recW * 1.6 } else { 0 }), [math]::Max($islW, $actPill.ActualWidth) * 1.3) * $k)
+      $ph = [int]([math]::Max($islH * 1.4, $actPill.ActualHeight * 1.3) * $k); $px = [int](($b.Width - $pw) / 2)
       $strip = $bmp.Clone((New-Object Drawing.Rectangle ($px - $pw), 0, $pw, $ph), $bmp.PixelFormat)
       $g.DrawImage($strip, $px, 0, $pw, $ph); $strip.Dispose()
     }
@@ -1236,7 +1388,15 @@ function Show-Lock([switch]$Instant) {
   $isl.BeginAnimation([Windows.UIElement]::OpacityProperty, $null)
   # the lock notch carries the recording ball itself: the normal notch's side ball (music / AI) steps away
   if ($script:nOn) { $script:nOn = $false; $script:nPersist = $null; $nHold.Stop(); (& $af NBall).Visibility = 'Collapsed'; if ($script:nGooOn) { $nGoo.Data = $null; $script:nGooOn = $false } }
-  if ($script:actShown -or $script:actOpen) { $actTimer.Stop(); $script:actOpen = $false; $script:actBall = $false; $script:actShown = $false; (& $af ActBall).Visibility = 'Collapsed'; (& $af ActBallL).Visibility = 'Collapsed'; (& $af ActBallL2).Visibility = 'Collapsed'; $script:l2Kind = $null; $script:lb.On = $false; $script:lb.RipT = -1.0; $lGoo.Data = $null; Set-IdleNotch }
+  # always back to the bare notch: a stale pill (now playing etc.) under the lock showed as a second island beside it
+  # while locked or unlocking; the lock owns the notch, so the pill window stays see-through until the unlock starts
+  $lockFromW = if ($actWin.Opacity -gt 0 -and $actPill.ActualWidth -gt 0) { $actPill.ActualWidth } else { $islW }   # the lock island grows out of the pill as it was
+  # hidden, not only see-through: a WPF opacity change reaches the screen only on its next render, too late for Save-DeskShot
+  # Win+L from the desktop: the pill stays up under the lock until the lock window has drawn (see below), so the notch never blinks out
+  $script:muActOff = $true; if ($win.IsVisible) { $actWin.Opacity = 0; $actWin.Hide() }
+  # activity kind / lyUi too: left as 'media', the lyrics tick kept resizing the hidden pill and it came back during the unlock
+  $script:activity.Kind = ''; $script:lyUi = $null; $script:lyX = $null
+  $actTimer.Stop(); $script:activity.Open = $false; $script:activity.Ball = $false; $script:activity.Shown = $false; (& $af ActBall).Visibility = 'Collapsed'; (& $af ActBallL).Visibility = 'Collapsed'; (& $af ActBallL2).Visibility = 'Collapsed'; $script:l2Kind = $null; $script:lb.On = $false; $script:lb.RipT = -1.0; $lGoo.Data = $null; Set-IdleNotch
   Hide-Ball
   if ($script:shrinkTimer) { $script:shrinkTimer.Stop() }
   # back to full screen after the unlock shrank it to the notch: set the bounds explicitly, because
@@ -1246,7 +1406,7 @@ function Show-Lock([switch]$Instant) {
   $win.BeginAnimation([Windows.Window]::OpacityProperty, $null); $win.Opacity = 1
   if (-not $win.IsVisible) {
     $script:shownAt = Get-Date
-    $script:prevFg = [WinL]::Fg()
+    $script:prevFg = [WinWindow]::Fg()
     Save-DeskShot
   }
   # re-read the wallpaper each time it locks, so a new desktop wallpaper shows up without restarting.
@@ -1255,7 +1415,7 @@ function Show-Lock([switch]$Instant) {
   # (Player only paused: Start-Video resumes on the frozen frame, so keep it.)
   if (-not $win.IsVisible -or (-not $script:imgStamp -and -not $vid.Source)) {
     # reload only when the wallpaper file actually changed
-    $img = Get-WallpaperPath
+    $img = Resolve-WallpaperStill
     if (Test-Path $img) {
       $stamp = "$img|$((Get-Item $img).LastWriteTimeUtc.Ticks)"   # path too: switching files must reload
       if ($stamp -ne $script:imgStamp) {
@@ -1275,6 +1435,11 @@ function Show-Lock([switch]$Instant) {
   if ($intro) { foreach ($n in 'Shade', 'BgHost', 'Top', 'Bottom') { if (-not $Instant -or $n -in 'Top', 'Bottom') { (& $f $n).Opacity = 0 } } }
   $handoff = $intro -and $script:rec -and $recWin.IsVisible
   if ($handoff) { (& $f IslandLock).Opacity = 0 }   # the notch pops its lock in after the pill has shrunk away
+  elseif ($intro -and $lockFromW -ne $lockW) {
+    # grow (or shrink) out of the desktop pill (idle notch or now playing) instead of popping up over it
+    $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$lockFromW), @(480,$lockW,(New-Object Spring)))))
+    (& $f IslandLock).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,0), @(120,0), @(300,1,(New-Object SpringSettle)))))
+  }
   if ($intro -and -not $Instant) {
     # WacOS drops its Dock and menu bar the instant a window covers the screen from the top-left corner, so they
     # popped off before the lock had faded in. Sit 1 px right (content shifted back) until the fade has covered them.
@@ -1284,7 +1449,12 @@ function Show-Lock([switch]$Instant) {
     $script:lockSnap.Add_Tick({ $this.Stop(); if ($win.IsVisible -and -not $script:unlocking) { $win.Left = 0; $win.Content.RenderTransform = $null } }); $script:lockSnap.Start()
   }
   $win.Show(); [void]$win.Activate(); [void]$pw.Focus()
-  if ($handoff) { Hand-RecToLock }
+  if ($actWin.IsVisible) {
+    # the lock island now covers the pill: drop the pill window once the lock has painted (its first frames fade in)
+    $script:activity.OffT = New-Object Windows.Threading.DispatcherTimer; $script:activity.OffT.Interval = [TimeSpan]::FromMilliseconds(300)
+    $script:activity.OffT.Add_Tick({ $this.Stop(); if ($win.IsVisible -and -not $script:unlocking) { $actWin.Opacity = 0; $actWin.Hide() } }); $script:activity.OffT.Start()
+  }
+  if ($handoff) { Move-RecordingToLock }
   if ($intro) {
     # macOS-style lock-in (~0.6 s): the wallpaper dissolves straight over the desktop (still + video fade
     # as one layer, so nothing pops or goes black), eases in from a slight zoom, the clock drifts down
@@ -1301,7 +1471,7 @@ function Show-Lock([switch]$Instant) {
       }
     }
     (& $f TopMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim (-$H * 0.025) 0 650 80 $spring))
-    if (-not $handoff -and (On 'faceId')) { Start-Face }   # recording: Hand-RecToLock starts it once the pill has shrunk
+    if (-not $handoff -and (On 'faceId')) { Start-Face }   # recording: Move-RecordingToLock starts it once the pill has shrunk
   }
 }
 
@@ -1395,7 +1565,7 @@ function Open-Card {
 function Close-Card([int]$delay = 0) {
   $spring = New-Ease 'spring'; $out = New-Ease 'out'
   $script:cardOpen = $false
-  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @($delay,$isl.ActualWidth), @(($delay + 560),$islW,$spring))))
+  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @($delay,$isl.ActualWidth), @(($delay + 560),$lockW,$spring))))
   $isl.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$isl.ActualHeight), @($delay,$isl.ActualHeight), @(($delay + 500),$islH,$spring))))
   # whatever is showing (rings keep looping, no tick) shrinks and fades as the card closes
   foreach ($p in $SXp, $SYp) {
@@ -1492,9 +1662,9 @@ function Update-Ticks([int]$dirs) {
   }
   $script:dirsShown = $script:dirsShown -bor $dirs
 }
-# Start-Enroll: Face ID setup. Springs the notch into the big card with a mirrored live camera
-# preview and the four direction arcs; Enroll-Poll then drives it.
-function Start-Enroll {
+# Start-FaceEnrollment: Face ID setup. Springs the notch into the big card with a mirrored live camera
+# preview and the four direction arcs; Update-FaceEnrollment then drives it.
+function Start-FaceEnrollment {
   if (-not $faceOk -or $script:unlocking -or -not $win.IsVisible) { return }
   Stop-Face; Reset-Card; Build-Ticks
   $spring = New-Ease 'spring'; $out = New-Ease 'out'
@@ -1526,23 +1696,23 @@ function Start-Enroll {
   }
   $script:pvTimer.Start()
 }
-# Enroll-Poll: polled by the 100 ms key timer during setup. Mirrors FaceCam progress into the ticks
+# Update-FaceEnrollment: polled by the 100 ms key timer during setup. Mirrors FaceCam progress into the ticks
 # and instruction text; finishes on success (Saved), error (Failed) or after 45 s.
-function Enroll-Poll {
+function Update-FaceEnrollment {
   $s = [FaceCam]::State; $age = ((Get-Date) - $script:faceT0).TotalSeconds
   if ([FaceCam]::CenterDone) { (& $f EnrollText).Text = 'Move your head slowly up, right, down and left to complete the circle' }
   Update-Ticks ([FaceCam]::Dirs)
   if ($s -eq [FaceCam]::Saved) {
     Write-Log ('Face ID set up (threshold {0:N2}, own-sample spread {1:N2})' -f [FaceCam]::Threshold, [FaceCam]::LastDist)
-    Finish-Enroll $true
+    Complete-FaceEnrollment $true
   } elseif ($s -eq [FaceCam]::Failed -or $age -gt 45) {
     Write-Log "Face ID setup failed: state $s, dirs $([FaceCam]::Dirs), $([FaceCam]::Error)"
-    Finish-Enroll $false
+    Complete-FaceEnrollment $false
   }
 }
-# Finish-Enroll $ok: stops the camera. Success: blurs the last frame, spins rings into a green tick,
+# Complete-FaceEnrollment $ok: stops the camera. Success: blurs the last frame, spins rings into a green tick,
 # holds 2.5 s; failure: shows a retry message for 1.3 s. Then the card shrinks back into the notch.
-function Finish-Enroll([bool]$ok) {
+function Complete-FaceEnrollment([bool]$ok) {
   $script:faceUi = 'off'; if ($script:pvTimer) { $script:pvTimer.Stop() }; [FaceCam]::Stop()
   $spring = New-Ease 'spring'; $out = New-Ease 'out'; $soft = New-Ease 'soft'
   if ($ok) {
@@ -1576,7 +1746,7 @@ function Finish-Enroll([bool]$ok) {
   # hold, then the card springs back into the notch with everything inside shrinking in proportion
   # (same spring, same time), fading only at the very end
   $hold = if ($ok) { 2500 } else { 1300 }; $dur = 600
-  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @($hold,$isl.ActualWidth), @(($hold + $dur),$islW,$spring))))
+  $isl.BeginAnimation([Windows.FrameworkElement]::WidthProperty,  (New-Keys @(@(0,$isl.ActualWidth), @($hold,$isl.ActualWidth), @(($hold + $dur),$lockW,$spring))))
   $isl.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$isl.ActualHeight), @($hold,$isl.ActualHeight), @(($hold + $dur),$islH,$spring))))
   $k = $islH / $enH
   foreach ($pp in $SXp, $SYp) { (& $f EnrollScale).BeginAnimation($pp, (New-Keys @(@(0,1), @($hold,1), @(($hold + $dur),$k,$spring)))) }
@@ -1586,10 +1756,10 @@ function Finish-Enroll([bool]$ok) {
   (& $f IslandLock).BeginAnimation($OPp, (New-Keys @(@(0,0), @(($hold + 350),0), @(($hold + 550),1,$out))))
   Set-FaceHint $(if ($ok) { 'Face ID is ready' } else { '' })
 }
-function Face-Poll {
+function Update-FaceScan {
   if (-not $faceOk -or $script:faceUi -in 'off', 'idle', 'failed', 'ready') { return }
   $s = [FaceCam]::State; $now = Get-Date; $age = ($now - $script:faceT0).TotalSeconds
-  if ($script:faceUi -eq 'enroll') { Enroll-Poll; return }
+  if ($script:faceUi -eq 'enroll') { Update-FaceEnrollment; return }
   switch ($s) {
     ([FaceCam]::Comparing) { $script:lastFace = $now; if (-not $script:cardOpen) { $script:cardOpen = $true; Open-Card }; if (-not $script:faceShown) { Show-Face } }
     ([FaceCam]::Looking) {
@@ -1614,12 +1784,12 @@ function Face-Poll {
   # clean (space pressed early): a match opens straight away; anything else (no match, nobody, timeout) brings the password back
   if ($script:clean) {
     if ($script:faceUi -eq 'ready') { if (-not $script:unlocking) { Open-AfterFace } }
-    elseif ($script:faceUi -eq 'failed') { Fail-Clean }   # not you: the Face ID frowns and shakes, then the password
+    elseif ($script:faceUi -eq 'failed') { Show-CleanScanFailure }   # not you: the Face ID frowns and shakes, then the password
     elseif ($script:faceUi -ne 'looking') { Exit-Clean }  # nobody / timeout / error: straight back, no shake
   }
 }
-# Fail-Clean: the big Face ID stops pulsing, frowns and shakes its head "no", then the password page comes back
-function Fail-Clean {
+# Show-CleanScanFailure: the big Face ID stops pulsing, frowns and shakes its head "no", then the password page comes back
+function Show-CleanScanFailure {
   if (-not $script:clean -or $script:cleanFailing) { return }
   $script:cleanFailing = $true; $out = New-Ease 'out'
   (& $f BigFace).BeginAnimation($OPp, (New-Anim (& $f BigFace).Opacity 1 120 0 $out))
@@ -1703,7 +1873,8 @@ $win.Add_PreviewKeyDown({
 $win.Add_MouseMove({ if ($script:faceUi -eq 'idle' -and -not $script:unlocking) { Start-Face } })   # "wake" after a timeout, not after a fail
 $pw.Add_KeyDown({
   if ($_.Key -ne 'Return') { return }
-  $ok = -not (Test-Path $pwFile) -or ((Get-Hash $pw.Password) -eq (Get-Content $pwFile -Raw).Trim())
+  $passwordDebounce.Stop()
+  $ok = Test-Password $pw.Password
   if ($ok) { Unlock } else {
     $pw.Password = ''
     $shake = New-Object Windows.Media.Animation.DoubleAnimation -10, 10, ([TimeSpan]::FromMilliseconds(50))
@@ -1717,17 +1888,24 @@ $win.Add_Closing({ $_.Cancel = $true })   # Alt+F4 does nothing
 
 # Win+L: needs Windows' own Win+L lock disabled (DisableLockWorkstation policy)
 $lockOff = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableLockWorkstation
-Write-Log "started; hook=$([WinL]::Start()) windowsLockDisabled=$lockOff"
+Write-Log "started; hook=$([WinHook]::Start()) windowsLockDisabled=$lockOff"
 $keyTimer = New-Object Windows.Threading.DispatcherTimer
 $keyTimer.Interval = [TimeSpan]::FromMilliseconds(100)
 $keyTimer.Add_Tick({
-  if ([WinL]::Pressed) { [WinL]::Pressed = $false; Write-Log 'Win+L caught'; if (On 'lockScreen') { Show-Lock } }   # lockScreen off = Dynamic Island only (Windows / WacOS lock screen locks)
+  if ([WinHook]::Pressed) { [WinHook]::Pressed = $false; Write-Log 'Win+L caught'; if (On 'lockScreen') { Show-Lock } }   # lockScreen off = Dynamic Island only (Windows / WacOS lock screen locks)
   # Settings "Dynamic Island" switch off: no notch at all on the desktop (the lock screen keeps its own)
   if ($actWin) { $nv = if (On 'notch') { 'Visible' } else { 'Hidden' }
     if ($actWin.Visibility -ne $nv) { $actWin.Visibility = $nv; Write-Log "notch: $nv" } }
+  # the player app itself in front, maximized or full screen: its own song / lyrics are on screen, so the
+  # now-playing pill steps aside to the empty notch, and comes back once it is minimised or not filling the screen
+  if ($actWin -and -not $win.IsVisible) {
+    $mh = $false; if ($script:media.App) { $fp = [WinWindow]::FgProcess(); $mh = $fp -and $script:media.App -match "^$([regex]::Escape($fp))(\.exe)?$" -and ([WinWindow]::FgZoomed() -or [WinWindow]::FullScreen()) }
+    if ($mh -ne [bool]$script:media.Hid) { $script:media.Hid = $mh; Write-Log "player in front: $mh"
+      if ($mh -and $script:activity.Open -and $script:activity.Kind -like 'media*') { Close-Activity } else { Refresh-Ongoing } }
+  }
   if ($actWin -and -not $win.IsVisible) {
     # desktop / shell / Alt+Tab can report "busy" for a moment: ignore them and wait 1 s so the notch never blinks
-    $fs = [WinL]::FullScreen() -and [WinL]::FgProcess() -notmatch '^(explorer|WacOS.*|ShellExperienceHost|SearchHost|StartMenuExperienceHost|powershell|FakeLock)$'
+    $fs = [WinWindow]::FullScreen() -and [WinWindow]::FgProcess() -notmatch '^(explorer|WacOS.*|ShellExperienceHost|SearchHost|StartMenuExperienceHost|powershell|FakeLock)$'
     if ($fs) { if (-not $script:fsSince) { $script:fsSince = Get-Date }; $fs = ((Get-Date) - $script:fsSince).TotalMilliseconds -ge 1000 } else { $script:fsSince = $null }
     if ($fs -ne [bool]$script:fsHidden) {
       $script:fsHidden = $fs; Write-Log "fullscreen: $fs"
@@ -1737,50 +1915,53 @@ $keyTimer.Add_Tick({
     }
   }
   if ($actWin) {
-    if ([WinL]::UsagePressed) { [WinL]::UsagePressed = $false; Show-AgentUsage }
-    if ([WinL]::CapsPressed) { [WinL]::CapsPressed = $false; Show-Caps ([Windows.Forms.Control]::IsKeyLocked('CapsLock')) }
-    if ([WinL]::NumPressed) { [WinL]::NumPressed = $false; Show-NumLock ([Windows.Forms.Control]::IsKeyLocked('NumLock')) }
+    if ([WinHook]::UsagePressed) { [WinHook]::UsagePressed = $false; Show-AgentUsage }
+    if ([WinHook]::CapsPressed) { [WinHook]::CapsPressed = $false; Show-Caps ([Windows.Forms.Control]::IsKeyLocked('CapsLock')) }
+    if ([WinHook]::NumPressed) { [WinHook]::NumPressed = $false;
+      # read the toggle a beat later: on key-down the LED state hadn't flipped yet, so it always read "on"
+      $nt = New-Object Windows.Threading.DispatcherTimer; $nt.Interval = [TimeSpan]::FromMilliseconds(150)
+      $nt.Add_Tick({ $this.Stop(); Show-NumLock ([Windows.Forms.Control]::IsKeyLocked('NumLock')) }); $nt.Start() }
     if (-not $script:volWatch) {
       # fallback when the volume event isn't available: read a moment after the key
-      if ([WinL]::VolPressed) { [WinL]::VolPressed = $false; $script:volAt = Get-Date }
-      if ($script:volAt -and ((Get-Date) - $script:volAt).TotalMilliseconds -ge 60) { $script:volAt = $null; $mu = $false; $v = [WinL]::Volume([ref]$mu)
-        if ($v -ge 0) { Show-Volume $mu $v } }
-    } else { [WinL]::VolPressed = $false }
-    if ([WinL]::BriChanged) { [WinL]::BriChanged = $false; Show-Level 'brightness' ([string][char]0xE706) ([WinL]::Brightness / 100) }
-    Check-Clip
+      if ([WinHook]::VolPressed) { [WinHook]::VolPressed = $false; $script:volAt = Get-Date }
+      if ($script:volAt -and ((Get-Date) - $script:volAt).TotalMilliseconds -ge 60) { $script:volAt = $null; $mu = $false; $v = [single]0
+        if ([WinAudio]::TryGetVolume([ref]$v, [ref]$mu)) { Show-Volume $mu $v } }
+    } else { [WinHook]::VolPressed = $false }
+    if ([WinDisplay]::BriChanged) { [WinDisplay]::BriChanged = $false; Show-Level 'brightness' ([string][char]0xE706) ([WinDisplay]::Brightness / 100) }
+    Test-Clip
   }
   # the idle notch too: the WacOS menu bar is topmost and would otherwise cover it
   # not while locked: raising it and then the lock in the same tick let the compositor show a frame of the blank
   # activity pill over the lock's notch every few seconds (the lock icon blinked out)
-  if ((On 'notch') -and -not ($win.IsVisible -and -not $script:unlocking) -and ($script:actShown -or (-not $win.IsVisible -and -not $script:fsHidden))) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) }
+  if ((On 'notch') -and -not ($win.IsVisible -and -not $script:unlocking) -and ($script:activity.Shown -or (-not $win.IsVisible -and -not $script:fsHidden))) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) }
   # locked: the lock screen (its notch with the lock icon) stays above our activity pill, which would cover it with a blank notch
-  if ($win.IsVisible -and -not $script:unlocking -and -not $recWin.IsVisible -and -not $script:dialogOpen) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
+  if ($win.IsVisible -and -not $script:unlocking -and -not $recWin.IsVisible -and -not $script:dialogOpen) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
   # our notch replaces WacOS's; WacOS re-shows its own on focus changes, so hide it every tick
-  [WinL]::WacNotch($false)
+  [WinWindow]::WacNotch($false)
   # wall clock ran 10 s+ ahead of awake time = the PC really slept: wake up on the lock screen
   # (a plain timer gap also fires when the UI thread stalls, e.g. under a fullscreen game)
-  $now = Get-Date; $awake = [WinL]::AwakeSeconds()
+  $now = Get-Date; $awake = [WinWindow]::AwakeSeconds()
   if ($script:lastTick -and (($now - $script:lastTick).TotalSeconds - ($awake - $script:lastAwake)) -gt 10 -and -not $win.IsVisible -and (On 'lockScreen')) { Write-Log 'woke from sleep'; Show-Lock }
   $script:lastTick = $now; $script:lastAwake = $awake
-  Face-Poll
+  Update-FaceScan
   # Ctrl+Alt+R, or the "Screen Recording" shortcut (it drops a rec.toggle file here)
   $toggleFile = Join-Path $PSScriptRoot 'rec.toggle'
-  if (Test-Path $toggleFile) { Remove-Item $toggleFile -Force -ErrorAction SilentlyContinue; [WinL]::RecPressed = $true }
-  if ([WinL]::RecPressed) { [WinL]::RecPressed = $false; if ($script:rec) { Stop-Rec } else { Start-Rec } }
+  if (Test-Path $toggleFile) { Remove-Item $toggleFile -Force -ErrorAction SilentlyContinue; [WinHook]::RecPressed = $true }
+  if ([WinHook]::RecPressed) { [WinHook]::RecPressed = $false; if ($script:rec) { Stop-Rec } else { Start-Rec } }
   # during the unlock animation keep our notch above the WacOS notch (it is topmost too)
-  if ($script:unlocking -and $win.IsVisible) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
+  if ($script:unlocking -and $win.IsVisible) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
   # live wallpaper: its window is topmost too and sometimes climbed over the lock (video with no clock / Face ID)
-  if (-not $script:unlocking -and $vidWin.IsVisible -and $vidWin.Left -eq 0 -and $win.IsVisible -and -not $recWin.IsVisible -and -not $script:dialogOpen) { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
+  if (-not $script:unlocking -and $vidWin.IsVisible -and $vidWin.Left -eq 0 -and $win.IsVisible -and -not $recWin.IsVisible -and -not $script:dialogOpen) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
   # take focus back from apps that pop up, but only for the first 8 s after locking (startup apps),
   # and never from screen recorders / screenshot tools, or the two fight and the screen flickers
   $grabbing = $script:shownAt -and ((Get-Date) - $script:shownAt).TotalSeconds -lt 8
-  if ($grabbing -and [WinL]::FgProcess() -match '^(ScreenClippingHost|SnippingTool|ScreenSketch|obs64|obs32|ShareX|GameBar|XboxGameBar|WacOSScreenshot)$') { $grabbing = $false }
+  if ($grabbing -and [WinWindow]::FgProcess() -match '^(ScreenClippingHost|SnippingTool|ScreenSketch|obs64|obs32|ShareX|GameBar|XboxGameBar|WacOSScreenshot)$') { $grabbing = $false }
   if ($win.IsVisible -and -not $script:unlocking -and $grabbing -and -not $script:dialogOpen -and (& $f Custom).Visibility -ne 'Visible') {
-    [WinL]::ForceFocus((New-Object Windows.Interop.WindowInteropHelper $win).Handle)
+    [WinWindow]::ForceFocus((New-Object Windows.Interop.WindowInteropHelper $win).Handle)
     if (-not $pw.IsKeyboardFocused) { [void]$pw.Focus() }
   }
 })
-[WinL]::WacNotch($false)   # our notch replaces WacOS's
+[WinWindow]::WacNotch($false)   # our notch replaces WacOS's
 $keyTimer.Start()
 # ---------- Screen recording (Ctrl+Alt+R) with an iPhone-style indicator on the notch ----------
 # Desktop Duplication capture + GPU encoding (NVENC), so it barely uses the CPU. Videos go to
@@ -1802,7 +1983,7 @@ $keyTimer.Start()
 </Window>
 '@
 $recWin =[Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $recXaml))
-$rf = { param($n) $recWin.FindName($n) }
+$rf = New-XamlLookup $recWin
 $recPill = & $rf RecPill; Add-NotchEars $recPill; Set-Squircle $recPill -Clip
 # The pill is wider than the WacOS notch and the dot / timer sit in the "ears" on either side, outside
 # the area the WacOS notch covers, so they stay visible even if that notch pops in front for a moment.
@@ -1829,12 +2010,12 @@ $recClock.Add_Tick({
   # while the lock screen (or its unlock animation) is up, the pill steps aside instead of fighting
   # the lock notch for the top spot; recording carries on and the pill returns once the lock is gone
   if ($win.IsVisible -and -not $script:recBack) { if ($recWin.IsVisible -and -not $script:recShrink) { $recWin.Hide() }; return }
-  if ($script:actBall) { return }   # a live activity is showing with recording as its ball
+  if ($script:activity.Ball) { return }   # a live activity is showing with recording as its ball
   if (-not $recWin.IsVisible) {
     $recWin.Show()   # back after the lock screen: spring out of the notch again instead of popping in
     $recPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$islW), @(650,$recW,(New-Object Spring)))))
   }
-  [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle)   # stay above the WacOS notch
+  [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle)   # stay above the WacOS notch
   if ($script:rec.HasExited) { Write-Log 'recording stopped unexpectedly'; Hide-RecPill }
 })
 
@@ -1871,10 +2052,10 @@ function Start-Rec {
   $pulse.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
   (& $rf RecDot).BeginAnimation($OP, $pulse)
   $recClock.Start()
-  if ($script:actOpen -and ($script:actKind -eq 'media' -or $script:actKind -like 'ai-work-*' -or $script:actKind -eq 'prog') -and -not $script:pinned) {
+  if ($script:activity.Open -and ($script:activity.Kind -eq 'media' -or $script:activity.Kind -like 'ai-work-*' -or $script:activity.Kind -eq 'prog') -and -not $script:pinned) {
     # the now-playing pill turns into the recording pill (same spot), then now playing pops out as its ball
-    $recWin.Hide(); $script:actBall = $true; Close-Activity }
-  elseif ($script:actOpen) { $script:actBall = $true; $recWin.Hide(); Set-ActGroup $script:actW }   # a flash is showing: recording rides beside it
+    $recWin.Hide(); $script:activity.Ball = $true; Close-Activity }
+  elseif ($script:activity.Open) { $script:activity.Ball = $true; $recWin.Hide(); Set-ActGroup $script:activity.W }   # a flash is showing: recording rides beside it
   $rr = New-Object Windows.Threading.DispatcherTimer; $rr.Interval = [TimeSpan]::FromMilliseconds(900); $rr.Add_Tick({ $this.Stop(); Refresh-Ongoing }); $rr.Start()
 }
 function Hide-RecPill([int]$hold = 0) {
@@ -1930,13 +2111,13 @@ function Stop-Rec {
   $script:recHideTimer.Start()
   $script:rec = $null; $recClock.Stop()
   # recording was riding as the red ball beside another live activity: the ball shrinks away and the group re-centres
-  if ($script:actBall) {
-    $script:actBall = $false; $in = New-Object Windows.Media.Animation.CubicEase; $in.EasingMode = 'EaseIn'
+  if ($script:activity.Ball) {
+    $script:activity.Ball = $false; $in = New-Object Windows.Media.Animation.CubicEase; $in.EasingMode = 'EaseIn'
     foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { (& $af ActBallScale).BeginAnimation($p, (New-Keys @(@(0,1), @(260,0.3,$in)))) }
     (& $af ActBall).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,1), @(200,1), @(260,0))))
     $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(280)
-    $t.Add_Tick({ $this.Stop(); if (-not $script:actBall) { $b = & $af ActBall; $b.Visibility = 'Collapsed'; $b.BeginAnimation([Windows.UIElement]::OpacityProperty, $null); $b.Opacity = 1 } }); $t.Start()
-    if ($script:actOpen -and $script:actW) { Set-ActGroup $script:actW }
+    $t.Add_Tick({ $this.Stop(); if (-not $script:activity.Ball) { $b = & $af ActBall; $b.Visibility = 'Collapsed'; $b.BeginAnimation([Windows.UIElement]::OpacityProperty, $null); $b.Opacity = 1 } }); $t.Start()
+    if ($script:activity.Open -and $script:activity.W) { Set-ActGroup $script:activity.W }
   }
 }
 
@@ -2037,7 +2218,7 @@ Mark 'show'
 </Window>
 '@
 $actWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $actXaml))
-$af = { param($n) $actWin.FindName($n) }
+$af = New-XamlLookup $actWin
 $actPill = & $af ActPill; $actBody = & $af ActBody
 $actWin.Width = $W * 0.5; $actWin.Height = $islH * 7.5; $actWin.Top = $islGap; $actWin.Left = ($W - $actWin.Width) / 2
 $actPill.Width = $islW; $actPill.Height = $islH
@@ -2052,8 +2233,8 @@ $actPill.Add_SizeChanged({ $r = Get-PillR $actPill.ActualHeight ([math]::Min($ac
   if ($script:nOn -and -not ($script:rec -and $recWin.IsVisible) -and $script:nShownAt -and ((Get-Date) - $script:nShownAt).TotalMilliseconds -gt 650) {
     $nm = & $af NBallMove; $nm.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null); $nm.X = $actPill.ActualWidth / 2 + (& $af ActPillMove).X + $ballGap + $ballD / 2 } })
 Add-NotchEars $actPill; Set-Squircle $actPill -Clip
-$actWin.Add_SourceInitialized({ [WinL]::NoActivate((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) })
-$script:actOpen = $false; $script:actKind = ''; $script:actBall = $false; $script:actShown = $false
+$actWin.Add_SourceInitialized({ [WinWindow]::NoActivate((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) })
+$script:activity.Open = $false; $script:activity.Kind = ''; $script:activity.Ball = $false; $script:activity.Shown = $false
 # the window stays shown (empty and click-through): a freshly shown window misses its first frames
 # FakeLock draws the notch itself when idle (WacOS's notch stays hidden): no hand-back, so it never goes missing
 function Set-IdleNotch {
@@ -2067,9 +2248,9 @@ $actTimer.Add_Tick({ $actTimer.Stop()
   if ($script:nTick -and (Test-AgentDone) -and -not $win.IsVisible) { Hide-NotifBall
     $rt = New-Object Windows.Threading.DispatcherTimer; $rt.Interval = [TimeSpan]::FromMilliseconds(560); $rt.Add_Tick({ $this.Stop(); if (-not $win.IsVisible) { Show-AgentDone $script:aiAn -Resume } }); $rt.Start(); return }
   # a flash over something still running: morph straight back to it (crossfade), no empty notch in between
-  $o = @(Get-OngoingOrder)
+  $o = @(Update-OngoingOrder)
   if ($o.Count -and $o[0] -ne 'rec' -and -not $win.IsVisible -and -not $script:fsHidden) {
-    if ($o[0] -eq 'ai') { Show-AgentWorking (Get-WorkingAgent) } elseif ($o[0] -eq 'prog') { Show-Progress } elseif ($o[0] -eq 'timer') { Show-Timer } else { Show-Media $script:mdIcon }
+    if ($o[0] -eq 'ai') { Show-AgentWorking (Get-WorkingAgent) } elseif ($o[0] -eq 'prog') { Show-Progress } elseif ($o[0] -eq 'timer') { Show-Timer } else { Show-Media $script:media.Icon }
     return
   }
   Close-Activity })
@@ -2080,12 +2261,12 @@ function Set-ActPair([double]$x, [int]$ms, $ease) {
 }
 # $fill builds the content into $actBody (only when the kind changes); callers keep refs to update later
 function Set-ActGroup([double]$w) {
-  $XP = [Windows.Media.TranslateTransform]::XProperty; $kind = $script:actKind
+  $XP = [Windows.Media.TranslateTransform]::XProperty; $kind = $script:activity.Kind
   # several live activities (iPhone 18 style): the flash takes the centre, recording rides on the right,
   # now playing on the left, and the whole group stays centred
   $sp2 = New-Object Spring
   $centreK = if ($kind -in 'media', 'media-x') { 'media' } elseif ($kind -like 'ai-work-*') { 'ai' } elseif ($kind -in 'prog', 'prog-x') { 'prog' } elseif ($kind -in 'timer', 'timer-x') { 'timer' } else { '' }   # expanded views own their activity: no copy of it as a side ball
-  $others = @(Get-OngoingOrder | Where-Object { $_ -ne 'rec' -and $_ -ne $centreK })
+  $others = @(Update-OngoingOrder | Where-Object { $_ -ne 'rec' -and $_ -ne $centreK })
   # a big view (player, big timer, progress detail) is one island: every side ball merges into it (iPhone)
   if ($kind -in 'media-x', 'timer-x', 'prog-x', 'ai-fin-x', 'ai-usage') { $others = @() }
   if (Test-Transient $kind) { $others = @() }   # a short HUD: every live activity folds into the notch until it's gone
@@ -2095,7 +2276,7 @@ function Set-ActGroup([double]$w) {
   $step = ($ballGap + $ballD) / 2
   $pair = 0   # the notch stays centred: side balls sit at the same gap on both sides
   $out2 = $w / 2 + $ballGap + $ballD / 2
-  if ($script:actBall) {
+  if ($script:activity.Ball) {
     $b = & $af ActBall; $b.Visibility = 'Visible'
     (& $af ActBallMove).BeginAnimation($XP, (New-Keys @(@(0,(& $af ActBallMove).X), @(80,(& $af ActBallMove).X), @(620,($out2 + $pair),$sp2))))
     foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) {
@@ -2103,21 +2284,21 @@ function Set-ActGroup([double]$w) {
   }
   if ($left) {
     Set-BallIcon (& $af ActBallLIcon) $leftK $leftImg
-    Set-LBall (-$out2 + $pair) $true; $script:actLeft = $true   # liquid physics (Step-LBall): buds out, travels, settles
-  } elseif ($script:actLeft) {
-    Set-LBall 0 $false; $script:actLeft = $false                 # reaches back into the pill and merges
+    Set-LBall (-$out2 + $pair) $true; $script:activity.Left = $true   # liquid physics (Step-LBall): buds out, travels, settles
+  } elseif ($script:activity.Left) {
+    Set-LBall 0 $false; $script:activity.Left = $false                 # reaches back into the pill and merges
   }
   # a third live activity: its own ball on the right, mirroring the left one (outside the recording ball if that's out)
   $l2K = if ($left -and $others.Count -gt 1) { $others[1] } else { $null }
   $l2Img = if ($l2K) { Get-OngoingImage $l2K } else { $null }
-  Set-LBall2 $l2K $l2Img ($out2 + $(if ($script:actBall) { $ballD + $ballGap * 0.6 } else { 0 }))
+  Set-LBall2 $l2K $l2Img ($out2 + $(if ($script:activity.Ball) { $ballD + $ballGap * 0.6 } else { 0 }))
   Set-ActPair $pair 560 $sp2
   Update-MicBall
 }
 # Set-BallIcon image kind source: an album cover fills the ball as a circle; an app icon keeps its own shape.
 # Every icon is cut to a circle concentric with the ball, so the black margin round it is even.
 function Set-BallIcon($li, [string]$k, $img) {
-  $li.Source = $img; $isCover = $k -eq 'media' -and $script:mdCover; if ($isCover) { $li.Source = $script:mdCover }
+  $li.Source = $img; $isCover = $k -eq 'media' -and $script:media.Cover; if ($isCover) { $li.Source = $script:media.Cover }
   $sz = $ballD * $(if ($isCover) { 0.84 } else { 0.78 }); $li.Width = $sz; $li.Height = $sz; $li.Stretch = $(if ($isCover) { 'UniformToFill' } else { 'Uniform' })
   $li.Clip = New-Object Windows.Media.EllipseGeometry (New-Object Windows.Point ($sz / 2), ($sz / 2)), ($sz / 2), ($sz / 2)
 }
@@ -2142,28 +2323,35 @@ function Set-LBall2([string]$k, $img, [double]$x) {
     $t.Add_Tick({ $this.Stop(); if (-not $script:l2Kind) { (& $af ActBallL2).Visibility = 'Collapsed' } }); $t.Start()
   }
 }
-# Show-Activity kind w h {fill} [hold]: the shared Dynamic-Island pop-out. Springs the notch pill to
+# Show-Activity kind w h {fill} [hold] [data]: the shared Dynamic-Island pop-out. Springs the notch pill to
 # w x h, runs {fill} to draw its content, and closes it after <hold> ms (0 = stays open, for
 # ongoing things). Every notch activity (media, battery, language, progress, AI agents...) uses it.
 # Does nothing while the lock screen is up, because the lock owns the notch.
 # short-lived HUDs (volume, brightness, Fn+R / Fn+Q / Fn+Space, clipboard, screenshot): live activities step aside for them
 function Test-Transient([string]$k) { $k -in 'volume', 'brightness' -or $k -like 'rr-*' -or $k -like 'pmode-*' -or $k -like 'kbl-[0-9]*' -or $k -like 'copy-*' }
-function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill, [int]$hold = 1800) {
+function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill, [int]$hold = 1800, $data = $null) {
   if ($win.IsVisible) { return }   # the lock screen owns the notch
-  if ($env:FAKELOCK_AUDIT) { $script:actSeen[$kind] = Get-Date }   # audit: what was shown, even if it already moved on
+  # short HUDs (volume, brightness, Fn keys, copied) open big like the MacBook's, then shrink back after 3 s
+  # volume / brightness copy the MacBook HUD: a short, tall pill (~3.3:1); other HUDs just grow taller
+  if ($isIsland -and $kind -in 'volume', 'brightness') { $h = $islH * 1.6; $w = $h * 3.4; $hold = 3000 }
+  # Fn+Space / Fn+Q / Fn+R and the lock keys: same size as the lock screen's Face ID card ($cardW x $cardH)
+  elseif ($isIsland -and ($kind -like 'kbl-[0-9]*' -or $kind -like 'pmode-*' -or $kind -like 'rr-*' -or $kind -match '^(caps|num|fnl|cam|mic|tpad|silent)-(on|off)$')) { $h = $cardH; $w = $cardW; $hold = 3000; if ($kind -like 'kbl-*') { $w = $cardW * 1.45 } elseif ($kind -like 'tpad-*' -or $kind -like 'silent-*') { $w = $cardW * 1.3 } }   # island only; Fn+Space (name + 6 dots) and Touchpad need more room
+  elseif (Test-Transient $kind) { $h *= 1.3; $hold = 3000 }
+  $script:activity.Big = [math]::Abs($h - $cardH) -lt 0.5 -and $w -ge $cardW - 0.5; $script:activity.BigW = $w   # HUD-size pill: New-ActRow balances a bigger icon and label
+  if ($env:FAKELOCK_AUDIT) { $script:activity.Seen[$kind] = Get-Date }   # audit: what was shown, even if it already moved on
   $pop = New-Object SpringPop; $out = New-Object SpringSettle
   $WP = [Windows.FrameworkElement]::WidthProperty; $HP = [Windows.FrameworkElement]::HeightProperty; $OP = [Windows.UIElement]::OpacityProperty
   $XP = [Windows.Media.TranslateTransform]::XProperty
-  $wasOpen = $script:actOpen
+  $wasOpen = $script:activity.Open
   # anything new (a flash or a live activity) while "Done" is up: Done steps aside as the tick ball, which stays until dismissed
   $doneKinds = { param($k) $k -like 'ai-done-*' -or $k -eq 'ai-fin-x' }
-  $toBall = $wasOpen -and (& $doneKinds $script:actKind) -and (Test-AgentDone) -and -not (& $doneKinds $kind)
+  $toBall = $wasOpen -and (& $doneKinds $script:activity.Kind) -and (Test-AgentDone) -and -not (& $doneKinds $kind)
   if ($toBall) {
     $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(450)
     $t.Add_Tick({ $this.Stop(); if ($win.IsVisible -or -not (Test-AgentDone)) { return }; Show-NotifBall (New-TickImage) -Keep
       if ($script:nOn) { $script:nTick = $true; $nHold.Stop() } })
     $t.Start() }
-  if ($wasOpen -and $script:actKind -eq $kind) {
+  if ($wasOpen -and $script:activity.Kind -eq $kind) {
     # same thing again: a small jelly bump, keep it open (not for sliders: they update many times a second)
     if ($kind -notin 'volume', 'brightness') {
     $actPill.BeginAnimation($HP, (New-Keys @(@(0,$actPill.ActualHeight), @(90,($h * 1.06),$out), @(420,$h,$pop))))
@@ -2172,8 +2360,8 @@ function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill
   } else {
     # a short HUD over a live activity (or the activity coming back after it): the pill folds into the compact
     # notch first, then opens into the new one (MacBook Pro: media -> notch -> volume -> notch -> media)
-    $via = $wasOpen -and $script:motion -and ((Test-Transient $kind) -ne (Test-Transient $script:actKind))
-    $script:actKind = $kind; if ($kind -in 'media', 'media-x' -and $mpTick) { $mpTick.Start() }
+    $via = $wasOpen -and $script:motion -and ((Test-Transient $kind) -ne (Test-Transient $script:activity.Kind))
+    $script:activity.Kind = $kind; if ($kind -in 'media', 'media-x' -and $mpTick) { $mpTick.Start() }
     $dir = [double]$script:swipeDir; $script:swipeDir = 0; $sp3 = New-Object Spring
     $actBody.BeginAnimation($OP, $null); $actBody.Opacity = 1
     if ($wasOpen -and $actBody.Children.Count) {
@@ -2185,7 +2373,7 @@ function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill
       $rm.Add_Tick({ $this.Stop(); if ($script:oldBody) { [void]$actBody.Children.Remove($script:oldBody); $script:oldBody = $null } }); $rm.Start()
     } else { $actBody.Children.Clear() }
     $nw = New-Object Windows.Controls.Grid; $nt = New-Object Windows.Media.TranslateTransform; $nw.RenderTransform = $nt; [void]$actBody.Children.Add($nw)
-    & $fill $nw
+    if ($PSBoundParameters.ContainsKey('data')) { & $fill $nw $data } else { & $fill $nw }
     $nw.BeginAnimation($OP, (New-Keys @(@(0,0), @($(if ($via) { 330 } elseif ($wasOpen) { 40 } else { 140 }),0), @($(if ($via) { 500 } elseif ($wasOpen) { 220 } else { 320 }),1,$out))))
     if ($dir) { $nt.BeginAnimation($XP, (New-Keys @(@(0,(24 * $dir)), @(420,0,$sp3)))) }
     if (-not $wasOpen) {
@@ -2193,12 +2381,12 @@ function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill
       $w0 = $islW
       if ($script:rec -and $recWin.IsVisible) {
         # the recording notch turns into this pill: same size, and it hides only once the pill is drawn on top
-        $w0 = $recPill.ActualWidth; $script:actBall = $true
+        $w0 = $recPill.ActualWidth; $script:activity.Ball = $true
         $ht = New-Object Windows.Threading.DispatcherTimer; $ht.Interval = [TimeSpan]::FromMilliseconds(40)
         $ht.Add_Tick({ $this.Stop(); $recWin.Hide() }); $ht.Start()
       }
-      $actPill.Width = $w0; $actPill.Height = $islH; $script:actShown = $true
-      [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle)
+      $actPill.Width = $w0; $actPill.Height = $islH; $script:activity.Shown = $true
+      [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle)
     }
     if ($via) { $in2 = New-Object Windows.Media.Animation.CubicEase; $in2.EasingMode = 'EaseInOut'
       $actPill.BeginAnimation($WP, (New-Keys @(@(0,$actPill.ActualWidth), @(260,$islW,$in2), @(820,$w,$pop))))
@@ -2209,76 +2397,76 @@ function Show-Activity([string]$kind, [double]$w, [double]$h, [scriptblock]$fill
     elseif ($wasOpen) { $actPill.BeginAnimation($HP, (New-Keys @(@(0,$actPill.ActualHeight), @(560,$h,$pop)))) }
     else { $actPill.BeginAnimation($HP, (New-Keys @(@(0,$actPill.ActualHeight), @(120,($islH + ($h - $islH) * 0.3),$out), @(560,$h,$pop)))) }
   }
-  $script:actOpen = $true
+  $script:activity.Open = $true
   if ($script:nOn -and $kind -ne 'media' -and -not $script:nTick) {   # the Done tick stays beside whatever comes next
     $script:nOn = $false; $nHold.Stop(); $nb = & $af NBall
     $nb.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $nb.Opacity 0 120)); $nb.Visibility = 'Collapsed'
     if ($script:nGooOn) { $nGoo.Data = $null; $script:nGooOn = $false }
   }
-  $script:actW = $w
+  $script:activity.W = $w
   if ($via -and -not (Test-Transient $kind)) {   # coming back from a HUD: side balls bud out once the pill has re-opened
     $gt = New-Object Windows.Threading.DispatcherTimer; $gt.Interval = [TimeSpan]::FromMilliseconds(320)
-    $gt.Add_Tick({ $this.Stop(); if ($script:actOpen -and -not (Test-Transient $script:actKind)) { Set-ActGroup $script:actW } }); $gt.Start()
+    $gt.Add_Tick({ $this.Stop(); if ($script:activity.Open -and -not (Test-Transient $script:activity.Kind)) { Set-ActGroup $script:activity.W } }); $gt.Start()
   } else { Set-ActGroup $w }
   $actTimer.Stop()
   if ($hold -gt 0) { $actTimer.Interval = [TimeSpan]::FromMilliseconds($hold); $actTimer.Start() }   # 0 = stays (ongoing)
 }
 # Close-Activity: springs the open activity pill back to the idle notch (or to the recording pill).
 function Close-Activity {
-  if (-not $script:actOpen) { return }
+  if (-not $script:activity.Open) { return }
   $spring = New-Object Spring; $in = New-Object Windows.Media.Animation.CubicEase; $in.EasingMode = 'EaseIn'
   $out = New-Object SpringSettle
   $OP = [Windows.UIElement]::OpacityProperty; $XP = [Windows.Media.TranslateTransform]::XProperty
   $actBody.BeginAnimation($OP, (New-Anim $actBody.Opacity 0 120 0 $out))
-  $toW = if ($script:actBall) { $recW } else { $islW }   # recording: the ball crashes back in and it becomes the recording notch
+  $toW = if ($script:activity.Ball) { $recW } else { $islW }   # recording: the ball crashes back in and it becomes the recording notch
   $actPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$actPill.ActualWidth), @(80,$actPill.ActualWidth), @(520,$toW,$spring))))
   $actPill.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$actPill.ActualHeight), @(60,$actPill.ActualHeight), @(460,$islH,$spring))))
-  if ($script:actBall) {
+  if ($script:activity.Ball) {
     (& $af ActBallMove).BeginAnimation($XP, (New-Keys @(@(0,(& $af ActBallMove).X), @(80,((& $af ActBallMove).X + 4),$out), @(300,0,$in))))
     foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) {
       (& $af ActBallScale).BeginAnimation($p, (New-Keys @(@(0,1), @(300,0.6,$in)))) }
     Set-ActPair 0 380 $spring
   }
   Set-LBall2 $null $null 0; Update-MicBall -Closing
-  if ($script:actLeft) {
+  if ($script:activity.Left) {
     Set-LBall 0 $false   # the ball is absorbed back into the closing pill
     Set-ActPair 0 380 $spring
   }
-  if ($script:actBall -and $script:rec) {
+  if ($script:activity.Ball -and $script:rec) {
     # the recording pill takes over at once from the activity's size and springs to its own; dot + timer fade in early
     $recPill.BeginAnimation($OP, $null); $recPill.Opacity = 1
     $recPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$actPill.ActualWidth), @(520,$recW,$spring))))
     $recPill.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$actPill.ActualHeight), @(460,$islH,$spring))))
     (& $rf RecGrid).BeginAnimation($OP, (New-Keys @(@(0,0), @(110,0), @(240,1,$out))))
     (& $rf RecTime).BeginAnimation($OP, $null); (& $rf RecTime).Opacity = 1
-    $script:recBack = $true; $recWin.Show(); [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle)
+    $script:recBack = $true; $recWin.Show(); [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle)
     $script:recEarly = $true
   }
-  $script:actCloseT = New-Object Windows.Threading.DispatcherTimer; $script:actCloseT.Interval = [TimeSpan]::FromMilliseconds(540)
-  $script:actCloseT.Add_Tick({
-    $script:actCloseT.Stop()
-    if ($script:actOpen -and $actTimer.IsEnabled) { return }   # reopened meanwhile
-    if ($script:actBall -and $script:rec -and -not $script:recEarly) { Show-RecBack }    # same size and place: the real recording notch takes over
+  $script:activity.CloseT = New-Object Windows.Threading.DispatcherTimer; $script:activity.CloseT.Interval = [TimeSpan]::FromMilliseconds(540)
+  $script:activity.CloseT.Add_Tick({
+    $script:activity.CloseT.Stop()
+    if ($script:activity.Open -and $actTimer.IsEnabled) { return }   # reopened meanwhile
+    if ($script:activity.Ball -and $script:rec -and -not $script:recEarly) { Show-RecBack }    # same size and place: the real recording notch takes over
     $script:recEarly = $false
-    $script:actOpen = $false; $script:actBall = $false; $script:actKind = ''; Update-MicBall   # the dot sits back in the idle pill
-    (& $af ActBall).Visibility = 'Collapsed'; $script:actLeft = $false
+    $script:activity.Open = $false; $script:activity.Ball = $false; $script:activity.Kind = ''; Update-MicBall   # the dot sits back in the idle pill
+    (& $af ActBall).Visibility = 'Collapsed'; $script:activity.Left = $false
     if (-not $script:lb.On) { (& $af ActBallL).Visibility = 'Collapsed' }   # a ball still merging finishes on its own
-    $script:actShown = $false; Set-IdleNotch   # back to the plain notch (under the recording pill if recording)
+    $script:activity.Shown = $false; Set-IdleNotch   # back to the plain notch (under the recording pill if recording)
     Refresh-Ongoing   # an ongoing activity (now playing) flows back into the notch
     Resume-AgentDone   # nothing else took it: a waiting "Done" comes back
   })
-  $script:actCloseT.Start()
-  $script:actOpen = $false
+  $script:activity.CloseT.Start()
+  $script:activity.Open = $false
 }
 # ongoing activities: recording (its own pill) and now playing (while playing). Idle layout:
 #   playing only        -> the now-playing pill stays in the notch
 #   recording + playing -> recording pill in the centre, now-playing icon ball on its right
 # ongoing activities in display order: the one you swiped to (pinned) first, then recording > AI working > now playing
-# Get-OngoingOrder: running activities in display order (recording, AI agent working, file progress,
+# Update-OngoingOrder: refresh activity ordering state and return display order (recording, AI agent working, file progress,
 # media playing), with the one you pinned by swiping moved to the front.
-function Get-OngoingOrder {
+function Update-OngoingOrder {
   $wa = if (Get-Command Get-WorkingAgent -ErrorAction SilentlyContinue) { Get-WorkingAgent } else { $null }
-  $all = @(); if ($script:rec) { $all += 'rec' }; if ($wa) { $all += 'ai' }; if ($script:progActive -and $script:progActive.Count) { $all += 'prog' }; if ($script:tm) { $all += 'timer' }; if ($script:mdPlaying -and $script:mdIcon) { $all += 'media' }
+  $all = @(); if ($script:rec) { $all += 'rec' }; if ($wa) { $all += 'ai' }; if ($script:progActive -and $script:progActive.Count) { $all += 'prog' }; if ($script:tm) { $all += 'timer' }; if ($script:media.Playing -and $script:media.Icon -and -not $script:media.Hid) { $all += 'media' }
   # newest first: whatever started last is the main pill, older ones ride as balls. A key that drops out for
   # under 10 s (next track, the agent between steps) keeps its place; a new one also ends any swipe pin.
   $now = Get-Date; if (-not $script:ongSince) { $script:ongSince = @{}; $script:ongGone = @{} }
@@ -2289,35 +2477,35 @@ function Get-OngoingOrder {
   if ($script:pinned) { @($script:pinned) + @($all | Where-Object { $_ -ne $script:pinned }) } else { $all }
 }
 function Get-OngoingImage([string]$k) {
-  if ($k -eq 'media') { return $script:mdIcon }
+  if ($k -eq 'media') { return $script:media.Icon }
   if ($k -eq 'timer') { if (-not $script:tmImg) { $script:tmImg = New-GlyphImage ([string][char]0x23F1) $tmOrange }; return $script:tmImg }
   if ($k -eq 'prog') { $t = Get-ProgTop; if ($t) { return $t.P.Icon } }
   if ($k -eq 'ai') { $wa = Get-WorkingAgent; if ($wa) { $im = Get-AgentImage $wa.Name; if ($im) { return $im }; return (New-GlyphImage $agentLook[$wa.Name].Glyph $agentLook[$wa.Name].Color) } }
   $null
 }
-# Refresh-Ongoing [-Swipe]: shows the first ongoing activity from Get-OngoingOrder in the idle notch,
+# Refresh-Ongoing [-Swipe]: shows the first ongoing activity from Update-OngoingOrder in the idle notch,
 # or returns the notch to idle when nothing is running.
 function Refresh-Ongoing([switch]$Swipe) {
   if ($win.IsVisible -or $script:fsHidden) { return }
-  $sig = (@(Get-OngoingOrder) -join ','); $changed = $sig -ne $script:ongoingSig
-  if ($script:actOpen -and -not $Swipe -and $sig -ne $script:ongoingSig -and $script:actW) { $script:ongoingSig = $sig; Set-ActGroup $script:actW }   # something started/ended beside the open pill
+  $order = @(Update-OngoingOrder)
+  $sig = $order -join ','; $changed = $sig -ne $script:ongoingSig
+  if ($script:activity.Open -and -not $Swipe -and $sig -ne $script:ongoingSig -and $script:activity.W) { $script:ongoingSig = $sig; Set-ActGroup $script:activity.W }   # something started/ended beside the open pill
   $script:ongoingSig = $sig
-  $ongoingKind = $script:actKind -in 'media', 'prog', 'timer' -or $script:actKind -like 'ai-work-*'
-  $order = @(Get-OngoingOrder)
+  $ongoingKind = $script:activity.Kind -in 'media', 'prog', 'timer' -or $script:activity.Kind -like 'ai-work-*'
   # a newer activity started while an older one is the main pill: it takes the centre, the old one becomes the ball
-  $centreK = if ($script:actKind -eq 'media') { 'media' } elseif ($script:actKind -like 'ai-work-*') { 'ai' } else { $script:actKind }
-  $newMain = $script:actOpen -and $ongoingKind -and $order.Count -and $order[0] -ne $centreK
+  $centreK = if ($script:activity.Kind -eq 'media') { 'media' } elseif ($script:activity.Kind -like 'ai-work-*') { 'ai' } else { $script:activity.Kind }
+  $newMain = $script:activity.Open -and $ongoingKind -and $order.Count -and $order[0] -ne $centreK
   if ($newMain -and -not $Swipe) { $script:swipeDir = 1 }
   # a waiting "Done" makes way (as the tick ball) for an activity that started after it showed
-  $newOver = $changed -and $script:actKind -like 'ai-done-*' -and $order.Count -and $order[0] -ne 'rec' -and $script:doneShownAt -and $script:ongSince[$order[0]] -gt $script:doneShownAt
-  if ($script:actOpen -and -not ((($Swipe -or $newMain) -and $ongoingKind) -or $newOver)) { return }
+  $newOver = $changed -and $script:activity.Kind -like 'ai-done-*' -and $order.Count -and $order[0] -ne 'rec' -and $script:doneShownAt -and $script:ongSince[$order[0]] -gt $script:doneShownAt
+  if ($script:activity.Open -and -not ((($Swipe -or $newMain) -and $ongoingKind) -or $newOver)) { return }
   if ($order.Count -and $order[0] -ne 'rec') {
     # the centre is AI or now playing; recording (if any) rides as the red ball, the next one as the left ball
     if ($script:nPersist) { $script:nPersist = $null; Hide-NotifBall }
-    if ($order[0] -eq 'ai') { Show-AgentWorking (Get-WorkingAgent) } elseif ($order[0] -eq 'prog') { Show-Progress } elseif ($order[0] -eq 'timer') { Show-Timer } else { Show-Media $script:mdIcon }
+    if ($order[0] -eq 'ai') { Show-AgentWorking (Get-WorkingAgent) } elseif ($order[0] -eq 'prog') { Show-Progress } elseif ($order[0] -eq 'timer') { Show-Timer } else { Show-Media $script:media.Icon }
     return
   }
-  if ($script:actOpen -and $ongoingKind) { Close-Activity; return }   # recording back to the centre (its pill takes over)
+  if ($script:activity.Open -and $ongoingKind) { Close-Activity; return }   # recording back to the centre (its pill takes over)
   $wa = if (Get-Command Get-WorkingAgent -ErrorAction SilentlyContinue) { Get-WorkingAgent } else { $null }
   if ($script:rec) {
     $second = if ($order.Count -gt 1) { $order[1] } else { $null }
@@ -2327,7 +2515,7 @@ function Refresh-Ongoing([switch]$Swipe) {
   } else {
     if ($script:nPersist) { $script:nPersist = $null; Hide-NotifBall }
     elseif ($wa) { Show-AgentWorking $wa }
-    elseif ($script:mdPlaying -and $script:mdIcon) { Show-Media $script:mdIcon }
+    elseif ($script:media.Playing -and $script:media.Icon) { Show-Media $script:media.Icon }
   }
 }
 # ----- AI agents: Claude Code / Gemini CLI write their state ("working" / "approval" / "done") into agents\<name>.state
@@ -2365,8 +2553,8 @@ function New-GlyphImage([string]$glyph, [string]$color, [double]$size = 48, [Win
 }
 # New-IconImage glyph color: an MDL2 icon glyph sized for the activity balls
 function New-IconImage([string]$glyph, [string]$color) { New-GlyphImage $glyph $color 40 $actIconFont 2 }
-# Trim-Icon img: crops an icon's clear padding (square, centred) so the visible logo fills its slot
-function Trim-Icon($img) {
+# Resize-Icon img: crops an icon's clear padding (square, centred) so the visible logo fills its slot
+function Resize-Icon($img) {
   if (-not $img) { return $img }
   try {
       $src = New-Object Windows.Media.Imaging.FormatConvertedBitmap $img, ([Windows.Media.PixelFormats]::Pbgra32), $null, 0
@@ -2381,7 +2569,7 @@ function Trim-Icon($img) {
 function Get-AgentImage([string]$name) {
   if ($name -notlike 'claude*') { return $null }
   # trimmed so its tile fills the round ball clip edge to edge
-  if (-not $script:claudeImg) { $script:claudeImg = Trim-Icon (Get-ExeIcon 'claude') }
+  if (-not $script:claudeImg) { $script:claudeImg = Resize-Icon (Get-ExeIcon 'claude') }
   $script:claudeImg
 }
 function New-AgentLogo([string]$name) {
@@ -2449,8 +2637,8 @@ function Play-Chime { if ($env:FAKELOCK_AUDIT) { return }
   if ($script:chime) { $script:chime.Play() } else { [System.Media.SystemSounds]::Asterisk.Play() } }
 $attnTimer = New-Object Windows.Threading.DispatcherTimer; $attnTimer.Interval = [TimeSpan]::FromSeconds(30)
 $attnTimer.Add_Tick({
-  if ($script:actKind -notlike 'ai-appr-*' -or $script:attnLeft -le 0) { $attnTimer.Stop(); return }   # answered, or called enough
-  if ([WinL]::IdleSeconds() -ge 45) { $script:attnLeft--; Write-Log "attention chime (away), $($script:attnLeft) left"; Play-Chime }
+  if ($script:activity.Kind -notlike 'ai-appr-*' -or $script:attnLeft -le 0) { $attnTimer.Stop(); return }   # answered, or called enough
+  if ([WinWindow]::IdleSeconds() -ge 45) { $script:attnLeft--; Write-Log "attention chime (away), $($script:attnLeft) left"; Play-Chime }
 })
 function Start-Attention { Play-Chime; $script:attnLeft = 5; $attnTimer.Stop(); $attnTimer.Start() }
 # Test-AgentDone: a finished AI task is still waiting to be seen ("Done" stays until you dismiss it)
@@ -2476,15 +2664,15 @@ function Show-AgentDone([string]$name, [string]$text = 'Done', [switch]$Resume) 
 function Dismiss-AgentDone {
   $script:doneUntil = $null; $doneClickT.Stop()
   if ($script:nTick) { Hide-NotifBall }
-  if ($script:actKind -like 'ai-done-*' -or $script:actKind -eq 'ai-fin-x') { Close-Activity }
+  if ($script:activity.Kind -like 'ai-done-*' -or $script:activity.Kind -eq 'ai-fin-x') { Close-Activity }
 }
 # Resume-AgentDone: a waiting "Done" comes back once the notch is free (its tick ball folds in first)
 function Resume-AgentDone {
-  if (-not (Test-AgentDone) -or $win.IsVisible -or $script:actOpen) { return }
+  if (-not (Test-AgentDone) -or $win.IsVisible -or $script:activity.Open) { return }
   if (-not $script:nTick) { Show-AgentDone $script:aiAn -Resume; return }
   Hide-NotifBall
   $rt = New-Object Windows.Threading.DispatcherTimer; $rt.Interval = [TimeSpan]::FromMilliseconds(560)
-  $rt.Add_Tick({ $this.Stop(); if (-not $win.IsVisible -and -not $script:actOpen -and (Test-AgentDone)) { Show-AgentDone $script:aiAn -Resume } }); $rt.Start()
+  $rt.Add_Tick({ $this.Stop(); if (-not $win.IsVisible -and -not $script:activity.Open -and (Test-AgentDone)) { Show-AgentDone $script:aiAn -Resume } }); $rt.Start()
 }
 # click "Done": it opens with when the task finished and a Done button that dismisses it (the rest opens the agent's app)
 function Show-AgentDoneX {
@@ -2578,13 +2766,13 @@ $agPoll.Add_Tick({
         'input'    { Show-AgentApproval $nm 'Needs your input' '#0A84FF' }   # Claude asked you a question: stays until you answer
         'done'     { $a.State = 'idle'; Show-AgentDone $nm }
         'working'  { if ($nm -eq $script:aiAn -and (Test-AgentDone)) { $script:doneUntil = $null; if ($script:nTick) { Hide-NotifBall } }   # a new task: its last "Done" is old news
-                     if ($script:actKind -like 'ai-appr-*') { Close-Activity }
-                     elseif ($script:actKind -like 'ai-done-*' -or $script:actKind -eq 'ai-fin-x') { $wa = Get-WorkingAgent; if ($wa) { Show-AgentWorking $wa } }
+                     if ($script:activity.Kind -like 'ai-appr-*') { Close-Activity }
+                     elseif ($script:activity.Kind -like 'ai-done-*' -or $script:activity.Kind -eq 'ai-fin-x') { $wa = Get-WorkingAgent; if ($wa) { Show-AgentWorking $wa } }
                      else { Refresh-Ongoing } }   # newest first: a new task takes the centre
       }
     }
-    if ($script:aiApprT -and ((Get-Date) - $script:aiApprT).TotalSeconds -gt 12 -and $script:actKind -match 'ai-appr-(claudeapp|antigravity)') { $script:aiApprT = $null; Close-Activity }
-    if ($script:aiTimer -and $script:actKind -like 'ai-work-*' -and $script:aiWa) { $script:aiTimer.Text = Format-Elapsed $script:aiWa.Since
+    if ($script:aiApprT -and ((Get-Date) - $script:aiApprT).TotalSeconds -gt 12 -and $script:activity.Kind -match 'ai-appr-(claudeapp|antigravity)') { $script:aiApprT = $null; Close-Activity }
+    if ($script:aiTimer -and $script:activity.Kind -like 'ai-work-*' -and $script:aiWa) { $script:aiTimer.Text = Format-Elapsed $script:aiWa.Since
       if ($script:aiDoing) { $dn = Get-AgentDoing $script:aiWa.Name; if ($script:aiDoing.Text -ne $dn) { $script:aiDoing.Text = $dn } } }
   } catch { Write-Log "agent poll: $_" }
 })
@@ -2607,7 +2795,7 @@ function Get-ProgTop {
 function Show-Progress { if (-not (On 'progress')) { return };
   $top = Get-ProgTop; if (-not $top) { return }
   $script:pgTop = $top
-  $same = $script:actOpen -and $script:actKind -eq 'prog'
+  $same = $script:activity.Open -and $script:activity.Kind -eq 'prog'
   if ($same) { Update-ProgressRing; return }
   Show-Activity 'prog' $cmpW $islH {
     param($b)
@@ -2717,7 +2905,7 @@ function Update-ProgressDetail {
 # finished: the ring closes, a tick pops in, then it merges away
 function Show-ProgressDone($icon, [bool]$ok = $true) {
   $script:pdIcon = $icon; $script:pdOk = $ok
-  if ($ok -and $script:actKind -eq 'prog-x' -and $script:pxFill) {
+  if ($ok -and $script:activity.Kind -eq 'prog-x' -and $script:pxFill) {
     # the detail view is open: the bar runs to the end first, then the pill turns into the finished card
     $script:pxPct.Text = '100%'; $fs = $script:pxFill.RenderTransform
     $script:pxFill.BeginAnimation([Windows.UIElement]::OpacityProperty, $null); $script:pxFill.Opacity = 1
@@ -2795,7 +2983,7 @@ function Get-DownloadDirs {
 }
 $script:dlDirs = Get-DownloadDirs; $script:dlDirsAt = Get-Date
 $dlExt = '\.(crdownload|part|partial|download|opdownload)$'
-[WinL]::StartQuickShareProbe()
+[WinProgress]::StartQuickShareProbe()
 try {
   $null = [Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallManager, Windows.ApplicationModel.Store.Preview, ContentType = WindowsRuntime]
   $script:storeMgr = New-Object Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallManager
@@ -2808,7 +2996,7 @@ $pgPoll.Add_Tick({
   try {
     $now = @{}
     # 1) windows that show a % in their title
-    foreach ($row in [WinL]::ProgressTitles()) {
+    foreach ($row in [WinProgress]::ProgressTitles()) {
       $pid2, $cls, $title = $row -split '\|', 3
       $pn = try { (Get-Process -Id ([int]$pid2) -ErrorAction Stop).ProcessName } catch { '' }
       if ($pn -notmatch '^(explorer|7zG|7zFM|WinRAR|Bandizip|PeaZip)$' -and $cls -ne 'OperationStatusWindow') { continue }
@@ -2818,11 +3006,14 @@ $pgPoll.Add_Tick({
       $now[$key] = @{ Icon = $icon; Pct = [int]$m.Groups[1].Value; Label = ''; Kind = 'file'; Name = ($title -replace '^\s*\d{1,3}\s?%\s*(complete)?\s*', '') }
     }
     # 2) Quick Share (probe runs for 3 min after one of its notifications)
-    $qsOn = ($script:qsUntil -and (Get-Date) -lt $script:qsUntil) -or [WinL]::QsVisible()   # its window is up, or it just notified
-    [WinL]::QsWatch = [bool]$qsOn
-    if ([WinL]::QsPct -ne $script:qsLastPct) { $script:qsLastPct = [WinL]::QsPct; Write-Log "quick share: $($script:qsLastPct)%" }
+    $qsState = [WinProgress]::QsState
+    $qsInProgress = $qsState -eq [QuickShareState]::InProgress
+    $qsOn = ($script:qsUntil -and (Get-Date) -lt $script:qsUntil) -or [WinProgress]::QsVisible()   # its window is up, or it just notified
+    [WinProgress]::QsWatch = [bool]$qsOn
+    $qsValue = if ($qsInProgress) { [string][WinProgress]::QsPercent } else { [string]$qsState }
+    if ($qsValue -ne $script:qsLastPct) { $script:qsLastPct = $qsValue; Write-Log "quick share: $qsValue" }
     # receiving: Quick Share writes straight into Downloads, so a file growing there while Quick Share is active = its transfer
-    if ($qsOn -and [WinL]::QsPct -lt 0) {   # the log already gives the real % when it can
+    if ($qsOn -and -not $qsInProgress) {   # the log already gives the real % when it can
       foreach ($fi in Get-ChildItem $dlDir -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddSeconds(-4) -and $_.Name -notmatch $dlExt }) {
         $len = try { $h = [IO.File]::Open($fi.FullName, 'Open', 'Read', [IO.FileShare]'ReadWrite, Delete'); $x = $h.Length; $h.Close(); $x } catch { $fi.Length }
         $prevLen = $script:qsSizes[$fi.FullName]; $script:qsSizes[$fi.FullName] = $len
@@ -2832,9 +3023,9 @@ $pgPoll.Add_Tick({
         }
       }
     }
-    if ([WinL]::QsPct -ge 0) {
+    if ($qsInProgress) {
       if (-not $script:qsIcon) { $script:qsIcon = Get-ExeIcon 'nearby_share' }
-      $now['qs'] = @{ Icon = $script:qsIcon; Pct = [WinL]::QsPct; Label = ''; Kind = 'qs'; Name = 'Quick Share' }
+      $now['qs'] = @{ Icon = $script:qsIcon; Pct = [WinProgress]::QsPercent; Label = ''; Kind = 'qs'; Name = 'Quick Share' }
     }
     # 3) downloads: a partial file in Downloads that grows (browsers don't share the total, so: size in MB)
     if (((Get-Date) - $script:dlDirsAt).TotalSeconds -gt 60) { $script:dlDirs = Get-DownloadDirs; $script:dlDirsAt = Get-Date }
@@ -2848,7 +3039,7 @@ $pgPoll.Add_Tick({
       # total from the browser's History DB: looked up once, retried every 3 s until the browser has written it
       $tot = $script:dlTotals[$key]
       if (-not $tot -and $br -ne 'firefox' -and (-not $script:dlTotAt[$key] -or ((Get-Date) - $script:dlTotAt[$key]).TotalSeconds -gt 3)) {
-        $script:dlTotAt[$key] = Get-Date; $tot = [WinL]::DlTotal($fi.FullName, $final)
+        $script:dlTotAt[$key] = Get-Date; $tot = [WinProgress]::DlTotal($fi.FullName, $final)
         if ($tot -gt 0) { $script:dlTotals[$key] = $tot; Write-Log "download total: $($fi.Name) $([math]::Round($tot / 1MB)) MB" }
       }
       $pct = if ($tot -gt 0) { [math]::Min(99, [int]($len * 100 / $tot)) } else { -1 }
@@ -2869,16 +3060,16 @@ $pgPoll.Add_Tick({
     $finished = @($old.Keys | Where-Object { -not $now.ContainsKey($_) })
     foreach ($k in $finished) {
       $o = $old[$k]
-      $ok = if ($o.Kind -eq 'dl') { (Test-Path $o.Final) -or [bool](Get-ChildItem (Split-Path $o.Final) -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $dlExt -and $_.LastWriteTime -gt (Get-Date).AddSeconds(-8) } | Select-Object -First 1) } else { $(if ($o.Kind -eq 'qs') { -not [WinL]::QsFailed } else { $o.Pct -ge 90 }) }
+      $ok = if ($o.Kind -eq 'dl') { (Test-Path $o.Final) -or [bool](Get-ChildItem (Split-Path $o.Final) -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $dlExt -and $_.LastWriteTime -gt (Get-Date).AddSeconds(-8) } | Select-Object -First 1) } else { $(if ($o.Kind -eq 'qs') { -not [WinProgress]::QsFailed } else { $o.Pct -ge 90 }) }
       Write-Log "progress done: $k ok=$ok"
       if (-not $win.IsVisible -and -not $script:fsHidden) { Show-ProgressDone $o.Icon $ok }
     }
-    if ($now.Count -and $script:actOpen -and $script:actKind -eq 'prog') { $script:pgTop = Get-ProgTop; Update-ProgressRing }
-    if ($now.Count -and $script:actOpen -and $script:actKind -eq 'prog-x') { $script:pgTop = Get-ProgTop; Update-ProgressDetail }
+    if ($now.Count -and $script:activity.Open -and $script:activity.Kind -eq 'prog') { $script:pgTop = Get-ProgTop; Update-ProgressRing }
+    if ($now.Count -and $script:activity.Open -and $script:activity.Kind -eq 'prog-x') { $script:pgTop = Get-ProgTop; Update-ProgressDetail }
     if ($now.Count -and -not $old.Count) { Write-Log "progress: $(@($now.Keys) -join ', ')" }
     if (($now.Count -gt 0) -ne ($old.Count -gt 0)) {
       # started or all ended: the layout updates (a ball appears/leaves, or the progress pill closes)
-      if (-not $now.Count -and -not $finished.Count -and $script:actKind -in 'prog', 'prog-x') { Close-Activity } else { Refresh-Ongoing }
+      if (-not $now.Count -and -not $finished.Count -and $script:activity.Kind -in 'prog', 'prog-x') { Close-Activity } else { Refresh-Ongoing }
     }
   } catch { Write-Log "progress poll: $_" }
 })
@@ -2900,7 +3091,7 @@ function Switch-TimerPause { $t = $script:tm; if (-not $t) { return }; if ($t.Do
   if ($t.Paused) { $t.End = (Get-Date).AddSeconds($t.Left); $t.Paused = $false } else { $t.Left = ($t.End - (Get-Date)).TotalSeconds; $t.Paused = $true }
   Update-TimerUi }
 function Stop-NotchTimer { if (-not $script:tm) { return }; $script:tm = $null; Write-Log 'timer: stopped'; if ($tmAlert) { $tmAlert.Stop() }
-  if ($script:actKind -in 'timer', 'timer-x') { Close-Activity } else { Refresh-Ongoing } }
+  if ($script:activity.Kind -in 'timer', 'timer-x') { Close-Activity } else { Refresh-Ongoing } }
 function Update-TimerUi {
   $t = $script:tm; if (-not $t) { return }; $left = Get-TimerLeft; $txt = if ($t.Done) { 'Done' } else { Format-Timer $left }
   foreach ($u in $script:tmUi, $script:tmX) { if (-not $u) { continue }
@@ -2910,7 +3101,7 @@ function Update-TimerUi {
 }
 function Show-Timer {
   if (-not $script:tm) { return }
-  if ($script:actOpen -and $script:actKind -eq 'timer') { Update-TimerUi; return }
+  if ($script:activity.Open -and $script:activity.Kind -eq 'timer') { Update-TimerUi; return }
   Show-Activity 'timer' ($islWA * 1.27) $islH {
     param($b)
     $g = New-Object Windows.Controls.Grid; $g.Margin = New-Object Windows.Thickness ($islH * 0.45), 0, ($islH * 0.5), 0
@@ -3031,17 +3222,17 @@ function Show-TimerSet {
   Set-TimerSetMin $script:tmSetMin -Now
 }
 $actPill.Add_MouseRightButtonUp({ $_.Handled = $true
-  if ($script:actKind -eq 'ai-usage') { Close-Activity } elseif ($script:actKind -like 'ai-*') { Show-AgentUsage }   # right-click a Claude pill: usage left
+  if ($script:activity.Kind -eq 'ai-usage') { Close-Activity } elseif ($script:activity.Kind -like 'ai-*') { Show-AgentUsage }   # right-click a Claude pill: usage left
   elseif ($script:tm) { Show-TimerX } else { Show-TimerSet } })
 $tmTick = New-Object Windows.Threading.DispatcherTimer; $tmTick.Interval = [TimeSpan]::FromMilliseconds(250)
 $tmTick.Add_Tick({
-  if ($script:actKind -ne 'timer') { $script:tmUi = $null }; if ($script:actKind -ne 'timer-x') { $script:tmX = $null }
+  if ($script:activity.Kind -ne 'timer') { $script:tmUi = $null }; if ($script:activity.Kind -ne 'timer-x') { $script:tmX = $null }
   $t = $script:tm
   if ($t -and -not $t.Paused -and -not $t.Done -and ($t.End - (Get-Date)).TotalSeconds -le 0) {
     # ran out: to the front of the queue, "Done" in the centre, chime until stopped
     $t.Done = $true; $t.DoneAt = Get-Date; $script:tmChimeAt = [datetime]::MinValue; Write-Log 'timer: done'
     if ($script:ongSince) { $script:ongSince['timer'] = Get-Date }; $script:pinned = $null
-    if ($script:actKind -notin 'timer', 'timer-x') { if ($script:actOpen -and $script:actKind -notin 'media', 'prog' -and $script:actKind -notlike 'ai-work-*') { } else { Show-Timer } }
+    if ($script:activity.Kind -notin 'timer', 'timer-x') { if ($script:activity.Open -and $script:activity.Kind -notin 'media', 'prog' -and $script:activity.Kind -notlike 'ai-work-*') { } else { Show-Timer } }
   }
   if ($t -and $t.Done) {
     if (((Get-Date) - $t.DoneAt).TotalSeconds -gt 60) { Stop-NotchTimer; return }
@@ -3081,10 +3272,10 @@ function Add-LkGlass($c) {
   [void]$g.Children.Add($bl); [void]$g.Children.Add($tn); [void]$g.Children.Add($c)
   # LayoutUpdated has no sender: a closure carries the card, the brush and the wallpaper host
   $t = @{ G = $g; VB = $vb; K = ''; H = $bgHost; R = $r; FX = $hold.Effect }
-  # re-aim the blurred copy at what's behind the card. Layout changes call it, and so does Place-LkCards every
+  # re-aim the blurred copy at what's behind the card. Layout changes call it, and so does Set-LockCardPositions every
   # time it moves the card (a render move doesn't re-lay-out, so the copy would show the wrong patch of wallpaper)
   $upd = { $q = $t.G; if ($q.ActualWidth -eq 0 -or -not $q.IsVisible) { return }
-    # always clipped to its rounded card (Place-LkCards clears clips): the blur layer is bigger than the card
+    # always clipped to its rounded card (Set-LockCardPositions clears clips): the blur layer is bigger than the card
     try { $pt = $q.TransformToVisual($t.H).Transform((New-Object Windows.Point 0, 0)) } catch { return }
     $k = '{0:N1},{1:N1},{2:N0},{3:N0}' -f $pt.X, $pt.Y, $q.ActualWidth, $q.ActualHeight; if ($k -eq $t.K -and $q.Clip) { return }; $t.K = $k
     # the card may be scaled down in the stack: the copy covers its real on-screen size
@@ -3109,12 +3300,12 @@ function Add-LkCell($g, $el, [int]$col) { [Windows.Controls.Grid]::SetColumn($el
 function Get-LkKeys {
   $k = @()
   if ($script:tm) { $k += 'timer' }
-  if ($script:mdPlaying -and $script:mdTitle) { $script:lkMdAt = Get-Date }
-  if ($script:mdTitle -and ((Get-Date) - $script:lkMdAt).TotalMinutes -lt 5) { $k += 'media' }   # paused from the card: stays a while
+  if ($script:media.Playing -and $script:media.Title) { $script:lkMdAt = Get-Date }
+  if ($script:media.Title -and ((Get-Date) - $script:lkMdAt).TotalMinutes -lt 5) { $k += 'media' }   # paused from the card: stays a while
   $wa = Get-WorkingAgent; if ($wa) { $k += "ai-$($wa.Name)" } elseif ($script:doneUntil -and (Get-Date) -lt $script:doneUntil -and $script:aiAn) { $k += "done-$($script:aiAn)" }
   if ($script:progActive -and $script:progActive.Count) { $k += 'prog' }
-  # newest first, like the notch (Get-OngoingOrder keeps the start times)
-  $sk = @{ timer = 'timer'; media = 'media'; prog = 'prog' }; [void](Get-OngoingOrder)
+  # newest first, like the notch (Update-OngoingOrder keeps the start times)
+  $sk = @{ timer = 'timer'; media = 'media'; prog = 'prog' }; [void](Update-OngoingOrder)
   $k = @($k | Sort-Object { $n = if ($_ -like 'ai-*') { 'ai' } else { $sk[$_] }; if ($n -and $script:ongSince -and $script:ongSince[$n]) { $script:ongSince[$n] } else { [datetime]::MinValue } } -Descending)
   # in front: an agent waiting for you, then the screen recording; behind: earbuds
   $front = @(); foreach ($kv in $script:agents.GetEnumerator()) { if ($kv.Value.State -in 'approval', 'input') { $front += "appr-$($kv.Key)" } }
@@ -3135,7 +3326,7 @@ function New-LkTimer {
   $script:lkUi.timer = @{ T = $tx; P = $pp.T; PB = $pp.B }; $c
 }
 function New-LkMedia {
-  # macOS lock-screen player: art, title / artist, live waveform; scrubbable progress; volume, prev, play, next, output; lyric line
+  # macOS lock-screen player: art, title / artist, live waveform; scrubbable progress; volume, prev, play, next, lyrics (no lyric line: full screen only)
   $c = New-LkCard (150 * $lkS); $sp = New-Object Windows.Controls.StackPanel
   $g = New-LkRow; $d = 48 * $lkS
   $cv = New-Object Windows.Controls.Border; $cv.Width = $d; $cv.Height = $d; $cv.CornerRadius = New-Object Windows.CornerRadius (10 * $lkS); $cv.ClipToBounds = $true; Set-Squircle $cv -Clip
@@ -3159,23 +3350,23 @@ function New-LkMedia {
   $hit.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; [void]$this.CaptureMouse(); $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-LkCards })
   $hit.Add_MouseMove({ if ($null -ne $script:lkDrag -and $this.IsMouseCaptured) { $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-LkCards } })
   $hit.Add_PreviewMouseLeftButtonUp({ $_.Handled = $true; $this.ReleaseMouseCapture(); $fr = $script:lkDrag; $script:lkDrag = $null
-    if ($null -ne $fr -and [double]$script:mdEnd -gt 0) { Seek-Media ($fr * [double]$script:mdEnd) }; [void]$pw.Focus() })
+    if ($null -ne $fr -and [double]$script:media.End -gt 0) { Seek-Media ($fr * [double]$script:media.End) }; [void]$pw.Focus() })
   Add-LkCell $pr $e 0; Add-LkCell $pr $hit 1; Add-LkCell $pr $rm 2; [void]$body.Children.Add($pr)
   # controls: volume left, transport centred, audio output right
   $bt = New-Object Windows.Controls.Grid; $bt.Margin = New-Object Windows.Thickness 0, (6 * $lkS), 0, 0
   foreach ($w in 'Auto', '*', 'Auto', '*', 'Auto') { $cd = New-Object Windows.Controls.ColumnDefinition
     $cd.Width = $(if ($w -eq '*') { New-Object Windows.GridLength 1, 'Star' } else { [Windows.GridLength]::Auto }); $bt.ColumnDefinitions.Add($cd) }
   $vo = New-LkButton 0xE767 $null '#CCFFFFFF' 30 { Show-LkVolume $true }; $vo.B.Margin = New-Object Windows.Thickness 0
-  $ot = New-LkButton 0xE8D6 $null '#CCFFFFFF' 30 { Switch-Lyrics };   # lyrics on / off (dim when off, Update-LkCards) $ot.B.Margin = New-Object Windows.Thickness 0
+  $ot = New-LkButton 0xE8D6 $null '#CCFFFFFF' 30 { Set-MusicMode 2; [void]$pw.Focus() };   # lyrics show only full screen: opens the lyrics view (dim when lyrics are off, Update-LkCards) $ot.B.Margin = New-Object Windows.Thickness 0
   $ctl = New-Object Windows.Controls.StackPanel; $ctl.Orientation = 'Horizontal'
   $pv = New-LkButton 0xE892 $null '#FFFFFF' 36 { Invoke-Media 'prev' }
-  $pl = New-LkButton 0xE769 $null '#FFFFFF' 40 { Invoke-Media 'toggle'; $script:mdPlaying = -not $script:mdPlaying }
+  $pl = New-LkButton 0xE769 $null '#FFFFFF' 40 { Invoke-Media 'toggle'; $script:media.Playing = -not $script:media.Playing }
   $nx = New-LkButton 0xE893 $null '#FFFFFF' 36 { Invoke-Media 'next' }
   foreach ($x in $pv, $pl, $nx) { $x.B.Margin = New-Object Windows.Thickness (6 * $lkS), 0, (6 * $lkS), 0; [void]$ctl.Children.Add($x.B) }
   Add-LkCell $bt $vo.B 0; Add-LkCell $bt $ctl 2; Add-LkCell $bt $ot.B 4
   # volume row: takes the controls' place when the volume icon is pressed (Show-LkVolume). Mute, slider, 0-100
   $vr = New-LkRow; $vr.Opacity = 0; $vr.Visibility = 'Collapsed'
-  $mu = New-LkButton 0xE767 $null '#FFFFFF' 30 { $m = $false; $v = [WinL]::Volume([ref]$m); [void][WinL]::SetMuted(-not $m); Show-LkVolume $true }
+  $mu = New-LkButton 0xE767 $null '#FFFFFF' 30 { $m = $false; $v = [single]0; if ([WinAudio]::TryGetVolume([ref]$v, [ref]$m)) { [void][WinAudio]::SetMuted(-not $m); Show-LkVolume $true } }
   $mu.B.Margin = New-Object Windows.Thickness 0
   $vh = New-Object Windows.Controls.Border; $vh.Background = [Windows.Media.Brushes]::Transparent; $vh.Height = 26 * $lkS; $vh.Cursor = 'Hand'; $vh.Margin = New-Object Windows.Thickness (8 * $lkS), 0, (10 * $lkS), 0
   $vb2 = New-Object Windows.Controls.Grid; $vb2.Height = 7 * $lkS; $vb2.VerticalAlignment = 'Center'; $vh.Child = $vb2
@@ -3183,7 +3374,7 @@ function New-LkMedia {
   $vf = New-Object Windows.Controls.Border; $vf.Background = New-Brush '#F2FFFFFF'; $vf.CornerRadius = $vt.CornerRadius
   $vf.RenderTransformOrigin = New-Object Windows.Point 0, 0.5; $vs = New-Object Windows.Media.ScaleTransform 0, 1; $vf.RenderTransform = $vs
   [void]$vb2.Children.Add($vt); [void]$vb2.Children.Add($vf)
-  $setV = { param($el, $ev) $fr = [math]::Max(0.0, [math]::Min(1.0, $ev.GetPosition($el).X / $el.ActualWidth)); [void][WinL]::SetVolume([float]$fr); Show-LkVolume $true }
+  $setV = { param($el, $ev) $fr = [math]::Max(0.0, [math]::Min(1.0, $ev.GetPosition($el).X / $el.ActualWidth)); [void][WinAudio]::SetVolume([float]$fr); Show-LkVolume $true }
   $vh.Tag = $setV
   $vh.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; [void]$this.CaptureMouse(); & $this.Tag $this $_ })
   $vh.Add_MouseMove({ if ($this.IsMouseCaptured) { & $this.Tag $this $_ } })
@@ -3192,9 +3383,8 @@ function New-LkMedia {
   Add-LkCell $vr $mu.B 0; Add-LkCell $vr $vh 1; Add-LkCell $vr $vn 2
   $bh = New-Object Windows.Controls.Grid; $bh.Margin = $bt.Margin; $bt.Margin = New-Object Windows.Thickness 0
   [void]$bh.Children.Add($bt); [void]$bh.Children.Add($vr); [void]$body.Children.Add($bh)
-  $ly = New-LkText '' 13 '#E6FFFFFF'; $ly.Margin = New-Object Windows.Thickness 0, (8 * $lkS), 0, 0; $ly.HorizontalAlignment = 'Center'; [void]$body.Children.Add($ly)
   [void]$sp.Children.Add($body)
-  $c.Child = $sp; $script:lkUi.media = @{ I = $im; Ti = $ti; Ar = $ar; P = $pl.T; E = $e; R = $rm; F = $fs; L = $ly; W = $wv; WP = $null; Vo = $vo; Ot = $ot; Ctl = $bt; VR = $vr; VM = $mu.T; VS = $vs; VN = $vn }; $c
+  $c.Child = $sp; $script:lkUi.media = @{ CV = $cv; I = $im; Ti = $ti; Ar = $ar; P = $pl.T; E = $e; R = $rm; F = $fs; W = $wv; WP = $null; Vo = $vo; Ot = $ot; Ctl = $bt; VR = $vr; VM = $mu.T; VS = $vs; VN = $vn }; $c
 }
 # volume morph on the lock player: the control row cross-fades (with a little scale) into the volume row, which
 # goes back after 4 s without a touch or on a press outside it. $on = $true also refreshes the readout and restarts the wait.
@@ -3219,9 +3409,20 @@ function Build-Music {
   $cv.Child = $im; $cv.Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, $cd, $cd), (14 * $lkS), (14 * $lkS)
   $cv.Cursor = 'Hand'; $cv.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; Set-MusicMode 0; [void]$pw.Focus() })   # cover again: back to the lock screen
   [void]$sh.Children.Add($cv); [void]$pl.Children.Add($sh)
+  # a copy of the cover flies between the lock card's thumbnail and here (Set-MusicMode) in MusicFly, above the cards:
+  # placed on this cover's spot, scaled about its centre, then moved
+  $sh.HorizontalAlignment = 'Center'
+  $fy = & $f MusicFly; $fy.Width = $cd; $fy.Height = $cd; $fy.Background = New-Brush '#33FFFFFF'
+  $fy.Effect = New-Object Windows.Media.Effects.DropShadowEffect -Property @{ BlurRadius = 30; ShadowDepth = 8; Direction = 270; Opacity = 0.35 }
+  $fi = New-Object Windows.Controls.Image; $fi.Stretch = 'UniformToFill'; [Windows.Media.RenderOptions]::SetBitmapScalingMode($fi, 'HighQuality'); $fy.Child = $fi
+  $fy.Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, $cd, $cd), (14 * $lkS), (14 * $lkS)
+  $cs = New-Object Windows.Media.ScaleTransform; $ct = New-Object Windows.Media.TranslateTransform; $tg = New-Object Windows.Media.TransformGroup
+  $tg.Children.Add($cs); $tg.Children.Add($ct); $fy.RenderTransform = $tg
+  # title, progress and controls: one group that slides out of the card into place below the cover
+  $rs = New-Object Windows.Controls.StackPanel; $rt = New-Object Windows.Media.TranslateTransform; $rs.RenderTransform = $rt; [void]$pl.Children.Add($rs)
   $ti = New-LkText '' 20 '#FFFFFF' 'Bold'; $ti.HorizontalAlignment = 'Center'; $ti.MaxWidth = $cd; $ti.Margin = New-Object Windows.Thickness 0, (22 * $lkS), 0, 0
   $ar = New-LkText '' 16 '#A6FFFFFF' 'Normal'; $ar.HorizontalAlignment = 'Center'; $ar.MaxWidth = $cd
-  [void]$pl.Children.Add($ti); [void]$pl.Children.Add($ar)
+  [void]$rs.Children.Add($ti); [void]$rs.Children.Add($ar)
   $pr = New-LkRow; $pr.Width = $cd; $pr.Margin = New-Object Windows.Thickness 0, (16 * $lkS), 0, 0
   $e = New-LkText '' 11 '#99FFFFFF' 'Normal'; $rm = New-LkText '' 11 '#99FFFFFF' 'Normal'
   $hit = New-Object Windows.Controls.Border; $hit.Background = [Windows.Media.Brushes]::Transparent; $hit.Height = 20 * $lkS; $hit.Cursor = 'Hand'; $hit.Margin = New-Object Windows.Thickness (8 * $lkS), 0, (8 * $lkS), 0
@@ -3234,43 +3435,92 @@ function Build-Music {
   $hit.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; [void]$this.CaptureMouse(); $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-Music })
   $hit.Add_MouseMove({ if ($null -ne $script:lkDrag -and $this.IsMouseCaptured) { $script:lkDrag = [math]::Max(0.0, [math]::Min(1.0, $_.GetPosition($this).X / $this.ActualWidth)); Update-Music } })
   $hit.Add_PreviewMouseLeftButtonUp({ $_.Handled = $true; $this.ReleaseMouseCapture(); $fr = $script:lkDrag; $script:lkDrag = $null
-    if ($null -ne $fr -and [double]$script:mdEnd -gt 0) { Seek-Media ($fr * [double]$script:mdEnd) }; [void]$pw.Focus() })
-  Add-LkCell $pr $e 0; Add-LkCell $pr $hit 1; Add-LkCell $pr $rm 2; [void]$pl.Children.Add($pr)
+    if ($null -ne $fr -and [double]$script:media.End -gt 0) { Seek-Media ($fr * [double]$script:media.End) }; [void]$pw.Focus() })
+  Add-LkCell $pr $e 0; Add-LkCell $pr $hit 1; Add-LkCell $pr $rm 2; [void]$rs.Children.Add($pr)
   $ctl = New-Object Windows.Controls.StackPanel; $ctl.Orientation = 'Horizontal'; $ctl.HorizontalAlignment = 'Center'; $ctl.Margin = New-Object Windows.Thickness 0, (10 * $lkS), 0, 0
   $pv = New-LkButton 0xE892 $null '#FFFFFF' 46 { Invoke-Media 'prev' }
-  $pp = New-LkButton 0xE769 $null '#FFFFFF' 54 { Invoke-Media 'toggle'; $script:mdPlaying = -not $script:mdPlaying }
+  $pp = New-LkButton 0xE769 $null '#FFFFFF' 54 { Invoke-Media 'toggle'; $script:media.Playing = -not $script:media.Playing }
   $nx = New-LkButton 0xE893 $null '#FFFFFF' 46 { Invoke-Media 'next' }
   $lyB = New-LkButton 0xE8D6 $null '#FFFFFF' 40 { Set-MusicMode $(if ($script:muMode -eq 2) { 1 } else { 2 }) }   # lyrics view on / off
   foreach ($x in $pv, $pp, $nx, $lyB) { $x.B.Margin = New-Object Windows.Thickness (12 * $lkS), 0, (12 * $lkS), 0; [void]$ctl.Children.Add($x.B) }
-  [void]$pl.Children.Add($ctl); [void]$mb.Children.Add($pl)
+  [void]$rs.Children.Add($ctl); [void]$mb.Children.Add($pl)
   # lyrics: a clipped box on the right; the lines scroll so the current one sits 40% down
   $lw = $W * 0.38; $lh = $H * 0.5
   $lb = New-Object Windows.Controls.Canvas; $lb.Width = $lw; $lb.Height = $lh; $lb.HorizontalAlignment = 'Left'; $lb.VerticalAlignment = 'Top'
   $lb.Margin = New-Object Windows.Thickness ($W * 0.52), ($H * 0.265), 0, 0; $lb.ClipToBounds = $true; $lb.Opacity = 0; $lb.IsHitTestVisible = $false
   $ls = New-Object Windows.Controls.StackPanel; $ls.Width = $lw; $lt = New-Object Windows.Media.TranslateTransform; $ls.RenderTransform = $lt
   [void]$lb.Children.Add($ls); [void]$mb.Children.Add($lb)
-  $script:muUi = @{ PL = $pl; PT = $pt; I = $im; Ti = $ti; Ar = $ar; E = $e; R = $rm; F = $fs; P = $pp.T; LY = $lyB.T; LB = $lb; LS = $ls; LT = $lt; Lines = $null; Idx = -9; Cover = $null }
+  $script:muUi = @{ PL = $pl; PT = $pt; SH = $sh; FY = $fy; FI = $fi; CS = $cs; CT = $ct; CL = $fy.Clip; CD = $cd; RS = $rs; RT = $rt; I = $im; Ti = $ti; Ar = $ar; E = $e; R = $rm; F = $fs; P = $pp.T; LY = $lyB.T; LB = $lb; LS = $ls; LT = $lt; Lines = $null; Idx = -9; Cover = $null }
 }
-function Set-MusicMode([int]$n) {
-  if ($n -gt 0 -and -not $script:mdTitle) { $n = 0 }
+function Set-MusicMode([int]$n, [switch]$Snap) {
+  if ($n -gt 0 -and -not $script:media.Title) { $n = 0 }
   if ($n -eq $script:muMode) { return }
   Build-Music; $u = $script:muUi; $old = $script:muMode; $script:muMode = $n; Write-Log "lock music view: $n"
   if ($n -eq 2 -and -not $script:lyOn) { Switch-Lyrics }
   # the notch pill window sits under the lock's notch; the full-screen view repaints the whole layered lock window,
-  # and between repaints that pill flashed through over the lock icon. Fully see-through while a music view is up.
+  # and between repaints that pill flashed through over the lock icon. Fully see-through while a music view is up
+  # (back only once the close has landed, Complete-MusicClose)
   if ($n -gt 0 -and -not $script:muActOff) { $script:muActOff = $true; $actWin.Opacity = 0 }
-  elseif ($n -eq 0 -and $script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }
-  $mu = & $f Music; $sp = New-Object Spring
-  if ($n -gt 0) { $mu.Visibility = 'Visible'; Update-Music }
-  $a = New-Anim $mu.Opacity $(if ($n -gt 0) { 1 } else { 0 }) $(if ($n -gt 0) { 300 } else { 180 })
-  if ($n -eq 0) { $a.Add_Completed({ if ($script:muMode -eq 0) { (& $f Music).Visibility = 'Collapsed' } }) }
-  $mu.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
-  $u.PT.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, (New-Keys @(@(0,$u.PT.X), @(560,$(if ($n -eq 2) { -$W * 0.21 } else { 0 }),$sp))))
-  if ($old -eq 0 -and $n -gt 0) { $u.PT.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Keys @(@(0,(30 * $lkS)), @(520,0,$sp)))) }
-  $u.LB.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $u.LB.Opacity $(if ($n -eq 2) { 1 } else { 0 }) 300 $(if ($n -eq 2) { 120 } else { 0 })))
+  $OP = [Windows.UIElement]::OpacityProperty; $XP = [Windows.Media.TranslateTransform]::XProperty; $YP = [Windows.Media.TranslateTransform]::YProperty
+  $SX = [Windows.Media.ScaleTransform]::ScaleXProperty; $SY = [Windows.Media.ScaleTransform]::ScaleYProperty
+  $RX = [Windows.Media.RectangleGeometry]::RadiusXProperty; $RY = [Windows.Media.RectangleGeometry]::RadiusYProperty
+  $sp = New-Object Spring; $st = New-Object SpringSettle; $px = if ($n -eq 2) { -$W * 0.21 } else { 0 }
+  $u.LB.BeginAnimation($OP, (New-Anim $u.LB.Opacity $(if ($n -eq 2) { 1 } else { 0 }) $(if ($n -eq 2) { 300 } else { 100 }) $(if ($n -eq 2) { 120 } else { 0 })))
   $u.LY.Opacity = $(if ($n -eq 2) { 1 } else { 0.45 })
   # lyrics view: the background blurs once the cover has moved left; back to album: sharp again straight away
-  $bl = & $f MusicBlur; $bl.BeginAnimation([Windows.UIElement]::OpacityProperty, $(if ($n -eq 2) { New-Anim $bl.Opacity 1 420 380 } else { New-Anim $bl.Opacity 0 260 }))
+  $bl = & $f MusicBlur; $bl.BeginAnimation($OP, $(if ($n -eq 2) { New-Anim $bl.Opacity 1 420 380 } else { New-Anim $bl.Opacity 0 260 }))
+  if ($old -gt 0 -and $n -gt 0) { $u.PT.BeginAnimation($XP, (New-Keys @(@(0,$u.PT.X), @(560,$px,$sp)))); return }   # album <-> lyrics: the cover slides
+  # lock card <-> full screen (as the reference video): the cover pops out of the card's thumbnail and grows into its
+  # place while the rest of the player slides out of the card below it; closing shrinks it back onto the thumbnail
+  $mu = & $f Music; $bk = & $f MusicBack; $m = $script:lkUi.media
+  if ($n -gt 0) { $mu.Visibility = 'Visible'; Update-Music; $u.PT.BeginAnimation($XP, $null); $u.PT.X = $px; $mu.UpdateLayout() }
+  if ($Snap) { Set-LkDim; $bk.BeginAnimation($OP, $null); $bk.Opacity = 0; Complete-MusicClose; return }   # lock going away: no flight
+  # the thumbnail relative to the cover's resting place (layout offsets, so the flight's own transform is left out)
+  $cd = $u.CD; $k = 1.0; $dx = 0.0; $dy = 0.0; $th = $cd
+  $ox = $u.PT.X; $oy = 0.0; foreach ($el in (& $f MusicBody), $u.PL, $u.SH) { $o = [Windows.Media.VisualTreeHelper]::GetOffset($el); $ox += $o.X; $oy += $o.Y }
+  [Windows.Controls.Canvas]::SetLeft($u.FY, $ox); [Windows.Controls.Canvas]::SetTop($u.FY, $oy); $u.FI.Source = $u.I.Source
+  $u.FY.Visibility = 'Visible'; $u.SH.Opacity = 0   # the copy above the cards flies; the real cover shows once it has landed
+  if ($m) { try {
+    $r = $m.CV.TransformToVisual($mu).TransformBounds((New-Object Windows.Rect 0, 0, $m.CV.ActualWidth, $m.CV.ActualHeight))
+    $cy = $r.Y - (& $f CardsMove).Y   # closing: the cards settle back to 0 while the cover flies
+    if ($r.Width -gt 0) { $k = $r.Width / $cd; $th = $r.Height; $dx = $r.X + $r.Width / 2 - ($ox + $cd / 2); $dy = $cy + $r.Height / 2 - ($oy + $cd / 2) }
+  } catch { Write-Log "music cover flight: $_" } }
+  $rad = 14 * $lkS; $rad0 = 10 * $lkS / $k   # the thumbnail's own corner, seen through the scale
+  $ty = $dy + ($th - $cd) / 2   # the player's top follows the cover's bottom edge
+  if ($n -gt 0) {
+    if ($m) { $m.CV.Opacity = 0 }; Set-LkDim 120   # the card gets out of the way at once: the cover grows out from under it
+    $bk.BeginAnimation($OP, (New-Anim 0 1 220))
+    foreach ($p in $SX, $SY) { $u.CS.BeginAnimation($p, (New-Keys @(@(0,$k), @(460,1,$st)))) }
+    $u.CT.BeginAnimation($YP, (New-Keys @(@(0,$dy), @(460,0,$st))))
+    $a = New-Keys @(@(0,$dx), @(460,0,$st)); $a.Add_Completed({ Complete-MusicOpen }); $u.CT.BeginAnimation($XP, $a)
+    foreach ($p in $RX, $RY) { $u.CL.BeginAnimation($p, (New-Keys @(@(0,$rad0), @(460,$rad,$st)))) }
+    $u.RT.BeginAnimation($XP, (New-Keys @(@(0,$dx), @(520,0,$st)))); $u.RT.BeginAnimation($YP, (New-Keys @(@(0,$ty), @(520,0,$st))))
+    $u.RS.BeginAnimation($OP, (New-Keys @(@(0,0), @(80,0), @(300,1))))
+  } else {
+    if ($m) { $m.CV.Opacity = 0 }   # (a card rebuilt meanwhile comes with its thumbnail showing)
+    $bk.BeginAnimation($OP, (New-Anim $bk.Opacity 0 300)); Set-LkDim 200 160   # the card fades back in under the cover as it lands
+    $u.RS.BeginAnimation($OP, (New-Anim $u.RS.Opacity 0 120))
+    $u.RT.BeginAnimation($XP, (New-Keys @(@(0,$u.RT.X), @(380,$dx,$st)))); $u.RT.BeginAnimation($YP, (New-Keys @(@(0,$u.RT.Y), @(380,$ty,$st))))
+    foreach ($p in $SX, $SY) { $u.CS.BeginAnimation($p, (New-Keys @(@(0,$u.CS.ScaleX), @(380,$k,$st)))) }
+    foreach ($p in $RX, $RY) { $u.CL.BeginAnimation($p, (New-Keys @(@(0,$u.CL.RadiusX), @(380,$rad0,$st)))) }
+    $u.CT.BeginAnimation($YP, (New-Keys @(@(0,$u.CT.Y), @(380,$dy,$st))))
+    $a = New-Keys @(@(0,$u.CT.X), @(380,$dx,$st)); $a.Add_Completed({ Complete-MusicClose }); $u.CT.BeginAnimation($XP, $a)
+  }
+}
+# the flying copy has landed: the real cover takes over (unless it is already on its way back)
+function Complete-MusicOpen { if ($script:muMode -gt 0) { $script:muUi.SH.Opacity = 1; $script:muUi.FY.Visibility = 'Collapsed' } }
+# the cover has landed on the card: the card's own thumbnail takes over, the full-screen layer goes and resets
+function Complete-MusicClose {
+  if ($script:muMode -ne 0) { return }   # opened again meanwhile
+  $u = $script:muUi; (& $f Music).Visibility = 'Collapsed'; $u.FY.Visibility = 'Collapsed'; $u.SH.Opacity = 1
+  foreach ($t in @(@($u.CS, [Windows.Media.ScaleTransform]::ScaleXProperty, 1), @($u.CS, [Windows.Media.ScaleTransform]::ScaleYProperty, 1),
+      @($u.CT, [Windows.Media.TranslateTransform]::XProperty, 0), @($u.CT, [Windows.Media.TranslateTransform]::YProperty, 0),
+      @($u.RT, [Windows.Media.TranslateTransform]::XProperty, 0), @($u.RT, [Windows.Media.TranslateTransform]::YProperty, 0),
+      @($u.PT, [Windows.Media.TranslateTransform]::XProperty, 0), @($u.CL, [Windows.Media.RectangleGeometry]::RadiusXProperty, (14 * $lkS)),
+      @($u.CL, [Windows.Media.RectangleGeometry]::RadiusYProperty, (14 * $lkS)), @($u.RS, [Windows.UIElement]::OpacityProperty, 1))) {
+    $t[0].BeginAnimation($t[1], $null); $t[0].SetValue($t[1], [double]$t[2]) }
+  if ($script:lkUi.media) { $script:lkUi.media.CV.Opacity = 1 }
+  if ($script:muActOff -and -not ($win.IsVisible -and -not $script:unlocking)) { $script:muActOff = $false; $actWin.Opacity = 1 }   # still locked: the pill stays off until Unlock
 }
 # the cover blurred once into a 160 px bitmap (zoomed a little so the blur doesn't fade the edges); the Image
 # stretches it to full screen smoothly, so there's no per-frame full-screen blur
@@ -3285,28 +3535,28 @@ function Get-SmallCover($src) {
 # the song is looked up on the iTunes Search API once and its 1200 px artwork used (only when the artist matches)
 $script:hiKey = $null; $script:hiTask = $null; $script:hiCover = $null; $script:hiStep = 0
 function Update-HiCover {
-  $k = "$($script:mdTitle)|$($script:mdArtist)"
+  $k = "$($script:media.Title)|$($script:media.Artist)"
   if ($k -ne $script:hiKey) { $script:hiKey = $k; $script:hiCover = $null; $script:hiTask = $null; $script:hiStep = 0
-    if (-not $script:mdTitle) { return }
-    try { $q = [Uri]::EscapeDataString("$($script:mdArtist) $($script:mdTitle)"); $script:hiTask = $script:lyHttp.GetStringAsync("https://itunes.apple.com/search?media=music&entity=song&limit=5&term=$q"); $script:hiStep = 1 } catch { Write-LogOnce 'hicov' "cover lookup: $_" }
+    if (-not $script:media.Title) { return }
+    try { $q = [Uri]::EscapeDataString("$($script:media.Artist) $($script:media.Title)"); $script:hiTask = $script:lyHttp.GetStringAsync("https://itunes.apple.com/search?media=music&entity=song&limit=5&term=$q"); $script:hiStep = 1 } catch { Write-LogOnce 'hicov' "cover lookup: $_" }
     return }
   $t = $script:hiTask; if (-not $t -or -not $t.IsCompleted) { return }; $script:hiTask = $null
   if ($t.IsFaulted) { Write-Log "cover lookup failed: $($t.Exception.InnerException.Message)"; return }
   try {
-    if ($script:hiStep -eq 1) { $a = "$($script:mdArtist)".ToLower()
+    if ($script:hiStep -eq 1) { $a = "$($script:media.Artist)".ToLower()
       $r = @(($t.Result | ConvertFrom-Json).results | Where-Object { $_.artworkUrl100 -and $a -and ("$($_.artistName)".ToLower().Contains($a) -or $a.Contains("$($_.artistName)".ToLower())) }) | Select-Object -First 1
       if ($r) { $script:hiTask = $script:lyHttp.GetByteArrayAsync(($r.artworkUrl100 -replace '100x100bb', '1200x1200bb')); $script:hiStep = 2 } }
     elseif ($script:hiStep -eq 2) { $bi = New-Object Windows.Media.Imaging.BitmapImage; $bi.BeginInit(); $bi.CacheOption = 'OnLoad'
-      $bi.StreamSource = New-Object IO.MemoryStream (, $t.Result); $bi.EndInit(); $bi.Freeze(); $script:hiCover = $bi; Write-Log "cover: 1200 px artwork for $($script:mdTitle)" }
+      $bi.StreamSource = New-Object IO.MemoryStream (, $t.Result); $bi.EndInit(); $bi.Freeze(); $script:hiCover = $bi; Write-Log "cover: 1200 px artwork for $($script:media.Title)" }
   } catch { Write-Log "cover lookup: $_" }
 }
 function Update-Music {
   $u = $script:muUi; if (-not $u) { return }
   Update-HiCover
-  $src = if ($script:hiCover) { $script:hiCover } elseif ($script:mdCover) { $script:mdCover } else { $script:mdIcon }
+  $src = if ($script:hiCover) { $script:hiCover } elseif ($script:media.Cover) { $script:media.Cover } else { $script:media.Icon }
   if ($u.Cover -ne $src) { $u.Cover = $src; $u.I.Source = $src; (& $f MusicBg).Source = $src; (& $f MusicBlur).Source = $(if ($src) { Get-SmallCover $src } else { $null }) }
-  $u.Ti.Text = $script:mdTitle; $u.Ar.Text = $script:mdArtist; $u.P.Text = [string][char]$(if ($script:mdPlaying) { 0xE769 } else { 0xE768 })
-  $p = Get-MediaPos; $e = [double]$script:mdEnd; $dr = $null -ne $script:lkDrag -and $e -gt 0; if ($dr) { $p = $script:lkDrag * $e }; $tx = Format-Secs $p
+  $u.Ti.Text = $script:media.Title; $u.Ar.Text = $script:media.Artist; $u.P.Text = [string][char]$(if ($script:media.Playing) { 0xE769 } else { 0xE768 })
+  $p = Get-MediaPos; $e = [double]$script:media.End; $dr = $null -ne $script:lkDrag -and $e -gt 0; if ($dr) { $p = $script:lkDrag * $e }; $tx = Format-Secs $p
   if ($dr -or $u.E.Text -ne $tx) { $u.E.Text = $tx; $u.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $u.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 }) }   # repaint once a second, not every tick
   if ($script:muMode -ne 2) { return }
   # lyrics: rebuilt when the song's lines change; the current line crisp and bright, the rest dim and softly blurred
@@ -3458,14 +3708,13 @@ function Update-LkCards {
   $u = $script:lkUi
   if ($u.timer -and $script:tm) { $u.timer.T.Text = $(if ($script:tm.Done) { 'Done' } else { Format-Timer (Get-TimerLeft) }); $u.timer.T.Opacity = $(if ($script:tm.Paused) { 0.55 } else { 1 }); $u.timer.PB.Visibility = $(if ($script:tm.Done) { 'Collapsed' } else { 'Visible' })
     $u.timer.P.Text = [string][char]$(if ($script:tm.Paused) { 0xE768 } else { 0xE769 }) }
-  if ($u.media) { $m = $u.media; $src = if ($script:mdCover) { $script:mdCover } else { $script:mdIcon }; if ($m.I.Source -ne $src) { $m.I.Source = $src }
+  if ($u.media) { $m = $u.media; $src = if ($script:media.Cover) { $script:media.Cover } else { $script:media.Icon }; if ($m.I.Source -ne $src) { $m.I.Source = $src }
     $m.Ot.T.Opacity = $(if ($script:lyOn) { 1 } else { 0.4 })
-    $m.Ti.Text = $script:mdTitle; $m.Ar.Text = $script:mdArtist; $m.P.Text = [string][char]$(if ($script:mdPlaying) { 0xE769 } else { 0xE768 })
-    # waveform: rebuilt only when play state flips (New-MediaWave starts or freezes its bars from mdPlaying)
-    if ($m.WP -ne [bool]$script:mdPlaying) { $m.WP = [bool]$script:mdPlaying; $m.W.Child = New-MediaWave (18 * $lkS) }
-    $p = Get-MediaPos; $e = [double]$script:mdEnd; if ($null -ne $script:lkDrag -and $e -gt 0) { $p = $script:lkDrag * $e }
-    $m.E.Text = Format-Secs $p; $m.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $m.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 })
-    $lt = if ($script:lyOn -and $script:lyLines) { Get-LyText (Get-LyIdx) } else { '' }; $m.L.Text = $lt; $m.L.Visibility = $(if ($lt) { 'Visible' } else { 'Collapsed' }) }
+    $m.Ti.Text = $script:media.Title; $m.Ar.Text = $script:media.Artist; $m.P.Text = [string][char]$(if ($script:media.Playing) { 0xE769 } else { 0xE768 })
+    # waveform: rebuilt only when play state flips (New-MediaWave starts or freezes its bars from media playing state)
+    if ($m.WP -ne [bool]$script:media.Playing) { $m.WP = [bool]$script:media.Playing; $m.W.Child = New-MediaWave (18 * $lkS) }
+    $p = Get-MediaPos; $e = [double]$script:media.End; if ($null -ne $script:lkDrag -and $e -gt 0) { $p = $script:lkDrag * $e }
+    $m.E.Text = Format-Secs $p; $m.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $m.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 }) }
   if ($u.ai) { $wa = Get-WorkingAgent; if ($wa) { $u.ai.E.Text = Format-Elapsed $wa.Since; $u.ai.T.Text = Get-AgentDoing $u.ai.N } }
   if ($u.rec -and $script:rec -and $script:recStart) { $u.rec.Big.Text = Format-Elapsed $script:recStart }
   if ($u.prog) { $t = Get-ProgTop; if ($t) { $u.prog.I.Source = $t.P.Icon; $u.prog.N.Text = $(if ($t.P.Name) { $t.P.Name } else { 'Working' })
@@ -3521,16 +3770,16 @@ function Sync-LkCards([switch]$Intro) {
   $start = if ($n -ge 4) { 0 } else { $n - 1 }
   if ($null -eq $script:lkV -or $Intro -or (($n -ge 4) -ne $script:lkWasStack)) { $script:lkV = $start; $script:lkT = $start; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShown = -1 }
   $script:lkWasStack = $n -ge 4; $script:lkOver = 0.0; $script:lkT = [math]::Min([double]$script:lkT, [double]($n - 1)); $script:lkV = [math]::Min([double]$script:lkV, [double]($n - 1)); $script:lkHidSeen = $null
-  $script:lkShown = -1; Place-LkCards
+  $script:lkShown = -1; Set-LockCardPositions
   $box.Opacity = 0; $box.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 1 220 $(if ($Intro) { 180 } else { 0 })))
   Update-LkCards
 }
-# Place-LkCards: $script:lkV counts cards. 0 = all folded in the stack at the bottom (newest in front, two more
+# Set-LockCardPositions: $script:lkV counts cards. 0 = all folded in the stack at the bottom (newest in front, two more
 # peeking below it); each wheel notch brings exactly one more card up out of the stack, so you can stop at 2.
 # Revealed cards sit above the stack, newest at the top. Cards keep their own shape: the ones behind are only
 # smaller and cut to the strip that peeks out (nothing squashed, nothing showing through the front card).
 # Past the last card the wheel scrolls the list.
-function Place-LkCards {
+function Set-LockCardPositions {
   $cs = $script:lkCards; if (-not $cs -or -not $cs.Count) { return }
   $v = [double]$script:lkV; if ([math]::Abs($v - $script:lkShown) -lt 0.002) { return }; $script:lkShown = $v
   $n = $cs.Count; $gap = 10.0 * $lkS; $pk = 10.0 * $lkS; $B = $script:lkHc - 4.0 * $lkS
@@ -3588,8 +3837,8 @@ Add-Frame {
   if ($null -ne $script:lkRaw -and $script:frameSw.ElapsedMilliseconds - $script:lkWheelAt -gt 140) {
     $script:lkRaw = $null; $script:lkT = [math]::Max(-1.0, [math]::Min([double]($script:lkCards.Count - 1) + [double]$script:lkOver, [double]$script:lkT)) }
   $d = $script:lkT - $script:lkV
-  if ([math]::Abs($d) -lt 0.003 -and [math]::Abs($script:lkVel) -lt 0.02) { $script:lkVel = 0.0; [void](Get-FrameDt 'lk' -Reset); if ($d -ne 0) { $script:lkV = $script:lkT; Place-LkCards }; return }
-  $script:lkV, $script:lkVel = Step-Spring $script:lkV $script:lkVel $script:lkT 18 (Get-FrameDt 'lk'); Place-LkCards } {
+  if ([math]::Abs($d) -lt 0.003 -and [math]::Abs($script:lkVel) -lt 0.02) { $script:lkVel = 0.0; [void](Get-FrameDt 'lk' -Reset); if ($d -ne 0) { $script:lkV = $script:lkT; Set-LockCardPositions }; return }
+  $script:lkV, $script:lkVel = Step-Spring $script:lkV $script:lkVel $script:lkT 18 (Get-FrameDt 'lk'); Set-LockCardPositions } {
   $script:lkCards -and $win.IsVisible -and -not $script:unlocking -and ($null -ne $script:lkRaw -or $script:lkT -ne $script:lkV -or [math]::Abs($script:lkVel) -ge 0.02) }
 # the wheel: down unfolds and then scrolls the list, up scrolls back and folds (like swiping on the iPhone)
 $win.Add_PreviewMouseWheel({ if (-not $win.IsVisible -or $script:unlocking -or -not $script:lkCards -or $script:lkCards.Count -lt 1) { return }
@@ -3603,44 +3852,47 @@ $win.Add_PreviewMouseWheel({ if (-not $win.IsVisible -or $script:unlocking -or -
   else { $script:lkRaw = $raw; $script:lkT = Get-Stretch $raw -1.0 $hi 0.6 }; Start-Frames })
 $lkTick = New-Object Windows.Threading.DispatcherTimer; $lkTick.Interval = [TimeSpan]::FromMilliseconds(250)
 $lkTick.Add_Tick({
-  if (-not $win.IsVisible -or $script:unlocking) { if ($script:muMode) { Set-MusicMode 0 }; if ($script:lkSig) { $script:lkSig = $null }; $script:lkV = $null; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShift = 0; $script:lkCards = $null; return }
+  if (-not $win.IsVisible -or $script:unlocking) { if ($script:muMode) { Set-MusicMode 0 -Snap }; if ($script:lkSig) { $script:lkSig = $null }; $script:lkV = $null; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShift = 0; $script:lkCards = $null; return }
   try { Sync-LkCards -Intro:(-not $script:lkSig)
     # the music stops = back to the lock screen
     $hasMd = [bool]$script:lkUi.media; if (-not $hasMd -and $script:muMode) { Set-MusicMode 0 }
     if ($script:muMode) { Update-Music }
-    # typing or a Face ID scan: the cards step back so the photo, name and box lead
-    # only the early-space clean scan hides the cards; scanning, matched and typing leave them fully visible
-    $dim = if ($script:clean -or $script:muMode) { 0 } else { 1 }
-    if ($dim -ne $script:lkDim) { $script:lkDim = $dim; $st = & $f Cards; $ease = New-Object SpringSettle
-      $st.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $st.Opacity $dim 320 0 $ease)); $st.IsHitTestVisible = $dim -gt 0
-      (& $f CardsMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim (& $f CardsMove).Y $(if ($dim -lt 1) { -8 * $lkS } else { 0 }) 320 0 $ease)) }
+    Set-LkDim
   } catch { Write-Log "lock cards: $_" }
 })
+# typing or a Face ID scan: the cards step back so the photo, name and box lead
+# only the early-space clean scan (and a full-screen music view) hides the cards; scanning, matched and typing leave them fully visible
+function Set-LkDim([int]$ms = 320, [int]$delay = 0) {
+  $dim = if ($script:clean -or $script:muMode) { 0 } else { 1 }
+  if ($dim -ne $script:lkDim) { $script:lkDim = $dim; $st = & $f Cards; $ease = New-Object SpringSettle
+    $st.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $st.Opacity $dim $ms $delay $ease)); $st.IsHitTestVisible = $dim -gt 0
+    (& $f CardsMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim (& $f CardsMove).Y $(if ($dim -lt 1) { -8 * $lkS } else { 0 }) $ms $delay $ease)) }
+}
 $lkTick.Start()
 # ----- swipe to choose which ongoing activity sits in the centre -----
 function Select-Ongoing([string]$k, [int]$dir = 1) {
-  $order = @(Get-OngoingOrder); if ($order.Count -lt 2 -or -not ($order -contains $k) -or $order[0] -eq $k) { return }
+  $order = @(Update-OngoingOrder); if ($order.Count -lt 2 -or -not ($order -contains $k) -or $order[0] -eq $k) { return }
   $script:pinned = $k; $script:swipeDir = $dir; Write-Log "swipe: $k to the centre"
-  if ($script:actOpen -and -not ($script:actKind -in 'media', 'prog', 'timer' -or $script:actKind -like 'ai-work-*')) { return }   # a flash is up: applies when it ends
+  if ($script:activity.Open -and -not ($script:activity.Kind -in 'media', 'prog', 'timer' -or $script:activity.Kind -like 'ai-work-*')) { return }   # a flash is up: applies when it ends
   Refresh-Ongoing -Swipe
 }
 function Step-Ongoing([int]$dir) {
-  $order = @(Get-OngoingOrder); if ($order.Count -lt 2) { return }
+  $order = @(Update-OngoingOrder); if ($order.Count -lt 2) { return }
   # step round the unpinned order, so with 3+ activities every one gets its turn (pinning alone bounced between two)
-  $pin = $script:pinned; $script:pinned = $null; $base = @(Get-OngoingOrder | Where-Object { $_ -ne 'rec' }); $script:pinned = $pin
+  $pin = $script:pinned; $script:pinned = $null; $base = @(Update-OngoingOrder | Where-Object { $_ -ne 'rec' }); $script:pinned = $pin
   if ($base.Count -lt 2) { return }
   $i = [array]::IndexOf($base, $order[0]); Select-Ongoing $base[(($i + $dir) % $base.Count + $base.Count) % $base.Count] $dir
 }
 $script:wheelAt = Get-Date
 $onWheel = { param($sender, $e)
-  if ($script:actKind -eq 'timer-set') {   # setting a timer: each notch of the wheel is a minute
+  if ($script:activity.Kind -eq 'timer-set') {   # setting a timer: each notch of the wheel is a minute
     $script:tmWh += $e.Delta; $n = [math]::Truncate($script:tmWh / 120); if ($n) { $script:tmWh -= $n * 120; Set-TimerSetMin ($script:tmSetMin - $n) }; return }   # wheel down = more, like dragging left
-  $mdHoverT.Stop(); if ($script:mdHover) { $mdHoverT.Start() }   # swiping doesn't open the player; resting again does
+  $mdHoverT.Stop(); if ($script:media.Hover) { $mdHoverT.Start() }   # swiping doesn't open the player; resting again does
   if (((Get-Date) - $script:wheelAt).TotalMilliseconds -lt 280) { return }; $script:wheelAt = Get-Date
   # scrolling on "Done": it pops out as the tick ball and the ongoing activity takes the centre
-  if ($script:actKind -like 'ai-done-*' -and $script:doneUntil) { $o = @(Get-OngoingOrder) | Where-Object { $_ -ne 'rec' } | Select-Object -First 1
+  if ($script:activity.Kind -like 'ai-done-*' -and $script:doneUntil) { $o = @(Update-OngoingOrder) | Where-Object { $_ -ne 'rec' } | Select-Object -First 1
     if ($o) { $script:swipeDir = $(if ($e.Delta -lt 0) { 1 } else { -1 })
-      if ($o -eq 'ai') { Show-AgentWorking (Get-WorkingAgent) } elseif ($o -eq 'prog') { Show-Progress } elseif ($o -eq 'timer') { Show-Timer } else { Show-Media $script:mdIcon } }
+      if ($o -eq 'ai') { Show-AgentWorking (Get-WorkingAgent) } elseif ($o -eq 'prog') { Show-Progress } elseif ($o -eq 'timer') { Show-Timer } else { Show-Media $script:media.Icon } }
     return }
   Step-Ongoing $(if ($e.Delta -lt 0) { 1 } else { -1 }) }
 $actWin.Add_MouseWheel($onWheel); $recWin.Add_MouseWheel($onWheel)
@@ -3656,7 +3908,7 @@ function Expand-Ongoing([string]$k, [string]$ball) {
   $out = New-Object SpringSettle
   $actBody.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $actBody.Opacity 0 120 0 $out))   # 1. the pill's content fades
   # 2. every side ball merges into the pill (left: liquid bridge + ripple, right: sinks in), so it opens as one island
-  if ($script:lb.On) { Set-LBall 0 $false }; $script:actLeft = $false
+  if ($script:lb.On) { Set-LBall 0 $false }; $script:activity.Left = $false
   Set-LBall2 $null $null 0
   $script:expK = $k; $script:expWait = 0
   $script:expT = New-Object Windows.Threading.DispatcherTimer; $script:expT.Interval = [TimeSpan]::FromMilliseconds(40)
@@ -3666,7 +3918,7 @@ function Expand-Ongoing([string]$k, [string]$ball) {
     $script:expT.Stop()
     $pause = New-Object Windows.Threading.DispatcherTimer; $pause.Interval = [TimeSpan]::FromMilliseconds(20)
     $pause.Add_Tick({ $this.Stop(); $k = $script:expK                                                           # 3. springs open into it
-      if (-not (@(Get-OngoingOrder) -contains $k)) { Refresh-Ongoing; return }   # it ended meanwhile
+      if (-not (@(Update-OngoingOrder) -contains $k)) { Refresh-Ongoing; return }   # it ended meanwhile
       # Show-Activity crossfades the new content in. AI has no big view: its pill takes the centre
       # (called directly: Refresh-Ongoing does nothing while the player or big timer is open)
       switch ($k) { 'media' { Show-MediaPlayer } 'timer' { Show-TimerX } 'prog' { Show-ProgressDetailNow }
@@ -3676,19 +3928,25 @@ function Expand-Ongoing([string]$k, [string]$ball) {
   $script:expT.Start()
 }
 (& $af NBall).Add_MouseLeftButtonDown({ if ($_.ClickCount -eq 2 -and $script:nTick) { $_.Handled = $true; Dismiss-AgentDone } })   # double-click the tick ball: dismissed
-(& $af NBall).Add_MouseLeftButtonUp({ if ($script:nPersist) { $o = @(Get-OngoingOrder); if ($o.Count -gt 1) { Select-Ongoing $o[1] 1 } } })
+(& $af NBall).Add_MouseLeftButtonUp({ if ($script:nPersist) { $o = @(Update-OngoingOrder); if ($o.Count -gt 1) { Select-Ongoing $o[1] 1 } } })
 # ----- WacOS-style activities: icon on the left, text or a bar on the right, a little wider than the notch -----
-# one row: icon pops in with a spring, right side fades in; refs kept in $script:actIcon / $script:actRight
+# one row: icon pops in with a spring, right side fades in; refs kept in $script:activity.Icon / $script:activity.Right
 function New-ActRow($b, [string]$glyph, [string]$color, $right) {
   $g = New-Object Windows.Controls.Grid; $g.Margin = New-Object Windows.Thickness ($islH * 0.5), 0, ($islH * 0.5), 0
   $i = New-Object Windows.Controls.TextBlock; $i.FontFamily = $actIconFont; $i.Text = $glyph; $i.FontSize = $islH * 0.44
   $i.Foreground = New-Brush $color; $i.HorizontalAlignment = 'Left'; $i.VerticalAlignment = 'Center'
   $i.RenderTransformOrigin = New-Object Windows.Point 0.5, 0.5; $sc = New-Object Windows.Media.ScaleTransform; $i.RenderTransform = $sc
   $right.HorizontalAlignment = 'Right'; $right.VerticalAlignment = 'Center'
+  if ($script:activity.Big) {   # tall HUD pill: icon and label sized to its height, same inset both ends
+    $g.Margin = New-Object Windows.Thickness ($cardH * 0.36), 0, ($cardH * 0.36), 0; $i.FontSize = $cardH * 0.42
+    if ($right -is [Windows.Controls.TextBlock]) { $right.FontSize = $cardH * 0.3; $right.TextTrimming = 'CharacterEllipsis'; $right.MaxWidth = $script:activity.BigW - $cardH * 1.3 }
+    else {   # label + dots / keypad: shrink to fit beside the icon instead of running over it
+      $vb = New-Object Windows.Controls.Viewbox; $vb.StretchDirection = 'DownOnly'; $vb.MaxWidth = $script:activity.BigW - $cardH * 1.35; $vb.Height = $cardH * 0.5
+      $vb.HorizontalAlignment = 'Right'; $vb.VerticalAlignment = 'Center'; $vb.Child = $right; $right = $vb } }
   [void]$g.Children.Add($i); [void]$g.Children.Add($right); [void]$b.Children.Add($g)
   $sp = New-Object Spring
   foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $sc.BeginAnimation($p, (New-Keys @(@(0,0.4), @(120,0.4), @(560,1,$sp)))) }
-  $script:actIcon = $i; $script:actRight = $right
+  $script:activity.Icon = $i; $script:activity.Right = $right
 }
 function New-ActText([string]$t, [string]$color) {
   $x = New-Object Windows.Controls.TextBlock; $x.Text = $t; $x.FontFamily = $actTextFont; $x.FontSize = $islH * 0.42; $x.FontWeight = 'SemiBold'   # ~13 px on a 30 px island (macOS body text)
@@ -3737,9 +3995,9 @@ function Show-NumLock([bool]$on) { if (-not (On 'keyboard')) { return }
 # ----- drag files onto the notch: it opens into a drop zone, a drop sends them with Quick Share -----
 $qsExe = Join-Path $env:ProgramFiles 'Google\NearbyShare\nearby_share.exe'   # takes file paths on its command line
 function Show-DropZone {
-  if ($script:actKind -eq 'drop') { return }
+  if ($script:activity.Kind -eq 'drop') { return }
   Write-Log 'drop: zone open'
-  if (-not $script:qsIcon) { $script:qsIcon = try { [WinL]::BigIcon($qsExe) } catch { $null } }   # from the exe: Quick Share may not be running
+  if (-not $script:qsIcon) { $script:qsIcon = try { [WinWindow]::BigIcon($qsExe) } catch { $null } }   # from the exe: Quick Share may not be running
   Show-Activity 'drop' ($islWA * 1.5) ($islH * 3.1) {
     param($b)
     $p = $islH * 0.4
@@ -3768,7 +4026,7 @@ function Send-QuickShare([string[]]$files) {
     [Windows.Media.RenderOptions]::SetBitmapScalingMode($i, 'HighQuality')
     $txt = if ($script:dzN -gt 1) { "Sharing $($script:dzN) files" } else { 'Sharing' }
     New-ActRow $b '' '#FFFFFF' (New-ActText $txt '#FFFFFF')
-    $script:actIcon.Visibility = 'Collapsed'; $i.HorizontalAlignment = 'Left'; $i.VerticalAlignment = 'Center'
+    $script:activity.Icon.Visibility = 'Collapsed'; $i.HorizontalAlignment = 'Left'; $i.VerticalAlignment = 'Center'
     $i.Margin = New-Object Windows.Thickness ($islH * 0.45), 0, 0, 0; $i.RenderTransformOrigin = New-Object Windows.Point 0.5, 0.5
     $sc = New-Object Windows.Media.ScaleTransform; $i.RenderTransform = $sc; $sp = New-Object Spring
     foreach ($pp in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $sc.BeginAnimation($pp, (New-Keys @(@(0,1.5), @(500,1,$sp)))) }
@@ -3778,7 +4036,7 @@ function Send-QuickShare([string[]]$files) {
   try { Start-Process $qsExe -ArgumentList (@($files | ForEach-Object { "`"$_`"" }) -join ' ') } catch { Write-Log "drop: quick share failed: $_" }
 }
 $dzLeave = New-Object Windows.Threading.DispatcherTimer; $dzLeave.Interval = [TimeSpan]::FromMilliseconds(220)
-$dzLeave.Add_Tick({ $dzLeave.Stop(); if ($script:actKind -eq 'drop') { Close-Activity } })
+$dzLeave.Add_Tick({ $dzLeave.Stop(); if ($script:activity.Kind -eq 'drop') { Close-Activity } })
 $qsHas = Test-Path $qsExe
 $dzFiles = { param($e) $qsHas -and (On 'notch') -and $e.Data.GetDataPresent([Windows.DataFormats]::FileDrop) }
 $actWin.AllowDrop = $true
@@ -3793,9 +4051,9 @@ $actWin.Add_Drop({ param($s, $e) $dzLeave.Stop(); $e.Handled = $true
 function Show-Volume([bool]$mu, [double]$v) { Show-Level 'volume' $(if ($mu -or $v -le 0) { [string][char]0xE74F } else { [string][char]0xE767 }) $(if ($mu) { 0 } else { $v }) }
 function Show-Level([string]$kind, [string]$glyph, [double]$v) { if (-not (On 'volume')) { return };
   if ($win.IsVisible) { return }
-  $v = [math]::Max([double]0, [math]::Min([double]1, $v)); $barW = $islWA * 0.6
+  $v = [math]::Max([double]0, [math]::Min([double]1, $v)); $barW = if ($isIsland) { $islH * 1.6 * 3.4 * 0.62 } else { $islWA * 0.6 }   # notch keeps its slim bar; ~62% of the MacBook-style HUD pill Show-Activity sizes it to
   $script:lvGlyph = $glyph; $script:lvBarW = $barW
-  $fresh = -not ($script:actOpen -and $script:actKind -eq $kind)
+  $fresh = -not ($script:activity.Open -and $script:activity.Kind -eq $kind)
   Show-Activity $kind ($islWA * 1.27) $islH {
     param($b)
     $bar = New-Object Windows.Controls.Grid; $bar.Width = $script:lvBarW; $bar.Height = $islH * 0.14
@@ -3806,7 +4064,7 @@ function Show-Level([string]$kind, [string]$glyph, [double]$v) { if (-not (On 'v
     [void]$bar.Children.Add($tr); [void]$bar.Children.Add($fl); $script:lvFill = $fl; $script:lvBar = $bar
     New-ActRow $b $script:lvGlyph '#FFFFFF' $bar } 1500
   try {
-  $script:actIcon.Text = $glyph
+  $script:activity.Icon.Text = $glyph; if ($isIsland) { $script:activity.Icon.FontSize = $islH * 0.6 }   # bigger icon for the taller island HUD
   $sp = New-Object Spring
   $fs = $script:lvFill.RenderTransform
   $qk = New-Object SpringSettle
@@ -3823,20 +4081,20 @@ function Show-Level([string]$kind, [string]$glyph, [double]$v) { if (-not (On 'v
 # (the window is already shown for the idle notch, so this runs now instead of on SourceInitialized)
 & {
   $h = (New-Object Windows.Interop.WindowInteropHelper $actWin).Handle
-  if ([WinL]::ClipListen($h)) {
+  if ([WinWindow]::ClipListen($h)) {
     $src = [Windows.Interop.HwndSource]::FromHwnd($h)
     $src.AddHook([Windows.Interop.HwndSourceHook]{ param($hw, $msg, $wp, $lp, [ref]$hd)
       if ($msg -eq 0x031D) { $script:clipAt = Get-Date }; [IntPtr]::Zero })
   }
 }
-# Check-Clip: runs ~250 ms after a clipboard change. Works out what was copied (file, screenshot,
+# Test-Clip: runs ~250 ms after a clipboard change. Works out what was copied (file, screenshot,
 # image, text) and from which app, then shows the matching "Copied" pill.
-function Check-Clip {
+function Test-Clip {
   if ($script:quiet -or -not $script:clipAt -or ((Get-Date) - $script:clipAt).TotalMilliseconds -lt 250) { return }
   $script:clipAt = $null
   if (((Get-Date) - $script:startedAt).TotalSeconds -lt 5) { return }
   try {
-    $owner = [WinL]::ClipOwner()
+    $owner = [WinWindow]::ClipOwner()
     $kind = if ([Windows.Clipboard]::ContainsFileDropList()) { 'file' }
             elseif ([Windows.Clipboard]::ContainsImage() -and $owner -match 'WacOSScreenshot|ScreenClipping|SnippingTool|ShareX|Greenshot|explorer') { 'screenshot' }
             elseif ([Windows.Clipboard]::ContainsImage() -or [Windows.Clipboard]::ContainsText()) { 'text' } else { $null }
@@ -3844,18 +4102,18 @@ function Check-Clip {
   } catch { Write-Log "clipboard read: $_" }
 }
 $script:startedAt = Get-Date
-[WinL]::WatchBrightness()
+[WinDisplay]::WatchBrightness()
 # volume: Windows' change event, checked every frame-ish (16 ms) so the bar follows the real level with no lag
-$script:volWatch = [WinL]::WatchVolume(); Write-Log "volume event: $($script:volWatch)"
+$script:volWatch = [WinAudio]::WatchVolume(); Write-Log "volume event: $($script:volWatch)"
 $volTimer = New-Object Windows.Threading.DispatcherTimer; $volTimer.Interval = [TimeSpan]::FromMilliseconds(16)
 # 16 ms only right after a change (slider drags); 60 ms while quiet, so idle costs ~4x less
 $script:volQuiet = 0
 $volTimer.Add_Tick({
-  if (-not [WinL]::VolChanged) { if (++$script:volQuiet -eq 60) { $volTimer.Interval = [TimeSpan]::FromMilliseconds(60) }; return }
+  if (-not [WinAudio]::VolChanged) { if (++$script:volQuiet -eq 60) { $volTimer.Interval = [TimeSpan]::FromMilliseconds(60) }; return }
   if ($script:volQuiet -ge 60) { $volTimer.Interval = [TimeSpan]::FromMilliseconds(16) }; $script:volQuiet = 0
-  [WinL]::VolChanged = $false
+  [WinAudio]::VolChanged = $false
   if ($script:fsHidden) { return }
-  $mu = [WinL]::VolMuted; $v = [double][WinL]::VolLevel
+  $mu = [WinAudio]::VolMuted; $v = [double][WinAudio]::VolLevel
   # the lock player's own volume row shows the level: no notch pill (its window would take the slider's mouse capture)
   if ($script:lkVolT -and $script:lkVolT.IsEnabled) { $script:lastMute = $mu; return }
   if ($null -ne $script:lastMute -and $mu -ne $script:lastMute) { $script:lastMute = $mu; Show-Silent $mu; return }
@@ -3863,7 +4121,7 @@ $volTimer.Add_Tick({
   Show-Volume $mu $v
 })
 if ($script:volWatch) { $volTimer.Start() }
-try { $mu0 = $false; [void][WinL]::Volume([ref]$mu0); $script:lastMute = $mu0 } catch { Write-Log "volume: first read failed: $_" }
+try { $mu0 = $false; $v0 = [single]0; if ([WinAudio]::TryGetVolume([ref]$v0, [ref]$mu0)) { $script:lastMute = $mu0 } else { Write-Log 'volume: first read failed' } } catch { Write-Log "volume: first read failed: $_" }
 # WinRT async helper (shared by now playing, Bluetooth and notifications): start a call, poll its Task later
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $script:asTaskM = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
@@ -3875,7 +4133,7 @@ function Get-AppIcon([string]$aumid) {
     $name = [IO.Path]::GetFileNameWithoutExtension(($aumid -split '!')[0])
     $proc = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1
     if ($proc) {
-      $big = try { [WinL]::BigIcon($proc.Path) } catch { $null }; if ($big) { return $big }
+      $big = try { [WinWindow]::BigIcon($proc.Path) } catch { $null }; if ($big) { return $big }
       $ico = [Drawing.Icon]::ExtractAssociatedIcon($proc.Path)
       $bs = [Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($ico.Handle, [Windows.Int32Rect]::Empty, [Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
       $bs.Freeze(); return $bs
@@ -3886,7 +4144,7 @@ function Get-AppIcon([string]$aumid) {
 # hover the now-playing pill: it grows into a small player (title, artist, previous / play-pause / next)
 function Invoke-Media([string]$what) {
   try {
-    $ses = $script:mdSes; if (-not $ses) { return }
+    $ses = $script:media.Ses; if (-not $ses) { return }
     switch ($what) { 'toggle' { [void]$ses.TryTogglePlayPauseAsync() } 'next' { [void]$ses.TrySkipNextAsync() } 'prev' { [void]$ses.TrySkipPreviousAsync() } }
     Write-Log "media: $what"
   } catch { Write-Log "media control: $_" }
@@ -3901,21 +4159,21 @@ function New-MediaButton([string]$glyph, [string]$what, [double]$size) {
   $t.Add_MouseLeftButtonUp({
     $sp = New-Object Spring; foreach ($pp in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $this.RenderTransform.BeginAnimation($pp, (New-Keys @(@(0,0.8), @(320,1.18,$sp)))) }
     Invoke-Media $this.Tag
-    if ($this.Tag -eq 'toggle') { $script:mdPlaying = -not $script:mdPlaying; $this.Text = $(if ($script:mdPlaying) { [string][char]0xE769 } else { [string][char]0xE768 }) }
+    if ($this.Tag -eq 'toggle') { $script:media.Playing = -not $script:media.Playing; $this.Text = $(if ($script:media.Playing) { [string][char]0xE769 } else { [string][char]0xE768 }) }
   })
   $t
 }
 # album cover (or the app icon) in a rounded square
-function New-CoverBox([double]$size, [double]$radius) {
+function New-CoverBox([double]$size, [double]$radius, $mediaState = $script:media) {
   $bx = New-Object Windows.Controls.Border; $bx.Width = $size; $bx.Height = $size; $bx.CornerRadius = New-Object Windows.CornerRadius $radius
-  $src = if ($script:mdCover) { $script:mdCover } else { $script:mdIcon }
-  if ($src) { $ib = New-Object Windows.Media.ImageBrush $src; $ib.Stretch = $(if ($script:mdCover) { 'UniformToFill' } else { 'Uniform' }); $bx.Background = $ib }
+  $src = if ($mediaState.Cover) { $mediaState.Cover } else { $mediaState.Icon }
+  if ($src) { $ib = New-Object Windows.Media.ImageBrush $src; $ib.Stretch = $(if ($mediaState.Cover) { 'UniformToFill' } else { 'Uniform' }); $bx.Background = $ib }
   else { $bx.Background = New-Brush '#2C2C30'; $g = New-Object Windows.Controls.TextBlock; $g.FontFamily = $actIconFont; $g.Text = [string][char]0xE8D6; $g.FontSize = $size * 0.45
     $g.Foreground = New-Brush '#99FFFFFF'; $g.HorizontalAlignment = 'Center'; $g.VerticalAlignment = 'Center'; $bx.Child = $g }
   [Windows.Media.RenderOptions]::SetBitmapScalingMode($bx, 'HighQuality'); Set-Squircle $bx; $bx
 }
 # live playback position (s): the last timeline reading moved on by the time since, while playing
-function Get-MediaPos { if (-not $script:mdEnd) { return 0 }; $p = $script:mdPos + $(if ($script:mdPlaying -and $script:mdPosAt) { ((Get-Date) - $script:mdPosAt).TotalSeconds } else { 0 }); [math]::Min($script:mdEnd, [math]::Max(0, $p)) }
+function Get-MediaPos { if (-not $script:media.End) { return 0 }; $p = $script:media.Pos + $(if ($script:media.Playing -and $script:media.PosAt) { ((Get-Date) - $script:media.PosAt).TotalSeconds } else { 0 }); [math]::Min($script:media.End, [math]::Max(0, $p)) }
 function Format-Secs([double]$s) { '{0}:{1:00}' -f [math]::Floor($s / 60), [math]::Floor($s % 60) }
 # expanded player (Apple Music style): cover, title / artist and a live waveform; elapsed, progress bar, remaining;
 # previous, play/pause, next and the output button. Concentric: padding $xpP, the cover's corners follow the pill's.
@@ -3933,8 +4191,8 @@ function Show-MediaPlayer { if (-not (On 'media')) { return };
     $cv.RenderTransformOrigin = New-Object Windows.Point 0.5, 0.5; $cs = New-Object Windows.Media.ScaleTransform; $cv.RenderTransform = $cs
     foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $cs.BeginAnimation($p, (New-Keys @(@(0,0.7), @(80,0.7), @(560,1,(New-Object Spring))))) }
     $tx = New-Object Windows.Controls.StackPanel; $tx.VerticalAlignment = 'Center'; $tx.Margin = New-Object Windows.Thickness ($islH * 0.4), 0, ($islH * 0.3), 0
-    $t1 = New-ActText $(if ($script:mdTitle) { $script:mdTitle } else { 'Now playing' }) '#FFFFFF'; $t1.TextTrimming = 'CharacterEllipsis'; $t1.FontSize = $islH * 0.46
-    $t2 = New-ActText $(if ($script:mdArtist) { $script:mdArtist } else { '' }) '#8CFFFFFF'; $t2.FontSize = $islH * 0.42; $t2.FontWeight = 'Medium'; $t2.TextTrimming = 'CharacterEllipsis'
+    $t1 = New-ActText $(if ($script:media.Title) { $script:media.Title } else { 'Now playing' }) '#FFFFFF'; $t1.TextTrimming = 'CharacterEllipsis'; $t1.FontSize = $islH * 0.46
+    $t2 = New-ActText $(if ($script:media.Artist) { $script:media.Artist } else { '' }) '#8CFFFFFF'; $t2.FontSize = $islH * 0.42; $t2.FontWeight = 'Medium'; $t2.TextTrimming = 'CharacterEllipsis'
     [void]$tx.Children.Add($t1); [void]$tx.Children.Add($t2)
     $eq = New-MediaWave ($islH * 0.36); $eq.VerticalAlignment = 'Top'; $eq.Margin = New-Object Windows.Thickness 0, ($islH * 0.2), 0, 0
     [Windows.Controls.Grid]::SetColumn($tx, 1); [Windows.Controls.Grid]::SetColumn($eq, 2)
@@ -3955,7 +4213,7 @@ function Show-MediaPlayer { if (-not (On 'media')) { return };
     $hit.Add_MouseLeftButtonDown({ $_.Handled = $true; [void]$this.CaptureMouse(); Set-SeekDrag $this $_ $true })
     $hit.Add_MouseMove({ if ($script:mpDrag -ne $null -and $this.IsMouseCaptured) { Set-SeekDrag $this $_ $false } })
     $hit.Add_MouseLeftButtonUp({ $_.Handled = $true; if ($this.IsMouseCaptured) { $this.ReleaseMouseCapture() }; End-SeekDrag })
-    $hit.Add_MouseWheel({ $_.Handled = $true; $e = [double]$script:mdEnd; if ($e -le 0) { return }
+    $hit.Add_MouseWheel({ $_.Handled = $true; $e = [double]$script:media.End; if ($e -le 0) { return }
       Seek-Media ([math]::Max(0.0, [math]::Min($e, (Get-MediaPos) + $(if ($_.Delta -gt 0) { 5.0 } else { -5.0 })))) })
     [void]$pr.Children.Add($te); [void]$pr.Children.Add($hit); [void]$pr.Children.Add($tr)
     $script:mpUi = @{ E = $te; R = $tr; F = $fs; T = $track }; Update-MediaPos
@@ -3963,7 +4221,7 @@ function Show-MediaPlayer { if (-not (On 'media')) { return };
     $cr = New-Object Windows.Controls.Grid
     $ctl = New-Object Windows.Controls.StackPanel; $ctl.Orientation = 'Horizontal'; $ctl.HorizontalAlignment = 'Center'; $ctl.VerticalAlignment = 'Center'
     [void]$ctl.Children.Add((New-MediaButton ([string][char]0xE892) 'prev' ($islH * 0.5)))
-    [void]$ctl.Children.Add((New-MediaButton $(if ($script:mdPlaying) { [string][char]0xE769 } else { [string][char]0xE768 }) 'toggle' ($islH * 0.66)))
+    [void]$ctl.Children.Add((New-MediaButton $(if ($script:media.Playing) { [string][char]0xE769 } else { [string][char]0xE768 }) 'toggle' ($islH * 0.66)))
     [void]$ctl.Children.Add((New-MediaButton ([string][char]0xE893) 'next' ($islH * 0.5)))
     $outB = New-Object Windows.Controls.TextBlock; $outB.FontFamily = $actIconFont; $outB.Text = [string][char]0xE7F5; $outB.FontSize = $islH * 0.46
     $outB.Foreground = New-Brush '#B3FFFFFF'; $outB.HorizontalAlignment = 'Right'; $outB.VerticalAlignment = 'Center'; $outB.ToolTip = 'Sound output'; $outB.Cursor = 'Hand'
@@ -4002,14 +4260,14 @@ function New-MediaWave([double]$h) {
     $r = New-Object Windows.Controls.Border; $r.Width = $h * 0.16; $r.Margin = New-Object Windows.Thickness ($h * 0.07), 0, ($h * 0.07), 0
     $r.CornerRadius = New-Object Windows.CornerRadius ($h * 0.08); $r.Background = New-Brush '#D0D0D8'; $r.VerticalAlignment = 'Center'
     $a = New-Anim ($h * 0.22) $h $ms ($k * 60) $soft; $a.AutoReverse = $true; $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
-    if (-not $script:mdPlaying) { $r.Height = $h * 0.22 } else { $r.BeginAnimation([Windows.FrameworkElement]::HeightProperty, $a) }; [void]$eq.Children.Add($r); $k++
+    if (-not $script:media.Playing) { $r.Height = $h * 0.22 } else { $r.BeginAnimation([Windows.FrameworkElement]::HeightProperty, $a) }; [void]$eq.Children.Add($r); $k++
   }
   $eq
 }
 function Seek-Media([double]$sec) {
-  try { $ses = $script:mdSes; if (-not $ses) { return }
+  try { $ses = $script:media.Ses; if (-not $ses) { return }
     [void]$ses.TryChangePlaybackPositionAsync([long]($sec * 10000000))   # 100-ns ticks
-    $script:mdPos = $sec; $script:mdPosAt = Get-Date; Update-MediaPos; Write-Log ("media: seek {0:N0} s" -f $sec)
+    $script:media.Pos = $sec; $script:media.PosAt = Get-Date; Update-MediaPos; Write-Log ("media: seek {0:N0} s" -f $sec)
   } catch { Write-Log "media seek: $_" }
 }
 function Set-SeekDrag($el, $ev, [bool]$start) {
@@ -4023,50 +4281,50 @@ function End-SeekDrag {
   if ($null -eq $script:mpDrag) { return }; $fr = $script:mpDrag; $script:mpDrag = $null
   if ($script:mpUi -and $script:mpUi.T) { $sp = New-Object Spring
     $script:mpUi.T.BeginAnimation([Windows.FrameworkElement]::HeightProperty, (New-Keys @(@(0,$script:mpUi.T.ActualHeight), @(320,($islH * 0.17),$sp)))) }
-  if ([double]$script:mdEnd -gt 0) { Seek-Media ($fr * [double]$script:mdEnd) }
+  if ([double]$script:media.End -gt 0) { Seek-Media ($fr * [double]$script:media.End) }
 }
 function Update-MediaPos {
   $u = $script:mpUi; if (-not $u) { return }
-  $p = Get-MediaPos; $e = [double]$script:mdEnd
+  $p = Get-MediaPos; $e = [double]$script:media.End
   if ($null -ne $script:mpDrag -and $e -gt 0) { $p = $script:mpDrag * $e }   # dragging: show where you'll land
   $u.E.Text = Format-Secs $p; $u.R.Text = '-' + (Format-Secs ([math]::Max(0, $e - $p))); $u.F.ScaleX = $(if ($e -gt 0) { $p / $e } else { 0 })
 }
 $mpTick = New-Object Windows.Threading.DispatcherTimer; $mpTick.Interval = [TimeSpan]::FromMilliseconds(100)
 # runs only with a song on screen or a lyrics download pending; Show-Activity and the lyrics fetch start it again
-$mpTick.Add_Tick({ if ($script:actKind -eq 'media-x') { Update-MediaPos } else { $script:mpUi = $null }; Update-Lyrics
-  if ($script:actKind -notin 'media', 'media-x' -and -not $script:lyTask) { $mpTick.Stop() } }); $mpTick.Start()
+$mpTick.Add_Tick({ if ($script:activity.Kind -eq 'media-x') { Update-MediaPos } else { $script:mpUi = $null }; Update-Lyrics
+  if ($script:activity.Kind -notin 'media', 'media-x' -and -not $script:lyTask) { $mpTick.Stop() } }); $mpTick.Start()
 # hover in -> player; hover out (a moment later) -> back to the compact now-playing pill
 $mdHoverT = New-Object Windows.Threading.DispatcherTimer; $mdHoverT.Interval = [TimeSpan]::FromMilliseconds(1000)
-$mdHoverT.Add_Tick({ $mdHoverT.Stop(); if (-not $script:mdHover) { return }; if ($script:actKind -eq 'media') { Show-MediaPlayer } elseif ($script:actKind -eq 'prog') { Show-ProgressDetail } elseif ($script:actKind -eq 'timer') { Show-TimerX } elseif ($script:actKind -like 'kbl-[1-6]') { Show-KbPanel } })
-$actPill.Add_MouseEnter({ $script:mdHover = $true; if ($script:actKind -in 'media', 'prog', 'timer' -or $script:actKind -like 'kbl-[1-6]') { $mdHoverT.Stop(); $mdHoverT.Start() } })   # rest 1 s to open the player
+$mdHoverT.Add_Tick({ $mdHoverT.Stop(); if (-not $script:media.Hover) { return }; if ($script:activity.Kind -eq 'media') { Show-MediaPlayer } elseif ($script:activity.Kind -eq 'prog') { Show-ProgressDetail } elseif ($script:activity.Kind -eq 'timer') { Show-TimerX } elseif ($script:activity.Kind -like 'kbl-[1-6]') { Show-KbPanel } })
+$actPill.Add_MouseEnter({ $script:media.Hover = $true; if ($script:activity.Kind -in 'media', 'prog', 'timer' -or $script:activity.Kind -like 'kbl-[1-6]') { $mdHoverT.Stop(); $mdHoverT.Start() } })   # rest 1 s to open the player
 # click: jump to the app behind the activity (agent > its app, download > its browser, Quick Share > Quick Share)
 $agentApps = @{ claude = 'claude', 'WindowsTerminal', 'Code', 'Cursor'; claudeapp = , 'claude'; gemini = 'WindowsTerminal', 'Code'; antigravity = 'Antigravity', 'antigravity' }
 function Open-ActivitySource {
-  $k = $script:actKind
+  $k = $script:activity.Kind
   if ($k -like 'ai-*') {
     $n = if ($k -like 'ai-work-*' -and $script:aiWa) { $script:aiWa.Name } else { $script:aiAn }
-    if ($agentApps[$n]) { [void][WinL]::FocusApp([string[]]$agentApps[$n]) }; return $true
+    if ($agentApps[$n]) { [void][WinWindow]::FocusApp([string[]]$agentApps[$n]) }; return $true
   }
   if ($k -in 'prog', 'prog-x') {
     $top = Get-ProgTop; if (-not $top) { return $false }
-    if ($top.P.Kind -eq 'dl') { [void][WinL]::FocusApp([string[]]@($top.P.Br)); return $true }
-    if ($top.P.Kind -eq 'qs') { if (-not [WinL]::FocusApp([string[]]@('nearby_share')) -and (Test-Path $qsExe)) { Start-Process $qsExe }; return $true }
+    if ($top.P.Kind -eq 'dl') { [void][WinWindow]::FocusApp([string[]]@($top.P.Br)); return $true }
+    if ($top.P.Kind -eq 'qs') { if (-not [WinWindow]::FocusApp([string[]]@('nearby_share')) -and (Test-Path $qsExe)) { Start-Process $qsExe }; return $true }
   }
   $false
 }
 # one click on "Done" waits out a possible double-click before it opens
 $doneClickT = New-Object Windows.Threading.DispatcherTimer; $doneClickT.Interval = [TimeSpan]::FromMilliseconds(400)
-$doneClickT.Add_Tick({ $doneClickT.Stop(); if ($script:actKind -like 'ai-done-*' -and (Test-AgentDone)) { Show-AgentDoneX } })
+$doneClickT.Add_Tick({ $doneClickT.Stop(); if ($script:activity.Kind -like 'ai-done-*' -and (Test-AgentDone)) { Show-AgentDoneX } })
 $actPill.Add_MouseLeftButtonDown({ if ($_.ClickCount -ne 2) { return }
-  if ($script:actKind -in 'media', 'media-x') { Open-MediaApp }   # double-click the music pill: the player app
-  elseif ($script:actKind -like 'ai-done-*' -and (Test-AgentDone)) { $script:skipUp = $true; Dismiss-AgentDone } })   # double-click "Done": dismissed
+  if ($script:activity.Kind -in 'media', 'media-x') { Open-MediaApp }   # double-click the music pill: the player app
+  elseif ($script:activity.Kind -like 'ai-done-*' -and (Test-AgentDone)) { $script:skipUp = $true; Dismiss-AgentDone } })   # double-click "Done": dismissed
 $actPill.Add_MouseLeftButtonUp({ $mdHoverT.Stop()
   if ($script:skipUp) { $script:skipUp = $false; return }   # the second click of a dismissing double-click
-  if ($script:actKind -like 'ai-done-*' -and (Test-AgentDone)) { $doneClickT.Stop(); $doneClickT.Start(); return }
+  if ($script:activity.Kind -like 'ai-done-*' -and (Test-AgentDone)) { $doneClickT.Stop(); $doneClickT.Start(); return }
   if (Open-ActivitySource) { return }
-  if ($script:actKind -eq 'media') { Show-MediaPlayer } elseif ($script:actKind -eq 'prog') { Show-ProgressDetail } elseif ($script:actKind -eq 'timer') { Show-TimerX } elseif ($script:actKind -like 'kbl-[1-6]') { Show-KbPanel } })   # or click it: opens at once
+  if ($script:activity.Kind -eq 'media') { Show-MediaPlayer } elseif ($script:activity.Kind -eq 'prog') { Show-ProgressDetail } elseif ($script:activity.Kind -eq 'timer') { Show-TimerX } elseif ($script:activity.Kind -like 'kbl-[1-6]') { Show-KbPanel } })   # or click it: opens at once
 # empty notch only: press puffs it out (wider than tall), release springs back with a rubbery overshoot (iOS jelly)
-function Test-IdlePill { -not $script:actOpen -and -not $script:actBall -and -not $script:nOn -and -not $win.IsVisible }
+function Test-IdlePill { -not $script:activity.Open -and -not $script:activity.Ball -and -not $script:nOn -and -not $win.IsVisible }
 $script:jelly = $false
 $actPill.Add_PreviewMouseLeftButtonDown({ if (-not (Test-IdlePill)) { return }; $script:jelly = $true; $o = New-Object Windows.Media.Animation.CubicEase; $o.EasingMode = 'EaseOut'
   $actPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$actPill.ActualWidth), @(180,($islW * 1.12),$o))))
@@ -4078,30 +4336,30 @@ $releaseJelly = { if (-not $script:jelly) { return }; $script:jelly = $false
 $actPill.Add_PreviewMouseLeftButtonUp($releaseJelly)
 $actPill.Add_MouseLeave($releaseJelly)
 $actPill.Add_MouseLeave({
-  $script:mdHover = $false; $mdHoverT.Stop()
-  if ($script:actKind -eq 'prog-x') {
+  $script:media.Hover = $false; $mdHoverT.Stop()
+  if ($script:activity.Kind -eq 'prog-x') {
     $script:pxLeaveT = New-Object Windows.Threading.DispatcherTimer; $script:pxLeaveT.Interval = [TimeSpan]::FromMilliseconds(450)
-    $script:pxLeaveT.Add_Tick({ $script:pxLeaveT.Stop(); if ($script:mdHover -or $script:actKind -ne 'prog-x') { return }
+    $script:pxLeaveT.Add_Tick({ $script:pxLeaveT.Stop(); if ($script:media.Hover -or $script:activity.Kind -ne 'prog-x') { return }
       if ($script:progActive.Count) { Show-Progress } else { Close-Activity } }); $script:pxLeaveT.Start(); return
   }
-  if ($script:actKind -in 'timer-x', 'timer-set') {
+  if ($script:activity.Kind -in 'timer-x', 'timer-set') {
     $script:tmLeaveT = New-Object Windows.Threading.DispatcherTimer; $script:tmLeaveT.Interval = [TimeSpan]::FromMilliseconds(450)
-    $script:tmLeaveT.Add_Tick({ $script:tmLeaveT.Stop(); if ($script:mdHover -or $script:actKind -notin 'timer-x', 'timer-set') { return }
+    $script:tmLeaveT.Add_Tick({ $script:tmLeaveT.Stop(); if ($script:media.Hover -or $script:activity.Kind -notin 'timer-x', 'timer-set') { return }
       if ($script:tm) { Show-Timer } else { Close-Activity } }); $script:tmLeaveT.Start(); return
   }
-  if ($script:actKind -eq 'ai-fin-x') {   # back to the small "Done" (still waiting) once the pointer leaves
+  if ($script:activity.Kind -eq 'ai-fin-x') {   # back to the small "Done" (still waiting) once the pointer leaves
     $script:dnLeaveT = New-Object Windows.Threading.DispatcherTimer; $script:dnLeaveT.Interval = [TimeSpan]::FromMilliseconds(600)
-    $script:dnLeaveT.Add_Tick({ $script:dnLeaveT.Stop(); if ($script:mdHover -or $script:actKind -ne 'ai-fin-x') { return }
+    $script:dnLeaveT.Add_Tick({ $script:dnLeaveT.Stop(); if ($script:media.Hover -or $script:activity.Kind -ne 'ai-fin-x') { return }
       if (Test-AgentDone) { Show-AgentDone $script:aiAn -Resume } else { Close-Activity } }); $script:dnLeaveT.Start(); return
   }
-  if ($script:actKind -in 'kbl-x', 'ai-usage') {
+  if ($script:activity.Kind -in 'kbl-x', 'ai-usage') {
     $script:kbLeaveT = New-Object Windows.Threading.DispatcherTimer; $script:kbLeaveT.Interval = [TimeSpan]::FromMilliseconds(900)
-    $script:kbLeaveT.Add_Tick({ $script:kbLeaveT.Stop(); if (-not $script:mdHover -and $script:actKind -in 'kbl-x', 'ai-usage') { Close-Activity } }); $script:kbLeaveT.Start(); return
+    $script:kbLeaveT.Add_Tick({ $script:kbLeaveT.Stop(); if (-not $script:media.Hover -and $script:activity.Kind -in 'kbl-x', 'ai-usage') { Close-Activity } }); $script:kbLeaveT.Start(); return
   }
-  if ($script:actKind -ne 'media-x') { return }
-  $script:mdLeaveT = New-Object Windows.Threading.DispatcherTimer; $script:mdLeaveT.Interval = [TimeSpan]::FromMilliseconds(450)
-  $script:mdLeaveT.Add_Tick({ $script:mdLeaveT.Stop(); if ($script:mdHover -or $script:actKind -ne 'media-x') { return }
-    if ($script:mdPlaying -and $script:mdIcon) { Show-Media $script:mdIcon } else { Close-Activity } }); $script:mdLeaveT.Start()
+  if ($script:activity.Kind -ne 'media-x') { return }
+  $script:media.LeaveT = New-Object Windows.Threading.DispatcherTimer; $script:media.LeaveT.Interval = [TimeSpan]::FromMilliseconds(450)
+  $script:media.LeaveT.Add_Tick({ $script:media.LeaveT.Stop(); if ($script:media.Hover -or $script:activity.Kind -ne 'media-x') { return }
+    if ($script:media.Playing -and $script:media.Icon) { Show-Media $script:media.Icon } else { Close-Activity } }); $script:media.LeaveT.Start()
 })
 # ---- lyrics: timed lines from LRCLIB (lrclib.net, fetched only while lyrics are switched on), cached in .\lyrics.
 # The player gets a lyrics button and the current / next line; the compact pill rolls the current line in.
@@ -4132,7 +4390,7 @@ function ConvertFrom-Ttml([string]$x) {
 }
 # file name from the song; the 'v4' key prefix is bumped when sources change, so older cached misses are asked again
 function Get-LyFile([string]$k) { $md = [Security.Cryptography.MD5]::Create(); Join-Path $lyDir ([BitConverter]::ToString($md.ComputeHash([Text.Encoding]::UTF8.GetBytes("v4|$k"))).Replace('-', '') + '.lrc') }
-function Esc-Q($s) { [uri]::EscapeDataString([string]$s) }
+function ConvertTo-UriComponent($s) { [uri]::EscapeDataString([string]$s) }
 $lyCjk = '[぀-ヿ㐀-鿿가-힯]'
 # lyrics in the song's own language: a Chinese / Japanese / Korean title or artist needs lyrics in that script (LRCLIB often has only an English translation)
 function Test-LyLang([string]$lrc) { $q = $script:lyQ; if (-not ("$($q.T)$($q.A)" -match $lyCjk)) { return $true }
@@ -4142,20 +4400,20 @@ function Test-LyLang([string]$lrc) { $q = $script:lyQ; if (-not ("$($q.T)$($q.A)
 # Get-Simp: lower-case, Traditional -> Simplified Chinese (NetEase titles are simplified); VB's StrConv loads on first use
 function Get-Simp([string]$s) { try { if (-not $script:vbLoaded) { Add-Type -AssemblyName Microsoft.VisualBasic; $script:vbLoaded = $true }; [Microsoft.VisualBasic.Strings]::StrConv($s, [Microsoft.VisualBasic.VbStrConv]::SimplifiedChinese, 2052).ToLowerInvariant() } catch { "$s".ToLowerInvariant() } }
 # NetEase: drop the credit lines ("作词 : ...") at the top
-function Clean-Netease([string]$lrc) { (($lrc -split "`n") | Where-Object { $_ -notmatch '^\s*\[[\d:.]+\]\s*[^:：\[\]]{1,16}\s[:：]\s' }) -join "`n" }
+function ConvertFrom-NeteaseLyrics([string]$lrc) { (($lrc -split "`n") | Where-Object { $_ -notmatch '^\s*\[[\d:.]+\]\s*[^:：\[\]]{1,16}\s[:：]\s' }) -join "`n" }
 # step 0: Better Lyrics (what ytm-rs uses; 401 = not found); 1-2: NetEase search, then its lyric;
 # 3: LRCLIB exact (needs album + length); 4: LRCLIB title + artist; 5: LRCLIB title alone, length within 4 s
 function Send-LyQuery([int]$step) {
   $q = $script:lyQ; if (-not $q) { return }
-  if ($step -eq 3 -and -not ($q.B -and $script:mdEnd -gt 0)) { $step = 4 }
+  if ($step -eq 3 -and -not ($q.B -and $script:media.End -gt 0)) { $step = 4 }
   $script:lyStep = $step; $script:lyTaskKey = $script:lyKey
   $u = switch ($step) {
-    0 { "https://lyrics-api.boidu.dev/getLyrics?s=$(Esc-Q $q.T)&a=$(Esc-Q $q.A)" + $(if ($script:mdEnd -gt 0) { "&d=$([math]::Round($script:mdEnd))" } else { '' }) }
-    1 { "https://music.163.com/api/search/get?s=$(Esc-Q (Get-Simp "$($q.T) $($q.A)"))&type=1&limit=10" }
+    0 { "https://lyrics-api.boidu.dev/getLyrics?s=$(ConvertTo-UriComponent $q.T)&a=$(ConvertTo-UriComponent $q.A)" + $(if ($script:media.End -gt 0) { "&d=$([math]::Round($script:media.End))" } else { '' }) }
+    1 { "https://music.163.com/api/search/get?s=$(ConvertTo-UriComponent (Get-Simp "$($q.T) $($q.A)"))&type=1&limit=10" }
     2 { "https://music.163.com/api/song/lyric?id=$($script:lyNe)&lv=1" }
-    3 { "https://lrclib.net/api/get?track_name=$(Esc-Q $q.T)&artist_name=$(Esc-Q $q.A)&album_name=$(Esc-Q $q.B)&duration=$([math]::Round($script:mdEnd))" }
-    4 { "https://lrclib.net/api/search?track_name=$(Esc-Q $q.T)&artist_name=$(Esc-Q $q.A)" }
-    default { "https://lrclib.net/api/search?track_name=$(Esc-Q $q.T)" } }
+    3 { "https://lrclib.net/api/get?track_name=$(ConvertTo-UriComponent $q.T)&artist_name=$(ConvertTo-UriComponent $q.A)&album_name=$(ConvertTo-UriComponent $q.B)&duration=$([math]::Round($script:media.End))" }
+    4 { "https://lrclib.net/api/search?track_name=$(ConvertTo-UriComponent $q.T)&artist_name=$(ConvertTo-UriComponent $q.A)" }
+    default { "https://lrclib.net/api/search?track_name=$(ConvertTo-UriComponent $q.T)" } }
   try { $script:lyTask = $script:lyHttp.GetStringAsync($u); $mpTick.Start() } catch { $script:lyTask = $null }
 }
 # a new song: cached lyrics load at once, otherwise ask LRCLIB (only while lyrics are on)
@@ -4179,12 +4437,12 @@ function Update-LyFetch {
     $script:lyNe = $null
     try { $ss = @(($t.Result | ConvertFrom-Json).result.songs)
       $want = Get-Simp $script:lyQ.T; $ss = @($ss | Where-Object { (Get-Simp $_.name) -like "$want*" })   # same song name (NetEase is simplified)
-      $hit = $ss | Where-Object { $script:mdEnd -gt 0 -and [math]::Abs($_.duration / 1000 - $script:mdEnd) -lt 4 } | Select-Object -First 1
-      if (-not $hit -and -not ($script:mdEnd -gt 0)) { $hit = $ss | Select-Object -First 1 }; if ($hit) { $script:lyNe = $hit.id } } catch { Write-Log "lyrics: NetEase search reply unreadable: $_" }   # length known: only a hit that matches it
+      $hit = $ss | Where-Object { $script:media.End -gt 0 -and [math]::Abs($_.duration / 1000 - $script:media.End) -lt 4 } | Select-Object -First 1
+      if (-not $hit -and -not ($script:media.End -gt 0)) { $hit = $ss | Select-Object -First 1 }; if ($hit) { $script:lyNe = $hit.id } } catch { Write-Log "lyrics: NetEase search reply unreadable: $_" }   # length known: only a hit that matches it
     if ($script:lyNe) { Send-LyQuery 2 } else { Send-LyQuery 3 }; return }
-  elseif ($script:lyStep -eq 2) { try { $lrc = Clean-Netease ([string]($t.Result | ConvertFrom-Json).lrc.lyric) } catch { Write-Log "lyrics: NetEase lyric reply unreadable: $_" } }
+  elseif ($script:lyStep -eq 2) { try { $lrc = ConvertFrom-NeteaseLyrics ([string]($t.Result | ConvertFrom-Json).lrc.lyric) } catch { Write-Log "lyrics: NetEase lyric reply unreadable: $_" } }
   else { try { $j = $t.Result | ConvertFrom-Json
-      $c = @($j) | Where-Object { $_.syncedLyrics -and (Test-LyLang $_.syncedLyrics) -and ($script:lyStep -lt 5 -or -not $script:mdEnd -or [math]::Abs([double]$_.duration - $script:mdEnd) -lt 4) } | Select-Object -First 1
+      $c = @($j) | Where-Object { $_.syncedLyrics -and (Test-LyLang $_.syncedLyrics) -and ($script:lyStep -lt 5 -or -not $script:media.End -or [math]::Abs([double]$_.duration - $script:media.End) -lt 4) } | Select-Object -First 1
       if ($c) { $lrc = [string]$c.syncedLyrics } } catch { Write-Log "lyrics: LRCLIB reply unreadable: $_" } }
   if ($lrc -and -not ((ConvertFrom-Lrc $lrc) -and (Test-LyLang $lrc))) { $lrc = $null }
   if (-not $lrc -and $script:lyStep -lt 5 -and -not $netFail) { Send-LyQuery ($script:lyStep + 1); return }
@@ -4200,9 +4458,9 @@ function Get-LyText([int]$i) { if (-not $script:lyLines -or $i -lt 0 -or $i -ge 
   $t = $script:lyLines[$i].L; if ($t) { $t } else { [string][char]0x266A } }
 # cover clicked in the player: bring the music app's window to the front
 function Open-MediaApp {
-  $n = [IO.Path]::GetFileNameWithoutExtension(("$($script:mdApp)" -split '!')[0])
+  $n = [IO.Path]::GetFileNameWithoutExtension(("$($script:media.App)" -split '!')[0])
   $p = Get-Process -Name $n -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
-  if ($p -and [WinL]::FocusApp(@($n))) { Close-Activity } else { Write-Log "media: no window for $($script:mdApp)" }
+  if ($p -and [WinWindow]::FocusApp(@($n))) { Close-Activity } else { Write-Log "media: no window for $($script:media.App)" }
 }
 # the player's lyrics button: remembered across restarts by the lyrics\on file
 function Switch-Lyrics {
@@ -4210,11 +4468,11 @@ function Switch-Lyrics {
   try { if ($script:lyOn) { if (-not (Test-Path $lyDir)) { [void](New-Item -ItemType Directory $lyDir) }; [IO.File]::WriteAllText($lyFlag, '1') } else { Remove-Item $lyFlag -ErrorAction SilentlyContinue } } catch { Write-Log "lyrics: could not save the on/off switch: $_" }
   Write-Log "lyrics: $(if ($script:lyOn) { 'on' } else { 'off' })"
   if ($script:lyOn -and -not $script:lyLines -and -not $script:lyTask -and $script:lyQ) { Start-Lyrics $script:lyQ.T $script:lyQ.A $script:lyQ.B }
-  if ($script:actKind -eq 'media-x') { $script:actKind = 'media-r'; Show-MediaPlayer }
+  if ($script:activity.Kind -eq 'media-x') { $script:activity.Kind = 'media-r'; Show-MediaPlayer }
 }
 # rebuild an open music pill (cover or lyrics arrived): a different kind makes Show-Activity crossfade in the new content
-function Redo-Media { if ($script:actKind -eq 'media') { $script:actKind = 'media-r'; Show-Media $script:mdIcon }
-  elseif ($script:actKind -eq 'media-x') { $script:actKind = 'media-r'; Show-MediaPlayer } }
+function Redo-Media { if ($script:activity.Kind -eq 'media') { $script:activity.Kind = 'media-r'; Show-Media $script:media.Icon }
+  elseif ($script:activity.Kind -eq 'media-x') { $script:activity.Kind = 'media-r'; Show-MediaPlayer } }
 # one clipped lyric strip: each new line springs up from below, a line too long scrolls left, the far end fades out
 function New-LyLine([double]$w, [double]$fs, [string]$color) {
   $c = New-Object Windows.Controls.Canvas; $c.Width = $w; $c.Height = $fs * 1.6; $c.ClipToBounds = $true; $c.VerticalAlignment = 'Center'
@@ -4243,7 +4501,7 @@ function Set-LyLine($u, [string]$txt, [bool]$roll) {
   if ($u.Fit) {   # compact pill: grows / shrinks to the line, between the plain music pill and the cap
     $w = [math]::Max($islWA * 1.27, [math]::Min($islWA * 1.6, $u.T.DesiredSize.Width + $u.W0))
     $u.W = $w - $u.W0; $u.C.Width = $u.W
-    if ([math]::Abs($w - $script:actW) -gt 1) { $script:actW = $w; Set-ActGroup $w
+    if ([math]::Abs($w - $script:activity.W) -gt 1) { $script:activity.W = $w; Set-ActGroup $w
       $actPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0, $actPill.ActualWidth), @(520, $w, (New-Object Spring))))) } }
   $u.T.Tag.EndPoint = New-Object Windows.Point $u.W, 0; $fits = $u.T.DesiredSize.Width -le $u.W
   $u.C.OpacityMask = $(if ($fits) { $null } else { $u.T.Tag })   # fade only when the line runs past the edge
@@ -4257,7 +4515,7 @@ function Set-LyLine($u, [string]$txt, [bool]$roll) {
 }
 function Update-Lyrics {
   Update-LyFetch
-  if ($script:actKind -ne 'media') { $script:lyUi = $null }; if ($script:actKind -ne 'media-x') { $script:lyX = $null }
+  if ($script:activity.Kind -ne 'media') { $script:lyUi = $null }; if ($script:activity.Kind -ne 'media-x') { $script:lyX = $null }
   if (-not ($script:lyUi -or $script:lyX)) { return }
   $i = Get-LyIdx; if ($i -eq $script:lyIdx) { return }
   $roll = $script:lyIdx -ne -2; $script:lyIdx = $i
@@ -4270,18 +4528,26 @@ function Update-Lyrics {
       $x.P.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0.15 1 400 0 $se)) } }
 }
 # Show-Media [img]: the "now playing" pill, showing the song cover (or the player app's icon); with lyrics on, wider, the current line rolling in.
-function Show-Media($img) { if (-not (On 'media')) { return };
-  $script:mdImg = $img; if ($img) { $script:mdIcon = $img }
+function Show-Media($img) { if (-not (On 'media') -or $script:media.Hid) { return };
+  $script:media.Img = $img; if ($img) { $script:media.Icon = $img }
   $lyW = 0; $lyW0 = $islH * 2.7  # pill width not for text: margins, cover + gap, waveform + gap
   if ($script:lyOn -and $script:lyLines) {   # open at the width the current line needs (Set-LyLine keeps it fitted after)
     $mt = New-ActText (Get-LyText (Get-LyIdx)) '#FFFFFF'; $mt.FontSize = $islH * 0.4; $mt.Measure((New-Object Windows.Size ([double]::PositiveInfinity), ([double]::PositiveInfinity)))
-    $lyW = [math]::Max($islWA * 1.27, [math]::Min($islWA * 1.6, $mt.DesiredSize.Width + $lyW0)); $script:actW = $lyW }
+    $lyW = [math]::Max($islWA * 1.27, [math]::Min($islWA * 1.6, $mt.DesiredSize.Width + $lyW0)); $script:activity.W = $lyW }
+  $data = @{
+    Media = $script:media
+    LyricsOn = [bool]$script:lyOn
+    LyricsAvailable = [bool]$script:lyLines
+    Playing = [bool]$script:media.Playing
+    Recording = [bool]$script:rec
+    Pinned = $script:pinned
+  }
   Show-Activity 'media' $(if ($lyW) { $lyW } else { $cmpW }) $islH {
-    param($b)
+    param($b, $data)
     $g = New-Object Windows.Controls.Grid; $g.Margin = New-Object Windows.Thickness ($islH * 0.3), 0, ($islH * 0.45), 0
-    if ($script:mdCover) { $i = New-CoverBox ($islH * 0.66) ($islH * 0.16) }   # the song's cover, small and rounded
-    elseif ($script:mdImg) {
-      $i = New-Object Windows.Controls.Image; $i.Source = $script:mdImg; $i.Width = $islH * 0.58; $i.Height = $islH * 0.58
+    if ($data.Media.Cover) { $i = New-CoverBox ($islH * 0.66) ($islH * 0.16) $data.Media }   # the song's cover, small and rounded
+    elseif ($data.Media.Img) {
+      $i = New-Object Windows.Controls.Image; $i.Source = $data.Media.Img; $i.Width = $islH * 0.58; $i.Height = $islH * 0.58
       [Windows.Media.RenderOptions]::SetBitmapScalingMode($i, 'HighQuality')
     } else { $i = New-Object Windows.Controls.TextBlock; $i.FontFamily = $actIconFont; $i.Text = [string][char]0xE8D6; $i.FontSize = $islH * 0.44; $i.Foreground = [Windows.Media.Brushes]::White }
     $i.HorizontalAlignment = 'Left'; $i.VerticalAlignment = 'Center'
@@ -4290,55 +4556,55 @@ function Show-Media($img) { if (-not (On 'media')) { return };
     foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $sc.BeginAnimation($p, (New-Keys @(@(0,0.4), @(120,0.4), @(560,1,$sp)))) }
     $script:lyUi = $null; $eq = New-MediaWave ($islH * 0.42); $eq.HorizontalAlignment = 'Right'; $eq.VerticalAlignment = 'Center'
     [void]$g.Children.Add($i); [void]$g.Children.Add($eq)
-    if ($lyW) {   # the line sits between cover and waveform; its far end fades as it reaches the waveform
+    if ($lyW -and $data.LyricsOn -and $data.LyricsAvailable) {   # the line sits between cover and waveform; its far end fades as it reaches the waveform
       $u = New-LyLine ($lyW - $lyW0) ($islH * 0.4) '#FFFFFF'; $u.C.HorizontalAlignment = 'Left'; $u.C.Margin = New-Object Windows.Thickness ($islH * 0.91), 0, 0, 0
       $u.Fit = $true; $u.W0 = $lyW0; [void]$g.Children.Add($u.C)
       $script:lyUi = $u; $script:lyIdx = Get-LyIdx; Set-LyLine $u (Get-LyText $script:lyIdx) $true }
     [void]$b.Children.Add($g)
-  } $(if ($script:mdPlaying -and (-not $script:rec -or $script:pinned -eq 'media')) { 0 } else { 3000 })
+  } $(if ($data.Playing -and (-not $data.Recording -or $data.Pinned -eq 'media')) { 0 } else { 3000 }) $data
 }
 try {
   $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
-  $script:mdMgrTask = Start-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+  $script:media.MgrTask = Start-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
 } catch { Write-Log "now playing unavailable: $_" }
 $mdPoll = New-Object Windows.Threading.DispatcherTimer; $mdPoll.Interval = [TimeSpan]::FromMilliseconds(1500)
 $mdPoll.Add_Tick({
   try {
-    if (-not $script:mdMgr) { if ($script:mdMgrTask -and $script:mdMgrTask.IsCompleted) { $script:mdMgr = $script:mdMgrTask.Result }; return }
-    if ($script:mdThumbTask -and $script:mdThumbTask.IsCompleted) {   # the song's cover arrived
-      $tk = $script:mdThumbTask; $script:mdThumbTask = $null
+    if (-not $script:media.Mgr) { if ($script:media.MgrTask -and $script:media.MgrTask.IsCompleted) { $script:media.Mgr = $script:media.MgrTask.Result }; return }
+    if ($script:media.ThumbTask -and $script:media.ThumbTask.IsCompleted) {   # the song's cover arrived
+      $tk = $script:media.ThumbTask; $script:media.ThumbTask = $null
       try { $bi = New-Object Windows.Media.Imaging.BitmapImage; $bi.BeginInit(); $bi.CacheOption = 'OnLoad'; $bi.DecodePixelWidth = 256
         # reflection: PowerShell sees the WinRT stream as a bare __ComObject, so the normal overload call fails
         $rs = [System.IO.WindowsRuntimeStreamExtensions].GetMethod('AsStreamForRead', [type[]]@([Windows.Storage.Streams.IInputStream])).Invoke($null, @($tk.Result))
         $ms = New-Object IO.MemoryStream; $rs.CopyTo($ms); $ms.Position = 0
-        $bi.StreamSource = $ms; $bi.EndInit(); $bi.Freeze(); $script:mdCover = $bi } catch { $script:mdCover = $null }
-      if ($script:mdCover) { $script:mdIcon = $script:mdCover; Redo-Media }   # pill shows the album art, not the app icon
+        $bi.StreamSource = $ms; $bi.EndInit(); $bi.Freeze(); $script:media.Cover = $bi } catch { $script:media.Cover = $null }
+      if ($script:media.Cover) { $script:media.Icon = $script:media.Cover; Redo-Media }   # pill shows the album art, not the app icon
     }
-    if ($script:mdPropTask) {
-      if (-not $script:mdPropTask.IsCompleted) { return }
-      $pr = $script:mdPropTask.Result; $script:mdPropTask = $null
-      $key = "$($script:mdApp)|$($pr.Title)|$($pr.Artist)"
-      $script:mdTitle = $pr.Title; $script:mdArtist = $pr.Artist
-      if ($key -ne $script:mdKey) {
-        $script:mdCover = $null
-        if ($pr.Thumbnail) { try { $script:mdThumbTask = Start-WinRT ($pr.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType]) } catch { Write-Log "cover art: $_" } }
-        $first = $null -eq $script:mdKey; $script:mdKey = $key
+    if ($script:media.PropTask) {
+      if (-not $script:media.PropTask.IsCompleted) { return }
+      $pr = $script:media.PropTask.Result; $script:media.PropTask = $null
+      $key = "$($script:media.App)|$($pr.Title)|$($pr.Artist)"
+      $script:media.Title = $pr.Title; $script:media.Artist = $pr.Artist
+      if ($key -ne $script:media.Key) {
+        $script:media.Cover = $null
+        if ($pr.Thumbnail) { try { $script:media.ThumbTask = Start-WinRT ($pr.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType]) } catch { Write-Log "cover art: $_" } }
+        $first = $null -eq $script:media.Key; $script:media.Key = $key
         Start-Lyrics $pr.Title $pr.Artist $pr.AlbumTitle
-        if (-not $first -and $pr.Title) { Write-Log "now playing: $($pr.Title)"; Show-Media (Get-AppIcon $script:mdApp) }
+        if (-not $first -and $pr.Title) { Write-Log "now playing: $($pr.Title)"; Show-Media (Get-AppIcon $script:media.App) }
       }
       return
     }
-    $ses = $script:mdMgr.GetCurrentSession(); $script:mdSes = $ses
-    if (-not $ses) { $script:mdPlaying = $false; return }
+    $ses = $script:media.Mgr.GetCurrentSession(); $script:media.Ses = $ses
+    if (-not $ses) { $script:media.Playing = $false; return }
     $playing = "$($ses.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing'
-    $was = $script:mdPlaying; $script:mdPlaying = $playing
-    if ($playing -and -not $was) { $script:mdIcon = if ($script:mdCover) { $script:mdCover } else { Get-AppIcon $ses.SourceAppUserModelId }; Refresh-Ongoing }   # newest first: the song takes the centre
-    elseif ($was -and -not $playing) { if ($script:actKind -eq 'media') { Close-Activity } else { Refresh-Ongoing } }
+    $was = $script:media.Playing; $script:media.Playing = $playing
+    if ($playing -and -not $was) { $script:media.Icon = if ($script:media.Cover) { $script:media.Cover } else { Get-AppIcon $ses.SourceAppUserModelId }; Refresh-Ongoing }   # newest first: the song takes the centre
+    elseif ($was -and -not $playing) { if ($script:activity.Kind -eq 'media') { Close-Activity } else { Refresh-Ongoing } }
     try { $tl = $ses.GetTimelineProperties()   # position for the player's progress bar
-      $script:mdEnd = ($tl.EndTime - $tl.StartTime).TotalSeconds; $script:mdPos = ($tl.Position - $tl.StartTime).TotalSeconds; $script:mdPosAt = $tl.LastUpdatedTime.LocalDateTime } catch { Write-LogOnce 'timeline' "media position unavailable: $_" }
-    if ($playing) { $script:mdApp = $ses.SourceAppUserModelId
-      $script:mdPropTask = Start-WinRT ($ses.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]) }
-  } catch { Write-Log "now playing poll: $_"; $script:mdPropTask = $null }
+      $script:media.End = ($tl.EndTime - $tl.StartTime).TotalSeconds; $script:media.Pos = ($tl.Position - $tl.StartTime).TotalSeconds; $script:media.PosAt = $tl.LastUpdatedTime.LocalDateTime } catch { Write-LogOnce 'timeline' "media position unavailable: $_" }
+    if ($playing) { $script:media.App = $ses.SourceAppUserModelId
+      $script:media.PropTask = Start-WinRT ($ses.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]) }
+  } catch { Write-Log "now playing poll: $_"; $script:media.PropTask = $null }
 })
 $mdPoll.Start()
 
@@ -4373,7 +4639,7 @@ function Show-Silent([bool]$muted) { if (-not (On 'volume')) { return };
     param($b)
     $col = if ($script:slMuted) { '#FF453A' } else { '#FFFFFF' }
     New-ActRow $b $(if ($script:slMuted) { [string][char]0xE7ED } else { [string][char]0xEA8F }) $col (New-ActText $(if ($script:slMuted) { 'Silent' } else { 'Ring' }) $col)
-    $i = $script:actIcon; $tg = New-Object Windows.Media.TransformGroup; [void]$tg.Children.Add($i.RenderTransform); $rt = New-Object Windows.Media.RotateTransform; [void]$tg.Children.Add($rt)
+    $i = $script:activity.Icon; $tg = New-Object Windows.Media.TransformGroup; [void]$tg.Children.Add($i.RenderTransform); $rt = New-Object Windows.Media.RotateTransform; [void]$tg.Children.Add($rt)
     $i.RenderTransform = $tg; $i.RenderTransformOrigin = New-Object Windows.Point 0.5, 0.12
     $k = if ($script:slMuted) { @(@(0,0), @(140,0), @(260,-16), @(420,0)) } else { @(@(0,0), @(140,0), @(240,-24), @(340,20), @(440,-14), @(540,9), @(640,-4), @(760,0)) }
     $rt.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, (New-Keys $k))
@@ -4394,14 +4660,14 @@ function Show-MicMute([bool]$muted) { if (-not (On 'volume')) { return }
     New-ActRow $b $(if ($script:mmMuted) { [string][char]0xF781 } else { [string][char]0xE720 }) $col (New-ActText $(if ($script:mmMuted) { 'Mic Off' } else { 'Mic On' }) $col)
   } 1500
 }
-$script:micLast = [WinL]::MicMuted()
+$script:micLast = [WinAudio]::MicMuted()
 $micT = New-Object Windows.Threading.DispatcherTimer; $micT.Interval = [TimeSpan]::FromMilliseconds(300)
-$micT.Add_Tick({ $m = [WinL]::MicMuted(); if ($m -ge 0 -and $script:micLast -ge 0 -and $m -ne $script:micLast) { Write-Log "mic mute: $m"; if (-not $script:fsHidden) { Show-MicMute ($m -eq 1) } }; $script:micLast = $m })
+$micT.Add_Tick({ $m = [WinAudio]::MicMuted(); if ($null -ne $m -and $null -ne $script:micLast -and $m -ne $script:micLast) { Write-Log "mic mute: $m"; if (-not $script:fsHidden) { Show-MicMute ([bool]$m) } }; $script:micLast = $m })
 $micT.Start()
 # input language: whenever the input changes (English <-> Pinyin, Pinyin's 中/英 mode, any other layout) the notch
 # springs open into a pill: a rounded-square glyph on the left (macOS input-menu style), the input's name on the right.
 # Switching again while it is open rolls the glyph (old up and out, new up from below) and cross-fades the name.
-function Get-InputInfo([int]$lang, [int]$mode) {
+function Get-InputInfo([int]$lang, $mode) {
   $p = $lang -band 0x3FF
   if ($p -eq 0x04) {   # Chinese: Traditional (TW / HK / MO) or Simplified (PRC / Singapore)
     if ($lang -in 0x0404, 0x0C04, 0x1404) { return @{ Key = 'zh-tw'; Glyph = '注'; Label = '繁體中文 – 注音' } }
@@ -4428,7 +4694,7 @@ function Get-InputWidth([string]$label) {
 function Show-Input($info) { if (-not (On 'keyboard')) { return };
   $script:inInfo = $info; $w = Get-InputWidth $info.Label
   $settle = New-Object SpringSettle; $YP = [Windows.Media.TranslateTransform]::YProperty; $OP = [Windows.UIElement]::OpacityProperty
-  if ($script:actOpen -and $script:actKind -eq 'input' -and $script:inHost) {
+  if ($script:activity.Open -and $script:activity.Kind -eq 'input' -and $script:inHost) {
     # already open: roll the glyph and swap the name in place, then let Show-Activity re-size and hold
     $s = $islH * 0.56; $old = @($script:inHost.Children)[-1]; $new = New-InputGlyph $info.Glyph; $new.Opacity = 0; [void]$script:inHost.Children.Add($new)
     $old.RenderTransform.BeginAnimation($YP, (New-Anim 0 (-$s * 0.8) 260 0 $settle)); $old.BeginAnimation($OP, (New-Anim 1 0 160 0))
@@ -4456,8 +4722,8 @@ $script:inKey = $null; $script:inFg = [IntPtr]::Zero
 $inT = New-Object Windows.Threading.DispatcherTimer; $inT.Interval = [TimeSpan]::FromMilliseconds(150)
 $inT.Add_Tick({
   try {
-    $fg = [WinL]::Fg(); if ($fg -eq [IntPtr]::Zero) { return }
-    $info = Get-InputInfo ([WinL]::KbLang($fg)) ([WinL]::ImeMode($fg))
+    $fg = [WinWindow]::Fg(); if ($fg -eq [IntPtr]::Zero) { return }
+    $info = Get-InputInfo ([WinWindow]::KbLang($fg)) ([WinWindow]::ImeMode($fg))
     # only a change inside the same window counts: apps keep their own input, switching apps is not a switch
     if ($null -ne $script:inKey -and $info.Key -ne $script:inKey -and $fg -eq $script:inFg -and -not $win.IsVisible) { Write-Log "input: $($info.Key)"; Show-Input $info }
     $script:inKey = $info.Key; $script:inFg = $fg
@@ -4480,10 +4746,11 @@ function New-BatteryShape([double]$pct, [string]$col, [bool]$fillIn) {
 }
 # Show-Battery mode pct: battery pill ('charging' green, 'low' red, otherwise white) with glyph and percentage.
 function Show-Battery([string]$mode, [int]$pct) { if (-not (On 'battery')) { return };
-  $script:btMode = $mode; $script:btPct = $pct
+  $data = @{ Mode = $mode; Percent = $pct }
+  $hold = if ($mode -eq 'low') { 3500 } else { 2200 }
   Show-Activity "battery-$mode" ($islWA * 1.4) $islH {
-    param($b)
-    $m = $script:btMode; $p = $script:btPct
+    param($b, $data)
+    $m = $data.Mode; $p = $data.Percent
     $col = switch ($m) { 'charging' { '#30D158' } 'low' { '#FF453A' } default { '#FFFFFF' } }
     $glyph = switch ($m) { 'charging' { [string][char]0xE945 } 'low' { [string][char]0xE850 } default { [string][char]0xE83F } }
     $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
@@ -4492,14 +4759,14 @@ function Show-Battery([string]$mode, [int]$pct) { if (-not (On 'battery')) { ret
     if ($m -ne 'low') { [void]$sp.Children.Add((New-BatteryShape $p $col ($m -eq 'charging'))) }
     New-ActRow $b $glyph $col $sp
     if ($m -ne 'battery') { Add-GlowEdge $b $col $islH }
-  } $(if ($script:btMode -eq 'low') { 3500 } else { 2200 })
+  } $hold $data
 }
 # Wi-Fi / VPN: connected (blue Wi-Fi + network name / green shield) or dropped (grey), with a matching glow
 function Show-Net([string]$kind, [bool]$up, [string]$name) { if (-not (On 'network')) { return };
-  $script:ntSpec = @($kind, $up, $name)
+  $data = @{ Kind = $kind; Up = $up; Name = $name }
   Show-Activity "net-$kind-$up" ($islWA * 1.45) $islH {
-    param($b)
-    $k, $u, $n = $script:ntSpec
+    param($b, $data)
+    $k = $data.Kind; $u = $data.Up; $n = $data.Name
     $col = if (-not $u) { '#8E8E93' } elseif ($k -eq 'vpn') { '#30D158' } else { '#0A84FF' }
     $glyph = if ($k -eq 'vpn') { [string][char]0xEA18 } else { [string][char]0xE701 }
     $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
@@ -4508,7 +4775,7 @@ function Show-Net([string]$kind, [bool]$up, [string]$name) { if (-not (On 'netwo
     [void]$sp.Children.Add((New-ActText $(if ($u) { 'Connected' } else { 'Off' }) $col))
     New-ActRow $b $glyph $col $sp
     if ($u) { Add-GlowEdge $b $col $islH }
-  } 2500
+  } 2500 $data
 }
 $script:netState = $null; $script:netCand = $null; $script:netQuietUntil = (Get-Date).AddSeconds(12)
 try { $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime] } catch { Write-Log "Wi-Fi name unavailable: $_" }
@@ -4547,18 +4814,17 @@ $pmLook = @{
   255 = @{ Name = 'Custom';      Glyph = [string][char]0xE9F5; Color = '#BF5AF2' }
 }
 function Show-PowerMode([int]$mode) { if (-not (On 'battery')) { return };
-  $script:pmMode = $mode
   Show-Activity "pmode-$mode" ($islWA * 1.45) $islH {
-    param($b)
-    $l = $pmLook[$script:pmMode]; if (-not $l) { $l = @{ Name = "Mode $($script:pmMode)"; Glyph = [string][char]0xEC49; Color = '#FFFFFF' } }
+    param($b, $mode)
+    $l = $pmLook[$mode]; if (-not $l) { $l = @{ Name = "Mode $mode"; Glyph = [string][char]0xEC49; Color = '#FFFFFF' } }
     New-ActRow $b $l.Glyph $l.Color (New-ActText $l.Name $l.Color)
-    $script:actIcon.FontSize = $islH * 0.56   # gauge glyphs carry more empty space than the other icons
+    $script:activity.Icon.FontSize = $islH * 0.56   # gauge glyphs carry more empty space than the other icons
     # the needle swings across to the new mode, then settles
-    $i = $script:actIcon; $tg = New-Object Windows.Media.TransformGroup; [void]$tg.Children.Add($i.RenderTransform); $rt = New-Object Windows.Media.RotateTransform; [void]$tg.Children.Add($rt)
+    $i = $script:activity.Icon; $tg = New-Object Windows.Media.TransformGroup; [void]$tg.Children.Add($i.RenderTransform); $rt = New-Object Windows.Media.RotateTransform; [void]$tg.Children.Add($rt)
     $i.RenderTransform = $tg; $i.RenderTransformOrigin = New-Object Windows.Point 0.5, 0.62
     $rt.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, (New-Keys @(@(0,-30), @(140,-30), @(520,0,(New-Object Spring)))))
     Add-GlowEdge $b $l.Color $islH
-  } 2000
+  } 2000 $mode
 }
 try { Register-CimIndicationEvent -Namespace root\WMI -ClassName LENOVO_GAMEZONE_SMART_FAN_MODE_EVENT -SourceIdentifier FakeLockPowerMode -ErrorAction Stop; $script:pmOk = $true }
 catch { $script:pmOk = $false; Write-Log "power mode events unavailable: $_" }
@@ -4587,10 +4853,18 @@ $pmT.Add_Tick({
     Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
     try {
       $k = if ($null -ne $ev.MessageData) { [int]$ev.MessageData } else { [int]$ev.SourceEventArgs.NewEvent.CimInstanceProperties['KeyLockState'].Value }
-      Write-Log "fn lock: $k"; if (-not $script:fsHidden) { Show-FnLock ($k -ne 0) }
+      # this Lenovo event is the touchpad key (Fn+Esc arrives as LENOVO_UTILITY_EVENT 2/3): 0 = on, 2 = off (touchpad enabled after a 0)
+      Write-Log "touchpad key: $k"; if (-not $script:fsHidden) { Show-Touchpad ($k -eq 0) }
     } catch { Write-Log "fn lock event: $_" }
   }
 })
+# Touchpad key: same HUD size as the other key pills
+function Show-Touchpad([bool]$on) { if (-not (On 'keyboard')) { return }
+  $script:tpOn = $on
+  Show-Activity $(if ($on) { 'tpad-on' } else { 'tpad-off' }) ($islWA * 1.45) $islH {
+    param($b); $c = if ($script:tpOn) { '#FFFFFF' } else { '#8E8E93' }
+    New-ActRow $b ([string][char]0xEFA5) $c (New-ActText $(if ($script:tpOn) { 'Touchpad on' } else { 'Touchpad off' }) $c) } 1700
+}
 # Fn Lock (Fn+Esc): on = the top row types F1-F12, off = it runs the printed shortcuts (volume, brightness...)
 function Show-FnLock([bool]$on) { if (-not (On 'keyboard')) { return }
   $script:fnLk = $on
@@ -4631,9 +4905,9 @@ function Show-RefreshPill([int]$from, [int]$hz) {
   Show-Activity "rr-$hz" ($islWA * 1.45) $islH {
     param($b); $t = $script:rrT
     $txt = New-ActText "$($script:rrFrom) Hz" '#FFFFFF'; New-ActRow $b ([string][char]0xE7F4) $script:rrCol $txt
-    if ($t -gt 0.1) { $gl = New-Object Windows.Media.Effects.DropShadowEffect; $gl.Color = [Windows.Media.ColorConverter]::ConvertFromString($script:rrCol); $gl.ShadowDepth = 0; $gl.BlurRadius = 4 + 8 * $t; $gl.Opacity = 0.4 + 0.4 * $t; $script:actIcon.Effect = $gl }
+    if ($t -gt 0.1) { $gl = New-Object Windows.Media.Effects.DropShadowEffect; $gl.Color = [Windows.Media.ColorConverter]::ConvertFromString($script:rrCol); $gl.ShadowDepth = 0; $gl.BlurRadius = 4 + 8 * $t; $gl.Opacity = 0.4 + 0.4 * $t; $script:activity.Icon.Effect = $gl }
     # icon kick: bigger and snappier with the rate
-    $sc = $script:actIcon.RenderTransform; $sp = New-Object Spring
+    $sc = $script:activity.Icon.RenderTransform; $sp = New-Object Spring
     foreach ($pp in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $sc.BeginAnimation($pp, (New-Keys @(@(0,0.4), @(100,0.4), @((100 + 140 - 60 * $t),(1 + 0.18 * $t)), @(600,1,$sp)))) }
     # the number rolls from the old rate to the new one
     $script:rrTxt = $txt; $script:rrK = 0
@@ -4706,7 +4980,7 @@ foreach ($d in $privDot, $recPriv) { $d.Width = $pvD; $d.Height = $pvD }
 $vpnMark = New-Object Windows.Controls.TextBlock; $vpnMark.FontFamily = $actIconFont; $vpnMark.Text = [string][char]0xEA18; $vpnMark.FontSize = $islH * 0.3
 $vpnMark.Foreground = New-Brush '#30D158'; $vpnMark.HorizontalAlignment = 'Left'; $vpnMark.VerticalAlignment = 'Center'; $vpnMark.IsHitTestVisible = $false
 $vpnMark.Margin = New-Object Windows.Thickness ($islH * 0.3), 0, 0, 0; $vpnMark.Visibility = 'Collapsed'; [void]$privDot.Parent.Children.Add($vpnMark)
-function Update-VpnMark { $on = $script:vpnOn -and -not $win.IsVisible -and -not $script:actOpen -and (On 'network')
+function Update-VpnMark { $on = $script:vpnOn -and -not $win.IsVisible -and -not $script:activity.Open -and (On 'network')
   $v = if ($on) { 'Visible' } else { 'Collapsed' }; if ($vpnMark.Visibility -ne $v) { $vpnMark.Visibility = $v; Write-Log "vpn mark: $v" } }
 $privDot.Margin = New-Object Windows.Thickness 0, (($islH - $pvD) / 2), ($islH * 0.5 - $pvD / 2), 0   # centred in the round end, like the MacBook Pro   # inset like macOS, clear of the rounded corner; $recPriv.Margin = New-Object Windows.Thickness 0, 0, ($islH * 0.12), 0
 # Get-CapInUse 'webcam'|'microphone': apps using the camera / mic right now, read from Windows' privacy
@@ -4754,9 +5028,10 @@ $budsImg = $null
 try { $p = Join-Path $PSScriptRoot 'buds.png'; if (Test-Path $p) { $budsImg = Load-Bitmap $p } } catch { Write-Log "buds.png not loaded: $_" }
 function Show-Buds([bool]$on, $bat) { if (-not (On 'devices')) { return };
   $script:bdOn = $on; $script:bdBat = $bat; $script:bdAt = $(if ($on) { Get-Date } else { $null })
+  $data = @{ Connected = $on; Battery = $bat }
   Show-Activity $(if ($on) { 'buds-on' } else { 'buds-off' }) ($islWA * 1.27) $islH {
-    param($b)
-    $on = $script:bdOn; $bat = $script:bdBat; $col = if ($on) { '#34C759' } else { '#8E8E93' }
+    param($b, $data)
+    $on = $data.Connected; $bat = $data.Battery; $col = if ($on) { '#34C759' } else { '#8E8E93' }
     $g = New-Object Windows.Controls.Grid; $g.Margin = New-Object Windows.Thickness ($islH * 0.42), 0, ($islH * 0.42), 0
     $sp = New-Object Spring; $soft = New-Object Windows.Media.Animation.SineEase; $soft.EasingMode = 'EaseInOut'
     $fr = @()   # 3D frames dropped: the still photo reads better at this size
@@ -4798,7 +5073,7 @@ function Show-Buds([bool]$on, $bat) { if (-not (On 'devices')) { return };
       if (-not $on) { $x = New-ActText 'Disconnected' '#8E8E93'; $x.HorizontalAlignment = 'Right'; $x.VerticalAlignment = 'Center'; $st.Visibility = 'Collapsed'; [void]$g.Children.Add($x) }
     }
     [void]$b.Children.Add($g)
-  } 3000
+  } 3000 $data
 }
 # Get-BtBattery name: battery % of a Bluetooth audio device, or $null if Windows doesn't report one.
 function Get-BtBattery([string]$name) {
@@ -4849,7 +5124,7 @@ $nGoo = & $af NGoo; $script:nOn = $false; $script:nGooOn = $false
 # notch edge the ball hangs off: the recording notch if recording, else our notch (the pill drawn as the notch)
 function Get-NEdge {
   if ($script:rec -and $recWin.IsVisible) { return [math]::Max($recW, $recPill.ActualWidth) / 2 }   # the pill's real width (it may still be springing)
-  if ($script:actOpen -and $script:actW) { return $script:actW / 2 + (& $af ActPillMove).X }   # the pill's target width (it may still be growing)
+  if ($script:activity.Open -and $script:activity.W) { return $script:activity.W / 2 + (& $af ActPillMove).X }   # the pill's target width (it may still be growing)
   $actPill.ActualWidth / 2 + (& $af ActPillMove).X
 }
 # Get-GooNeck edgeX ballX ballY r: the liquid neck between a pill's right edge and a ball to its right, thinning as
@@ -4906,16 +5181,16 @@ Add-Frame { $script:sideGooK = Get-SideGooKey; Update-SideGoo } { (Get-SideGooKe
 $micB = & $af MicBall; $micB.Width = $ballD; $micB.Height = $ballD; $micB.Margin = New-Object Windows.Thickness 0, $ballTop, 0, 0
 (& $af MicBallDot).Width = $pvD; (& $af MicBallDot).Height = $pvD
 function Update-MicBall([switch]$Closing) {
-  $want = $script:privCol -and $script:actOpen -and -not $Closing -and -not $win.IsVisible
+  $want = $script:privCol -and $script:activity.Open -and -not $Closing -and -not $win.IsVisible
   $mv = & $af MicBallMove; $sc = & $af MicBallScale; $XP = [Windows.Media.TranslateTransform]::XProperty
   $SX = [Windows.Media.ScaleTransform]::ScaleXProperty; $SY = [Windows.Media.ScaleTransform]::ScaleYProperty; $sp = New-Object Spring
   $privDot.Visibility = $(if ($script:privCol -and -not $want -and -not $win.IsVisible) { 'Visible' } else { 'Collapsed' })
   if ($want) {
     (& $af MicBallDot).Fill = New-Brush $script:privCol
-    $x = $script:actW / 2 + $ballGap + $ballD / 2   # past every other ball on the right
+    $x = $script:activity.W / 2 + $ballGap + $ballD / 2   # past every other ball on the right
     foreach ($n in 'ActBall', 'ActBallL2') { if ((& $af $n).Visibility -eq 'Visible') { $x += $ballD + $ballGap * 0.6 } }
     if ($script:nOn) { $x += $ballD + $ballGap * 0.6 }
-    $from = if ($micB.Visibility -eq 'Visible') { $mv.X } else { $script:actW / 2 - $ballD * 0.4 }   # buds out of the pill's right end
+    $from = if ($micB.Visibility -eq 'Visible') { $mv.X } else { $script:activity.W / 2 - $ballD * 0.4 }   # buds out of the pill's right end
     $s0 = if ($micB.Visibility -eq 'Visible') { $sc.ScaleX } else { 0.4 }
     $micB.BeginAnimation([Windows.UIElement]::OpacityProperty, $null); $micB.Opacity = 1; $micB.Visibility = 'Visible'
     $mv.BeginAnimation($XP, (New-Keys @(@(0,$from), @(120,$from), @(680,$x,$sp))))
@@ -4926,7 +5201,7 @@ function Update-MicBall([switch]$Closing) {
     foreach ($p in $SX, $SY) { $sc.BeginAnimation($p, (New-Keys @(@(0,$sc.ScaleX), @(320,0.4,$in)))) }
     $micB.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,1), @(240,1), @(320,0))))
     $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(340)
-    $t.Add_Tick({ $this.Stop(); if (-not ($script:privCol -and $script:actOpen)) { $micB.Visibility = 'Collapsed' } }); $t.Start()
+    $t.Add_Tick({ $this.Stop(); if (-not ($script:privCol -and $script:activity.Open)) { $micB.Visibility = 'Collapsed' } }); $t.Start()
   }
 }
 # notification ball: only while it or the pill moves (same idea as the side balls)
@@ -5031,7 +5306,7 @@ $nHold.Add_Tick({ $nHold.Stop()
 # Show-NotifPill img: app icon on the left, the message (or app name) on the right, in a widened notch
 function Show-NotifPill($img) {
   # app name only (no message text): short and readable at a glance
-  $script:npImg = Trim-Icon $img; $script:npTxt = if ($script:nApp) { $script:nApp } else { 'Notification' }
+  $script:npImg = Resize-Icon $img; $script:npTxt = if ($script:nApp) { $script:nApp } else { 'Notification' }
   Show-Activity 'notif' ($islWA * 1.45) $islH {
     param($b)
     $g = New-Object Windows.Controls.Grid; $g.Margin = New-Object Windows.Thickness ($islH * 0.4), 0, ($islH * 0.5), 0
@@ -5046,10 +5321,10 @@ function Show-NotifPill($img) {
 # (-Persist remembers it so it stays).
 # -Keep: the Done tick, which sits beside whatever pill is open (a flash too) and is not a notification
 function Show-NotifBall($img, [switch]$Persist, [switch]$Keep) { if (-not $Keep -and -not (On 'notifications')) { return };
-  if ($win.IsVisible) { return }; if (-not $Keep -and ($script:actOpen -and $script:actKind -notin 'media', 'notif', 'prog' -and $script:actKind -notlike 'ai-work-*')) { return }   # lock screen / a flash owns the notch (ongoing pills take the ball beside them)
+  if ($win.IsVisible) { return }; if (-not $Keep -and ($script:activity.Open -and $script:activity.Kind -notin 'media', 'notif', 'prog' -and $script:activity.Kind -notlike 'ai-work-*')) { return }   # lock screen / a flash owns the notch (ongoing pills take the ball beside them)
   # nothing else live: the notch itself widens to show icon + message; the side ball only sits beside another activity
-  if (-not $Persist -and -not $script:nOn -and (-not $script:actOpen -or $script:actKind -eq 'notif') -and -not @(Get-OngoingOrder).Count) { Show-NotifPill $img; return }
-  if ($Persist) { $script:nPersist = $img } else { $img = Trim-Icon $img }
+  if (-not $Persist -and -not $script:nOn -and (-not $script:activity.Open -or $script:activity.Kind -eq 'notif') -and -not @(Update-OngoingOrder).Count) { Show-NotifPill $img; return }
+  if ($Persist) { $script:nPersist = $img } else { $img = Resize-Icon $img }
   $spring = New-Object Spring; $out = New-Object SpringSettle
   $XP = [Windows.Media.TranslateTransform]::XProperty; $OP = [Windows.UIElement]::OpacityProperty
   $SXp = [Windows.Media.ScaleTransform]::ScaleXProperty; $SYp = [Windows.Media.ScaleTransform]::ScaleYProperty
@@ -5060,15 +5335,15 @@ function Show-NotifBall($img, [switch]$Persist, [switch]$Keep) { if (-not $Keep 
     foreach ($p in $SXp, $SYp) { (& $af NIconScale).BeginAnimation($p, (New-Keys @(@(0,0.6), @(380,1,$spring)))) }
     $nHold.Stop(); $nHold.Start(); return
   }
-  $rec = ($script:rec -and $recWin.IsVisible) -or ($script:actOpen -and ($Keep -or $script:actKind -in 'media', 'prog' -or $script:actKind -like 'ai-work-*'))   # hangs off an existing pill
+  $rec = ($script:rec -and $recWin.IsVisible) -or ($script:activity.Open -and ($Keep -or $script:activity.Kind -in 'media', 'prog' -or $script:activity.Kind -like 'ai-work-*'))   # hangs off an existing pill
   $script:nShownAt = Get-Date; $script:nTick = [bool]$Keep
   if (-not $rec) {
     # our pill stands in as the notch (WacOS's notch steps aside while actShown)
     $actPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, $null); $actPill.BeginAnimation([Windows.FrameworkElement]::HeightProperty, $null)
     $actPill.Width = $islW; $actPill.Height = $islH; $actBody.Children.Clear()
-    $actPill.BeginAnimation($OP, $null); $actPill.Opacity = 1; $script:actShown = $true
-  } else { [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle) }
-  [WinL]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle)
+    $actPill.BeginAnimation($OP, $null); $actPill.Opacity = 1; $script:activity.Shown = $true
+  } else { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $recWin).Handle) }
+  [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle)
   $edge = Get-NEdge
   $pair = 0   # the notch stays centred; balls sit beside it at the same gap on both sides
   $in0 = $edge - $ballD / 2 - 2; $outX = $edge + $ballGap + $ballD / 2 + $pair
@@ -5096,7 +5371,7 @@ function Hide-NotifBall {
   $flow = New-Object Windows.Media.Animation.SineEase; $flow.EasingMode = 'EaseInOut'; $spring = New-Object Spring
   $out = New-Object SpringSettle
   $XP = [Windows.Media.TranslateTransform]::XProperty
-  $rec = ($script:rec -and $recWin.IsVisible) -or ($script:actOpen -and ($tick -or $script:actKind -eq 'media'))
+  $rec = ($script:rec -and $recWin.IsVisible) -or ($script:activity.Open -and ($tick -or $script:activity.Kind -eq 'media'))
   $edge = if ($rec) { Get-NEdge } else { $islW / 2 }
   (& $af NIcon).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim (& $af NIcon).Opacity 0 160 0 $out))
   if ($rec) {
@@ -5109,7 +5384,7 @@ function Hide-NotifBall {
     (& $af NBallScale).BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, (New-Keys @(@(0,1), @(90,1.03,$out), @(300,0.8,$in), @(400,0.35,$in))))
     (& $af NBall).BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Keys @(@(0,1), @(399,1), @(400,0))))
     if (-not ($script:rec -and $recWin.IsVisible)) {
-      $pw = if ($script:actW) { $script:actW } else { $actPill.ActualWidth }; $bump = $ballD * 0.28; $px = (& $af ActPillMove).X
+      $pw = if ($script:activity.W) { $script:activity.W } else { $actPill.ActualWidth }; $bump = $ballD * 0.28; $px = (& $af ActPillMove).X
       $actPill.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Keys @(@(0,$actPill.ActualWidth), @(330,$pw), @(420,($pw + $bump),$out), @(900,$pw,$spring))))
       (& $af ActPillMove).BeginAnimation($XP, (New-Keys @(@(0,$px), @(330,$px), @(420,($px + $bump / 2),$out), @(900,$px,$spring))))   # the bulge is on the right, where it landed
     }
@@ -5123,7 +5398,7 @@ function Hide-NotifBall {
   $script:nEnd = New-Object Windows.Threading.DispatcherTimer; $script:nEnd.Interval = [TimeSpan]::FromMilliseconds($(if ($rec) { 430 } else { 920 }))
   $script:nEnd.Add_Tick({
     $script:nEnd.Stop(); $script:nOn = $false; (& $af NBall).Visibility = 'Collapsed'
-    if (-not $script:actOpen) { $script:actShown = $false }
+    if (-not $script:activity.Open) { $script:activity.Shown = $false }
   })
   $script:nEnd.Start()
 }
