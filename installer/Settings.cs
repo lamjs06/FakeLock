@@ -1,6 +1,6 @@
 // FakeLock Settings window (WPF, inside FakeLock.exe). Edits style.json, name.txt, avatar.jpg,
 // wallpaper.*, password.txt next to lock.ps1; the running lock.ps1 picks changes up within a second
-// (Sync-Settings). Face ID / lock actions go to it as one-word requests in request.txt.
+// (Sync-Settings). Face ID / lock actions go to it as one-shot requests in request.txt.
 // C# 5 only (built with the .NET Framework csc).
 using System;
 using System.Collections.Generic;
@@ -30,24 +30,88 @@ static class Sys
 {
     public static string Root;
     public static string P(string name) { return IOPath.Combine(Root, name); }
-    // Log(what, e): a failure the window doesn't show goes to log.txt beside lock.ps1 (the log lock.ps1 writes too).
-    // If log.txt can't be written either (lock.ps1 mid-write), it goes to the debug output (DebugView) instead.
-    public static void Log(string what, Exception e)
+    static void AppendLogLine(string line)
     {
-        string line = DateTime.Now.ToString("MM-dd HH:mm:ss") + " settings: " + what + ": " + e.Message;
         string dir = Root ?? IOPath.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         try { File.AppendAllText(IOPath.Combine(dir, "log.txt"), line + Environment.NewLine); }
         catch (Exception le) { Trace.WriteLine("FakeLock " + line + " (log.txt: " + le.Message + ")"); }
     }
+    // Failures the window doesn't show go to log.txt beside lock.ps1 (the log lock.ps1 writes too).
+    public static void Log(string what, Exception e)
+    {
+        AppendLogLine(DateTime.Now.ToString("MM-dd HH:mm:ss") + " settings: " + what + ": " + e.Message);
+    }
+    public static void AuditPasswordChange(string action)
+    {
+        AppendLogLine(DateTime.Now.ToString("MM-dd HH:mm:ss") + " password: " + action);
+    }
     public static string InstallDir = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FakeLock");
     static string System32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
 
+    const int PasswordIterations = 150000;
     public static string Hash(string s)
+    {
+        byte[] salt = new byte[16];
+        using (var random = RandomNumberGenerator.Create()) random.GetBytes(salt);
+        return HashWithSalt(s, salt, PasswordIterations);
+    }
+    public static string HashWithSalt(string s, byte[] salt, int iterations)
+    {
+        if (salt == null || salt.Length != 16) throw new ArgumentException("Password salt must be 16 bytes", "salt");
+        if (iterations < 100000 || iterations > 1000000) throw new ArgumentOutOfRangeException("iterations");
+        using (var derive = new Rfc2898DeriveBytes(s, salt, iterations))
+            return "pbkdf2-sha1$" + iterations.ToString(System.Globalization.CultureInfo.InvariantCulture) + "$" +
+                Convert.ToBase64String(salt) + "$" + Convert.ToBase64String(derive.GetBytes(32));
+    }
+    static string LegacyHash(string s)
     {
         using (var h = SHA256.Create()) return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(s))).Replace("-", "");
     }
+    static bool IsLegacyHash(string s) { return s != null && Regex.IsMatch(s, "^[A-Fa-f0-9]{64}$"); }
+    static bool FixedTimeEquals(string left, string right)
+    {
+        if (left == null || right == null || left.Length != right.Length) return false;
+        int diff = 0;
+        for (int i = 0; i < left.Length; i++) diff |= left[i] ^ right[i];
+        return diff == 0;
+    }
+    static bool FixedTimeEquals(byte[] left, byte[] right)
+    {
+        if (left == null || right == null || left.Length != right.Length) return false;
+        int diff = 0;
+        for (int i = 0; i < left.Length; i++) diff |= left[i] ^ right[i];
+        return diff == 0;
+    }
+    public static bool VerifyHash(string password, string stored)
+    {
+        if (password == null || stored == null) return false;
+        if (IsLegacyHash(stored)) return FixedTimeEquals(LegacyHash(password), stored);
+        string[] parts = stored.Split('$');
+        int iterations;
+        if (parts.Length != 4 || parts[0] != "pbkdf2-sha1" ||
+            !int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out iterations) ||
+            iterations < 100000 || iterations > 1000000) return false;
+        byte[] salt, expected;
+        try { salt = Convert.FromBase64String(parts[2]); expected = Convert.FromBase64String(parts[3]); }
+        catch (FormatException) { return false; }
+        if (salt.Length != 16 || expected.Length != 32) return false;
+        using (var derive = new Rfc2898DeriveBytes(password, salt, iterations))
+            return FixedTimeEquals(derive.GetBytes(expected.Length), expected);
+    }
     public static bool HasPassword() { return File.Exists(P("password.txt")); }
-    public static bool CheckPassword(string pw) { return !HasPassword() || Hash(pw) == File.ReadAllText(P("password.txt")).Trim(); }
+    // The password is optional; without one, any key opens the cosmetic lock as the UI explains.
+    public static bool CheckPassword(string pw)
+    {
+        if (!HasPassword()) return true;
+        string stored = File.ReadAllText(P("password.txt")).Trim();
+        bool legacy = IsLegacyHash(stored), valid = VerifyHash(pw, stored);
+        if (legacy && valid)
+        {
+            try { File.WriteAllText(P("password.txt"), Hash(pw), Encoding.ASCII); AuditPasswordChange("legacy password hash upgraded"); }
+            catch (Exception e) { Log("upgrading legacy password hash", e); }
+        }
+        return valid;
+    }
 
     public static List<int> LockPids()
     {
@@ -76,7 +140,22 @@ static class Sys
     {
         if (Off) return;
         if (LockPids().Count == 0) StartLock();   // lock.ps1 reads request.txt once it is up
-        File.WriteAllText(P("request.txt"), r, Encoding.ASCII);
+        File.WriteAllText(P("request.txt"), SignRequest(r), Encoding.ASCII);
+    }
+
+    static string SignRequest(string action)
+    {
+        if (!HasPassword()) return action;
+        string key = File.ReadAllText(P("password.txt")).Trim();
+        if (key.Length == 0) throw new InvalidDataException("password.txt is empty");
+        string ticks = DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string nonce = Guid.NewGuid().ToString("N");
+        string payload = "v1\n" + action + "\n" + ticks + "\n" + nonce;
+        using (var hmac = new HMACSHA256(Encoding.ASCII.GetBytes(key)))
+        {
+            string mac = BitConverter.ToString(hmac.ComputeHash(Encoding.UTF8.GetBytes(payload))).Replace("-", "");
+            return "v1|" + action + "|" + ticks + "|" + nonce + "|" + mac;
+        }
     }
 
     public static string Ffmpeg()
@@ -712,6 +791,7 @@ class SettingsUi
         c = Card(p, "Manage");
         facePw = new PasswordBox();
         facePwRow = AddRow(c, "Your password", "Needed to change Face ID.", facePw, Icon(0xE72E, "#8E8E93")).Grid;
+        // lock.ps1 accepts: lock, faceSetup, faceTest, faceReset, timerSet, and timer <seconds>.
         Action<string, string> send = (r, msg) => {
             if (Sys.Ffmpeg() == null) { Say("Install ffmpeg first"); return; }
             if (!Sys.CheckPassword(facePw.Password)) { Say("Wrong password"); return; }
@@ -796,12 +876,16 @@ class SettingsUi
             if (!Sys.CheckPassword(oldPw.Password)) { Say("Current password is wrong"); return; }
             if (newPw.Password.Length == 0) { Say("Type a new password"); return; }
             if (newPw.Password != newPw2.Password) { Say("The new passwords do not match"); return; }
-            File.WriteAllText(Sys.P("password.txt"), Sys.Hash(newPw.Password), Encoding.ASCII); clear(); Say("Password saved");
+            bool changing = Sys.HasPassword();
+            File.WriteAllText(Sys.P("password.txt"), Sys.Hash(newPw.Password), Encoding.ASCII);
+            Sys.AuditPasswordChange(changing ? "password changed" : "password set"); clear(); Say("Password saved");
         }, "Accent");
         removePwBtn = Btn("Remove password", () => {
             if (!Sys.CheckPassword(oldPw.Password)) { Say("Current password is wrong"); return; }
             if (!Confirm("Remove your password?", "Until you set a new one, any key opens the lock screen.")) return;
-            Del("password.txt"); clear(); Say("Password removed");
+            Del("password.txt");
+            if (Sys.HasPassword()) { Say("Password could not be removed; see log.txt"); return; }
+            Sys.AuditPasswordChange("password removed"); clear(); Say("Password removed");
         }, "Danger");
         save.Margin = new Thickness(0);
         var btns = HStack(save, removePwBtn); btns.Margin = new Thickness(0, 14, 0, 0); p.Children.Add(btns);

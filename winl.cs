@@ -1,17 +1,56 @@
 using System; using System.Runtime.InteropServices; using System.Diagnostics;
-public static class WinL {
+public static class WinHook {
   delegate IntPtr Proc(int n, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Proc fn, IntPtr mod, uint tid);
   [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int n, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
   [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  static Proc keep; static IntPtr hook;
+  public static volatile bool Pressed, RecPressed, CapsPressed, NumPressed, VolPressed, UsagePressed;
+  public static bool Start() {
+    var ready = new System.Threading.ManualResetEvent(false);
+    var t = new System.Threading.Thread(() => {
+      keep = Hook;
+      hook = SetWindowsHookEx(13, keep, GetModuleHandle(Process.GetCurrentProcess().MainModule.ModuleName), 0);
+      ready.Set();
+      MSG m; while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+    });
+    t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.Highest; t.Start();
+    ready.WaitOne(3000);
+    return hook != IntPtr.Zero;
+  }
+  static IntPtr Hook(int n, IntPtr w, IntPtr l) {
+    if (n >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104) && Marshal.ReadInt32(l) == 0x4C
+        && ((GetAsyncKeyState(0x5B) | GetAsyncKeyState(0x5C)) & 0x8000) != 0) {
+      keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+      Pressed = true; return (IntPtr)1;
+    }
+    if (n >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104)) {
+      int vk = Marshal.ReadInt32(l);
+      if (vk == 0x14) CapsPressed = true;
+      if (vk == 0x90) NumPressed = true;
+      if (vk >= 0xAD && vk <= 0xAF) VolPressed = true;   // mute / down / up
+    }
+    // Ctrl+Alt+R: start/stop screen recording
+    if (n >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104) && Marshal.ReadInt32(l) == 0x52
+        && (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x12) & 0x8000) != 0) {
+      RecPressed = true; return (IntPtr)1;
+    }
+    // Ctrl+Alt+U: AI usage
+    if (n >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104) && Marshal.ReadInt32(l) == 0x55
+        && (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x12) & 0x8000) != 0) {
+      UsagePressed = true; return (IntPtr)1;
+    }
+    return CallNextHookEx(hook, n, w, l);
+  }
+  [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+  [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint msg; public IntPtr w, l; public uint t; public int x, y; }
+}
+public static class WinWindow {
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  static Proc keep; static IntPtr hook;
-  // Note(what, e): a failure that has a harmless fallback; shows in the debug output (DebugView), never throws.
-  // Not log.txt: these run on background threads while lock.ps1 appends to that file from the UI thread.
-  static void Note(string what, Exception e) { Trace.WriteLine("FakeLock WinL " + what + ": " + e.Message); }
   // Windows refuses focus to background apps; a synthetic Alt tap lifts that block.
   public static IntPtr Fg() { return GetForegroundWindow(); }
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -42,9 +81,6 @@ public static class WinL {
     }
     return false;
   }
-  public static volatile bool Pressed;
-  public static volatile bool RecPressed;
-  public static volatile bool CapsPressed, NumPressed, VolPressed, UsagePressed;
   [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
   public static bool ClipListen(IntPtr h) { return AddClipboardFormatListener(h); }
@@ -69,11 +105,79 @@ public static class WinL {
     uint pid; GetWindowThreadProcessId(GetClipboardOwner(), out pid);
     try { return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; }
   }
-  // top-level windows whose title carries a percentage: "pid|class|title"
+  // 48 px shell icon (ExtractAssociatedIcon only gives 32 px, blurry once scaled up in the notch)
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct SHFI { public IntPtr hIcon; public int iIcon; public uint attr;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string type; }
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string p, uint a, ref SHFI f, uint cb, uint fl);
+  [DllImport("shell32.dll")] static extern int SHGetImageList(int i, ref Guid riid, out IntPtr ppv);
+  [DllImport("comctl32.dll")] static extern IntPtr ImageList_GetIcon(IntPtr himl, int i, int fl);
+  [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+  public static System.Windows.Media.Imaging.BitmapSource BigIcon(string path) {
+    var f = new SHFI(); if (SHGetFileInfo(path, 0, ref f, (uint)Marshal.SizeOf(f), 0x4000) == IntPtr.Zero) return null;   // SHGFI_SYSICONINDEX
+    var iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"); IntPtr il;
+    if (SHGetImageList(2, ref iid, out il) != 0) return null;   // SHIL_EXTRALARGE = 48 px
+    var h = ImageList_GetIcon(il, f.iIcon, 1); if (h == IntPtr.Zero) return null;   // ILD_TRANSPARENT
+    try { var b = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(h, System.Windows.Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions()); b.Freeze(); return b; }
+    finally { DestroyIcon(h); }
+  }
+  // seconds since the last mouse / keyboard input (are you at the laptop?)
+  [StructLayout(LayoutKind.Sequential)] struct LASTINPUT { public uint cb; public uint t; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUT li);
+  // seconds the PC was awake (stops counting while asleep / hibernated)
+  [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong t);
+  public static double AwakeSeconds() { ulong t; QueryUnbiasedInterruptTime(out t); return t / 1e7; }
+  public static double IdleSeconds() { var li = new LASTINPUT(); li.cb = 8; GetLastInputInfo(ref li); return ((uint)Environment.TickCount - li.t) / 1000.0; }
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
+  // tool window that never takes focus (for the recording pill)
+  public static void NoActivate(IntPtr h) { SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x08000000 | 0x80); }
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
+  // move to the very top of the always-on-top windows without stealing focus or moving
+  public static void Raise(IntPtr h) { SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0013); }
+  // move + resize in one call (device px): separate Left / Width sets showed one frame half-way
+  public static void Place(IntPtr h, int x, int y, int w, int ht) { SetWindowPos(h, IntPtr.Zero, x, y, w, ht, 0x0014); }
+  // input language of a window's thread (low word of its keyboard layout, e.g. 0x0409 en-US, 0x0804 zh-CN)
+  [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] static extern uint WinThread(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll", EntryPoint = "GetKeyboardLayout")] static extern IntPtr KbLayout(uint thread);
+  public static int KbLang(IntPtr h) { return (int)((long)KbLayout(WinThread(h, IntPtr.Zero)) & 0xFFFF); }
+  // IME mode of that window: 1 native (e.g. Pinyin Chinese), 0 alphanumeric (Pinyin's English mode / IME off), null unknown
+  [DllImport("imm32.dll")] static extern IntPtr ImmGetDefaultIMEWnd(IntPtr h);
+  [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] static extern IntPtr SendTo(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
+  public static int? ImeMode(IntPtr h) {
+    IntPtr ime = ImmGetDefaultIMEWnd(h); if (ime == IntPtr.Zero) return null; IntPtr r;
+    if (SendTo(ime, 0x283, new IntPtr(5), IntPtr.Zero, 2, 40, out r) == IntPtr.Zero) return null;   // WM_IME_CONTROL, IMC_GETOPENSTATUS
+    if (r == IntPtr.Zero) return 0;
+    if (SendTo(ime, 0x283, new IntPtr(1), IntPtr.Zero, 2, 40, out r) == IntPtr.Zero) return null;   // IMC_GETCONVERSIONMODE
+    return ((long)r & 1) != 0 ? 1 : 0;                                                             // IME_CMODE_NATIVE
+  }
+  [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  // WacOS's own notch ("Ilha Dinamica"): hidden while ours animates, so it never peeks out or jumps in front
+  public static void WacNotch(bool show) { var h = FindWindow("ShellIlha", null); if (h != IntPtr.Zero) ShowWindow(h, show ? 8 : 0); }
+  [StructLayout(LayoutKind.Sequential)] struct WRECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out WRECT r);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  // WacOS menu bar height as a fraction of the screen height (0 if WacOS is not running); same pixel space for both
+  public static double MenuBarRatio() { var h = FindWindow("ShellBarraDeMenus", null); WRECT r; if (h == IntPtr.Zero || !GetWindowRect(h, out r)) return 0; int cy = GetSystemMetrics(1); return cy > 0 ? (r.B - r.T) / (double)cy : 0; }
+}
+static class WinDiagnostics {
+  public static void Note(string what, Exception e) { Trace.WriteLine("FakeLock Win32 " + what + ": " + e.Message); }
+}
+public enum QuickShareState { Idle, InProgress, Completed, Failed }
+public sealed class QuickShareUpdate {
+  public QuickShareState State { get; private set; }
+  public int? Percent { get; private set; }
+  public QuickShareUpdate(QuickShareState state, int? percent) { State = state; Percent = percent; }
+}
+public static class WinProgress {
+  public static volatile QuickShareState QsState = QuickShareState.Idle;
+  public static volatile int QsPercent;
+  public static volatile bool QsWatch, QsFailed;
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   public static string[] ProgressTitles() {
     var o = new System.Collections.Generic.List<string>();
     EnumWindows((h, l) => {
@@ -85,8 +189,6 @@ public static class WinL {
       return true; }, IntPtr.Zero);
     return o.ToArray();
   }
-  // Edge / Chrome keep the total size of a running download in their History DB (Windows' own winsqlite3 reads it).
-  // The browser holds the DB open, so read a copy. Returns 0 when not found.
   [DllImport("winsqlite3.dll")] static extern int sqlite3_open_v2(byte[] f, out IntPtr db, int flags, IntPtr vfs);
   [DllImport("winsqlite3.dll")] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int n, out IntPtr st, IntPtr tail);
   [DllImport("winsqlite3.dll")] static extern int sqlite3_bind_text16(IntPtr st, int i, [MarshalAs(UnmanagedType.LPWStr)] string s, int n, IntPtr d);
@@ -111,22 +213,20 @@ public static class WinL {
         }
         sqlite3_close(db);
         if (r > 0) return r;
-      } catch (Exception e) { Note("download size from " + h, e); }
+      } catch (Exception e) { WinDiagnostics.Note("download size from " + h, e); }
     }
     return 0;
   }
-  // Quick Share: its window stays hidden while a phone transfer runs (progress lives in a toast), but its own log
-  // writes "TransferMetadata<... status: kInProgress, ... progress: 26.12 ..." several times a second: tail that.
-  public static volatile int QsPct = -1; public static volatile bool QsWatch, QsFailed;
+  [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string title);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   public static bool QsVisible() { var h = FindWindow("Google.Windows.NearbyShare", null); return h != IntPtr.Zero && IsWindowVisible(h); }
   static readonly System.Text.RegularExpressions.Regex QsRx = new System.Text.RegularExpressions.Regex(@"status: (k\w+), is_final_status: \d+, is_self_share: \d+, progress: ([\d.]+)");
-  public static int QsParse(string text, ref bool failed) {   // last transfer status in a log chunk: -2 = none, -1 = ended
-    var ms = QsRx.Matches(text); if (ms.Count == 0) return -2;
-    var m = ms[ms.Count - 1]; string st = m.Groups[1].Value;
-    if (st == "kInProgress" || st == "kConnecting" || st == "kAwaitingRemoteAcceptance" || st == "kAwaitingLocalConfirmation")
-      return Math.Min(99, (int)double.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture));
-    failed = st != "kComplete"; return -1;
+  public static QuickShareUpdate ParseQuickShare(string text) {
+    var ms = QsRx.Matches(text); if (ms.Count == 0) return null;
+    var m = ms[ms.Count - 1]; string status = m.Groups[1].Value;
+    if (status == "kInProgress" || status == "kConnecting" || status == "kAwaitingRemoteAcceptance" || status == "kAwaitingLocalConfirmation")
+      return new QuickShareUpdate(QuickShareState.InProgress, Math.Min(99, (int)double.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture)));
+    return new QuickShareUpdate(status == "kComplete" ? QuickShareState.Completed : QuickShareState.Failed, null);
   }
   public static void StartQuickShareProbe() {
     var t = new System.Threading.Thread(() => {
@@ -135,45 +235,30 @@ public static class WinL {
       while (true) {
         System.Threading.Thread.Sleep(300);
         try {
-          if (!System.IO.File.Exists(log)) { QsPct = -1; pos = -1; continue; }
+          if (!System.IO.File.Exists(log)) { QsState = QuickShareState.Idle; pos = -1; continue; }
           using (var f = new System.IO.FileStream(log, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete)) {
             long len = f.Length;
-            if (pos < 0 || len < pos) pos = len;   // start at the end (old transfers don't count); a new log restarts it
+            if (pos < 0 || len < pos) pos = len;
             if (len > pos) {
               f.Seek(pos, System.IO.SeekOrigin.Begin); var buf = new byte[len - pos]; int n = f.Read(buf, 0, buf.Length); pos += n;
-              bool failed = false; int r = QsParse(System.Text.Encoding.UTF8.GetString(buf, 0, n), ref failed);
-              if (r != -2) { QsFailed = r == -1 && failed; QsPct = r; lastHit = DateTime.Now; }
+              var update = ParseQuickShare(System.Text.Encoding.UTF8.GetString(buf, 0, n));
+              if (update != null) {
+                QsFailed = update.State == QuickShareState.Failed;
+                if (update.Percent.HasValue) QsPercent = update.Percent.Value;
+                QsState = update.State;
+                lastHit = DateTime.Now;
+              }
             }
           }
-          // only end on its own complete / fail line, the app closing, or 10 min silent (waiting for Accept on the phone can take a while)
-          if (QsPct >= 0 && ((DateTime.Now - lastHit).TotalMinutes > 10 || Process.GetProcessesByName("nearby_share").Length == 0)) QsPct = -1;
-        } catch (Exception e) { Note("Quick Share log", e); }
+          if (QsState == QuickShareState.InProgress && ((DateTime.Now - lastHit).TotalMinutes > 10 || Process.GetProcessesByName("nearby_share").Length == 0))
+            QsState = QuickShareState.Idle;
+        } catch (Exception e) { WinDiagnostics.Note("Quick Share log", e); }
       }
     });
     t.IsBackground = true; t.Start();
   }
-  // 48 px shell icon (ExtractAssociatedIcon only gives 32 px, blurry once scaled up in the notch)
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct SHFI { public IntPtr hIcon; public int iIcon; public uint attr;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string type; }
-  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string p, uint a, ref SHFI f, uint cb, uint fl);
-  [DllImport("shell32.dll")] static extern int SHGetImageList(int i, ref Guid riid, out IntPtr ppv);
-  [DllImport("comctl32.dll")] static extern IntPtr ImageList_GetIcon(IntPtr himl, int i, int fl);
-  [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
-  public static System.Windows.Media.Imaging.BitmapSource BigIcon(string path) {
-    var f = new SHFI(); if (SHGetFileInfo(path, 0, ref f, (uint)Marshal.SizeOf(f), 0x4000) == IntPtr.Zero) return null;   // SHGFI_SYSICONINDEX
-    var iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"); IntPtr il;
-    if (SHGetImageList(2, ref iid, out il) != 0) return null;   // SHIL_EXTRALARGE = 48 px
-    var h = ImageList_GetIcon(il, f.iIcon, 1); if (h == IntPtr.Zero) return null;   // ILD_TRANSPARENT
-    try { var b = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(h, System.Windows.Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions()); b.Freeze(); return b; }
-    finally { DestroyIcon(h); }
-  }
-  // seconds since the last mouse / keyboard input (are you at the laptop?)
-  [StructLayout(LayoutKind.Sequential)] struct LASTINPUT { public uint cb; public uint t; }
-  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUT li);
-  // seconds the PC was awake (stops counting while asleep / hibernated)
-  [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong t);
-  public static double AwakeSeconds() { ulong t; QueryUnbiasedInterruptTime(out t); return t / 1e7; }
-  public static double IdleSeconds() { var li = new LASTINPUT(); li.cb = 8; GetLastInputInfo(ref li); return ((uint)Environment.TickCount - li.t) / 1000.0; }
+}
+public static class WinAudio {
   public static volatile bool VolChanged, VolMuted; public static volatile float VolLevel;
   static object volKeep, volCb;
   public static bool WatchVolume() {
@@ -184,114 +269,38 @@ public static class WinL {
       volKeep = o; volCb = cb; return true;
     } catch { return false; }
   }
-  // master volume (Core Audio), 0..1
-  // set master volume 0..1 (unmutes) / mute on the default output; false when there's no device
   public static bool SetVolume(float v) { var o = VolEp(); if (o == null) return false; o.SetMute(false, IntPtr.Zero); return o.SetMasterVolumeLevelScalar(Math.Max(0f, Math.Min(1f, v)), IntPtr.Zero) >= 0; }
   public static bool SetMuted(bool m) { var o = VolEp(); return o != null && o.SetMute(m, IntPtr.Zero) >= 0; }
   static IAudioEndpointVolume VolEp() {
     try { var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
       var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o); return (IAudioEndpointVolume)o; } catch { return null; }
   }
-  public static float Volume(out bool mute) {
-    mute = false;
+  public static bool TryGetVolume(out float level, out bool mute) {
+    level = 0; mute = false;
     try {
       var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
       var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
-      var v = (IAudioEndpointVolume)o; float f; v.GetMasterVolumeLevelScalar(out f); bool m; v.GetMute(out m); mute = m; return f;
-    } catch { return -1; }
+      var v = (IAudioEndpointVolume)o; v.GetMasterVolumeLevelScalar(out level); v.GetMute(out mute); return true;
+    } catch { return false; }
   }
-  // default microphone muted? 1 / 0, -1 when there is no mic (Lenovo's mic key mutes this endpoint)
-  public static int MicMuted() {
+  public static bool? MicMuted() {
     try {
       var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(1, 1, out dev);
       var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
-      bool m; ((IAudioEndpointVolume)o).GetMute(out m); return m ? 1 : 0;
-    } catch { return -1; }
+      bool m; ((IAudioEndpointVolume)o).GetMute(out m); return m;
+    } catch { return null; }
   }
-  // screen brightness from WMI events (laptop panel); -1 until the first change
-  public static volatile int Brightness = -1; public static volatile bool BriChanged;
+}
+public static class WinDisplay {
+  public static int Brightness; public static volatile bool BriChanged;
+  static object keepW;
   public static void WatchBrightness() {
     try {
       var w = new System.Management.ManagementEventWatcher(new System.Management.ManagementScope("root\\WMI"),
         new System.Management.EventQuery("SELECT * FROM WmiMonitorBrightnessEvent"));
       w.EventArrived += (s, e) => { Brightness = Convert.ToInt32(e.NewEvent["Brightness"]); BriChanged = true; };
       w.Start(); keepW = w;
-    } catch (Exception e) { Note("brightness events (no brightness pill)", e); }
-  }
-  static object keepW;
-
-  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
-  [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
-  // tool window that never takes focus (for the recording pill)
-  public static void NoActivate(IntPtr h) { SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x08000000 | 0x80); }
-  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
-  // move to the very top of the always-on-top windows without stealing focus or moving
-  public static void Raise(IntPtr h) { SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0013); }
-  // move + resize in one call (device px): separate Left / Width sets showed one frame half-way
-  public static void Place(IntPtr h, int x, int y, int w, int ht) { SetWindowPos(h, IntPtr.Zero, x, y, w, ht, 0x0014); }
-  // input language of a window's thread (low word of its keyboard layout, e.g. 0x0409 en-US, 0x0804 zh-CN)
-  [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] static extern uint WinThread(IntPtr h, IntPtr pid);
-  [DllImport("user32.dll", EntryPoint = "GetKeyboardLayout")] static extern IntPtr KbLayout(uint thread);
-  public static int KbLang(IntPtr h) { return (int)((long)KbLayout(WinThread(h, IntPtr.Zero)) & 0xFFFF); }
-  // IME mode of that window: 1 native (e.g. Pinyin Chinese), 0 alphanumeric (Pinyin's English mode / IME off), -1 unknown
-  [DllImport("imm32.dll")] static extern IntPtr ImmGetDefaultIMEWnd(IntPtr h);
-  [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] static extern IntPtr SendTo(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
-  public static int ImeMode(IntPtr h) {
-    IntPtr ime = ImmGetDefaultIMEWnd(h); if (ime == IntPtr.Zero) return -1; IntPtr r;
-    if (SendTo(ime, 0x283, new IntPtr(5), IntPtr.Zero, 2, 40, out r) == IntPtr.Zero) return -1;   // WM_IME_CONTROL, IMC_GETOPENSTATUS
-    if (r == IntPtr.Zero) return 0;
-    if (SendTo(ime, 0x283, new IntPtr(1), IntPtr.Zero, 2, 40, out r) == IntPtr.Zero) return -1;   // IMC_GETCONVERSIONMODE
-    return ((long)r & 1) != 0 ? 1 : 0;                                                             // IME_CMODE_NATIVE
-  }
-  [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string title);
-  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
-  // WacOS's own notch ("Ilha Dinamica"): hidden while ours animates, so it never peeks out or jumps in front
-  public static void WacNotch(bool show) { var h = FindWindow("ShellIlha", null); if (h != IntPtr.Zero) ShowWindow(h, show ? 8 : 0); }
-  [StructLayout(LayoutKind.Sequential)] struct WRECT { public int L, T, R, B; }
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out WRECT r);
-  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
-  // WacOS menu bar height as a fraction of the screen height (0 if WacOS is not running); same pixel space for both
-  public static double MenuBarRatio() { var h = FindWindow("ShellBarraDeMenus", null); WRECT r; if (h == IntPtr.Zero || !GetWindowRect(h, out r)) return 0; int cy = GetSystemMetrics(1); return cy > 0 ? (r.B - r.T) / (double)cy : 0; }
-  [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
-  [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint msg; public IntPtr w, l; public uint t; public int x, y; }
-  // The hook lives on its own thread with its own message loop, so it answers Windows instantly even
-  // while the UI thread is busy animating (a slow hook gets skipped, then removed, by Windows).
-  public static bool Start() {
-    var ready = new System.Threading.ManualResetEvent(false);
-    var t = new System.Threading.Thread(() => {
-      keep = Hook;
-      hook = SetWindowsHookEx(13, keep, GetModuleHandle(Process.GetCurrentProcess().MainModule.ModuleName), 0);
-      ready.Set();
-      MSG m; while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
-    });
-    t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.Highest; t.Start();
-    ready.WaitOne(3000);
-    return hook != IntPtr.Zero;
-  }
-  static IntPtr Hook(int n, IntPtr w, IntPtr l) {
-    if (n >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104) && Marshal.ReadInt32(l) == 0x4C
-        && ((GetAsyncKeyState(0x5B) | GetAsyncKeyState(0x5C)) & 0x8000) != 0) {
-      // tap an unused key so releasing Win doesn't pop the Start menu
-      keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero);
-      Pressed = true; return (IntPtr)1;
-    }
-    if (n >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104)) {
-      int vk = Marshal.ReadInt32(l);
-      if (vk == 0x14) CapsPressed = true;
-      if (vk == 0x90) NumPressed = true;
-      if (vk >= 0xAD && vk <= 0xAF) VolPressed = true;   // mute / down / up
-    }
-    // Ctrl+Alt+R: start/stop screen recording
-    if (n >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104) && Marshal.ReadInt32(l) == 0x52
-        && (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x12) & 0x8000) != 0) {
-      RecPressed = true; return (IntPtr)1;
-    }
-    // Ctrl+Alt+U: AI usage
-    if (n >= 0 && (w == (IntPtr)0x100 || w == (IntPtr)0x104) && Marshal.ReadInt32(l) == 0x55
-        && (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x12) & 0x8000) != 0) {
-      UsagePressed = true; return (IntPtr)1;
-    }
-    return CallNextHookEx(hook, n, w, l);
+    } catch (Exception e) { WinDiagnostics.Note("brightness events (no brightness pill)", e); }
   }
 }
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
@@ -304,9 +313,9 @@ interface IAudioEndpointVolumeCallback { [PreserveSig] int OnNotify(IntPtr data)
 class VolCallback : IAudioEndpointVolumeCallback {
   public int OnNotify(IntPtr data) {
     // AUDIO_VOLUME_NOTIFICATION_DATA: GUID (16 bytes), BOOL muted, float master volume
-    WinL.VolMuted = Marshal.ReadInt32(data, 16) != 0;
-    WinL.VolLevel = BitConverter.ToSingle(BitConverter.GetBytes(Marshal.ReadInt32(data, 20)), 0);
-    WinL.VolChanged = true; return 0;
+    WinAudio.VolMuted = Marshal.ReadInt32(data, 16) != 0;
+    WinAudio.VolLevel = BitConverter.ToSingle(BitConverter.GetBytes(Marshal.ReadInt32(data, 20)), 0);
+    WinAudio.VolChanged = true; return 0;
   }
 }
 [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

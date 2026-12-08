@@ -105,7 +105,7 @@ if ($env:FAKELOCK_ACTTEST) {
       22 { Show-Copied 'screenshot' }
       28 { Write-Log 'act-test: caps'; Show-Caps $true }
       32 { Show-Caps $false }
-      38 { $mu = $false; $rv = [WinL]::Volume([ref]$mu); Write-Log "act-test: volume real $rv"; Show-Level 'volume' ([string][char]0xE767) $rv }
+      38 { $mu = $false; $rv = [single]0; if ([WinAudio]::TryGetVolume([ref]$rv, [ref]$mu)) { Write-Log "act-test: volume real $rv"; Show-Level 'volume' ([string][char]0xE767) $rv } else { Write-Log 'act-test: volume unavailable' } }
       40 { Write-Log ("act-test: vol fill scale {0}" -f $script:lvFill.RenderTransform.ScaleX) }
       47 { $fl = $script:lvFill; Write-Log ("act-test: bri fill scale {0}" -f $fl.RenderTransform.ScaleX) }
       44 { $rb = (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness).CurrentBrightness; Write-Log "act-test: brightness real $rb"; Show-Level 'brightness' ([string][char]0xE706) ($rb / 100) }
@@ -138,6 +138,30 @@ if ($env:FAKELOCK_AUDIT) {
     if ($ok) { $script:auPass++ } else { $script:auFail++ }
     Write-Log ("AUDIT {0} {1}{2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $name, $(if ($why) { " - $why" } else { '' }))
   }
+  $testKey = '0123456789ABCDEF0123456789ABCDEF'
+  $testTicks = [DateTime]::UtcNow.Ticks.ToString([Globalization.CultureInfo]::InvariantCulture)
+  $testNonce = [guid]::NewGuid().ToString('N')
+  $testMac = Get-RequestMac $testKey 'faceReset' $testTicks $testNonce
+  $testRequest = "v1|faceReset|$testTicks|$testNonce|$testMac"
+  $script:settingsNonces = @{}
+  Write-Check 'signed settings request accepted' ((Get-AuthorizedSettingsAction $testRequest $true $testKey) -eq 'faceReset')
+  Write-Check 'signed settings request cannot be replayed' ($null -eq (Get-AuthorizedSettingsAction $testRequest $true $testKey))
+  $badNonce = [guid]::NewGuid().ToString('N'); $badMac = '0' * 64
+  if ($badMac -eq $testMac) { $badMac = 'F' * 64 }
+  Write-Check 'settings request rejects invalid signature' ($null -eq (Get-AuthorizedSettingsAction "v1|faceReset|$testTicks|$badNonce|$badMac" $true $testKey))
+  $oldTicks = ([DateTime]::UtcNow - [TimeSpan]::FromMinutes(6)).Ticks.ToString([Globalization.CultureInfo]::InvariantCulture)
+  $oldNonce = [guid]::NewGuid().ToString('N'); $oldMac = Get-RequestMac $testKey 'faceReset' $oldTicks $oldNonce
+  Write-Check 'settings request rejects expired signature' ($null -eq (Get-AuthorizedSettingsAction "v1|faceReset|$oldTicks|$oldNonce|$oldMac" $true $testKey))
+  Write-Check 'no-password request remains compatible' ((Get-AuthorizedSettingsAction 'faceReset' $false '') -eq 'faceReset')
+  Write-Check 'password-protected request rejects unsigned action' ($null -eq (Get-AuthorizedSettingsAction 'faceReset' $true $testKey))
+  $qsNone = [WinProgress]::ParseQuickShare('unrelated log text')
+  $qsActive = [WinProgress]::ParseQuickShare('status: kInProgress, is_final_status: 0, is_self_share: 0, progress: 26.12')
+  $qsDone = [WinProgress]::ParseQuickShare('status: kComplete, is_final_status: 1, is_self_share: 0, progress: 100')
+  $qsFailed = [WinProgress]::ParseQuickShare('status: kFailed, is_final_status: 1, is_self_share: 0, progress: 0')
+  Write-Check 'Quick Share parser ignores unrelated text' ($null -eq $qsNone)
+  Write-Check 'Quick Share parser reads progress' ($qsActive.State -eq [QuickShareState]::InProgress -and $qsActive.Percent -eq 26)
+  Write-Check 'Quick Share parser reports completion' ($qsDone.State -eq [QuickShareState]::Completed -and $null -eq $qsDone.Percent)
+  Write-Check 'Quick Share parser reports failure' ($qsFailed.State -eq [QuickShareState]::Failed -and $null -eq $qsFailed.Percent)
   function Test-Near($a, $b) { [math]::Abs([double]$a - [double]$b) -lt 1.5 }
   # nothing open: our plain notch, no balls, nothing left over
   function Check-Idle([string]$step) {
@@ -154,7 +178,7 @@ if ($env:FAKELOCK_AUDIT) {
   }
   function Check-Hover([string]$step, [string]$kind) {
     $c = [Windows.Forms.Cursor]::Position
-    Write-Check "$step open: $kind" ($script:actOpen -and $script:actKind -eq $kind) "kind=$($script:actKind) hover=$($script:mdHover) cursor=$($c.X),$($c.Y) idle=$([WinL]::IdleSeconds())s"
+    Write-Check "$step open: $kind" ($script:actOpen -and $script:actKind -eq $kind) "kind=$($script:actKind) hover=$($script:mdHover) cursor=$($c.X),$($c.Y) idle=$([WinWindow]::IdleSeconds())s"
   }
   function Check-Open([string]$step, [string]$kindLike) {
     Write-Check "$step open: $kindLike" ($script:actOpen -and $script:actKind -like $kindLike) "kind=$($script:actKind) open=$($script:actOpen)"
@@ -239,7 +263,7 @@ if ($env:FAKELOCK_AUDIT) {
     @(228, { Unlock }), @(238, { Check-Unlocked 'unlock after flash'; Check-Idle 'unlock after flash' }),
     # ----- progress pill + hover detail + side balls (Quick Share, AI working, music) -----
     @(240, { Set-MouseAway; Set-Content $sf 'working'; Write-Qs 'kInProgress' 30 }),
-    @(244, { Write-Check 'qs + AI: both ongoing' ((@(Get-OngoingOrder) -contains 'prog') -and (@(Get-OngoingOrder) -contains 'ai')) "order $(@(Get-OngoingOrder) -join ',')" }),
+    @(244, { $order = @(Update-OngoingOrder); Write-Check 'qs + AI: both ongoing' (($order -contains 'prog') -and ($order -contains 'ai')) "order $($order -join ',')" }),
     @(245, { Select-Ongoing 'prog' 1 }),
     @(248, { Check-Open 'qs centre' 'prog'; Write-Check 'qs centre: AI as left ball' ($script:leftKind -eq 'ai' -and (& $af ActBallL).Visibility -eq 'Visible') "left=$($script:leftKind)"
              Write-Check 'qs pill: no number' ($script:pgNum.Visibility -ne 'Visible'); Test-InPill $script:pgIcon 'qs pill icon' }),
@@ -258,7 +282,7 @@ if ($env:FAKELOCK_AUDIT) {
     @(276, { Show-Lock }), @(278, { Write-Check 'lock over detail: closed' (-not $script:actOpen) "open=$($script:actOpen) kind=$($script:actKind)" }),
     @(279, { Set-MouseAway; Unlock }), @(289, { Check-Unlocked 'unlock with qs'; Write-Check 'unlock with qs: something shown' $script:actOpen "kind=$($script:actKind)" }),
     @(290, { Write-Qs 'kComplete' 100 }), @(294, { Check-Seen 'qs done tick' 'prog-done-True' }),
-    @(300, { Write-Check 'qs gone from ongoing' (-not (@(Get-OngoingOrder) -contains 'prog')) "order $(@(Get-OngoingOrder) -join ',')" }),
+    @(300, { $order = @(Update-OngoingOrder); Write-Check 'qs gone from ongoing' (-not ($order -contains 'prog')) "order $($order -join ',')" }),
     @(301, { Write-Qs 'kInProgress' 10 }), @(304, { Write-Qs 'kFailed' 10 }), @(307, { Check-Seen 'qs failed: grey x' 'prog-done-False' }),
     # ----- music player hover with AI working: left ball is AI, never music -----
     @(314, { $script:mdIcon = $progFolderImg; $script:mdPlaying = $true; Select-Ongoing 'media' 1 }),
@@ -269,9 +293,9 @@ if ($env:FAKELOCK_AUDIT) {
     @(335, { $script:mdPlaying = $false; Set-Content $sf 'done' }),
     @(337, { Show-Copied 'screenshot' }), @(338, { Check-Open 'screenshot flash' 'copy-screenshot' }),
     # ----- Silent / Ring through the real volume path, battery, Wi-Fi / VPN, privacy dots -----
-    @(342, { [WinL]::VolMuted = $true; [WinL]::VolChanged = $true }), @(343, { Check-Open 'mute: silent' 'silent-on'; Test-InPill $script:actIcon 'silent bell' }),
-    @(345, { [WinL]::VolMuted = $false; [WinL]::VolChanged = $true }), @(346, { Check-Open 'unmute: ring' 'silent-off' }),
-    @(347, { [WinL]::VolLevel = 0.4; [WinL]::VolChanged = $true }), @(348, { Check-Open 'level change: volume bar, not bell' 'volume' }),
+    @(342, { [WinAudio]::VolMuted = $true; [WinAudio]::VolChanged = $true }), @(343, { Check-Open 'mute: silent' 'silent-on'; Test-InPill $script:actIcon 'silent bell' }),
+    @(345, { [WinAudio]::VolMuted = $false; [WinAudio]::VolChanged = $true }), @(346, { Check-Open 'unmute: ring' 'silent-off' }),
+    @(347, { [WinAudio]::VolLevel = 0.4; [WinAudio]::VolChanged = $true }), @(348, { Check-Open 'level change: volume bar, not bell' 'volume' }),
     @(354, { Show-Battery 'charging' 64 }), @(355, { Check-Open 'charging' 'battery-charging'; Test-InPill $script:btFill.Parent 'battery shape' }),
     @(361, { Show-Battery 'low' 18 }), @(362, { Check-Open 'low battery' 'battery-low'; Test-InPill $script:actRight 'low battery text' }),
     @(370, { Show-Net 'wifi' $true 'PutraFiber' }), @(371, { Check-Open 'wifi on' 'net-wifi-True'; Test-InPill $script:actRight 'wifi text' }),
@@ -682,7 +706,7 @@ if ($env:FAKELOCK_AITEST) {
              $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder; $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($rtb))
              $fs = [IO.File]::Create((Join-Path $env:FAKELOCK_AITEST 'work.png')); $enc.Save($fs); $fs.Close()
              Write-Log "ai-test: pill $([int]$actPill.ActualWidth) px wide, click opens: $(Open-ActivitySource)" } }
-      22 { Write-Log "ai-test: front app after click: $([WinL]::FgProcess())" }
+      22 { Write-Log "ai-test: front app after click: $([WinWindow]::FgProcess())" }
       24 { Write-Log 'ai-test: approval'; Set-Content $sf 'approval' }
       32 { Write-Log 'ai-test: working again'; Set-Content $sf 'working' }
       38 { Write-Log 'ai-test: flash over AI'; Show-Caps $true }
