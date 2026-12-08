@@ -545,4 +545,61 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
   public void SetGeo(double w, double h, double pad, double r) { Geo = new Point4D(w, h, pad, r); }
 }
 
+public static class PasswordKdf {
+  const int Iterations = 150000;
+  public sealed class CheckResult {
+    public readonly bool Valid;
+    public readonly string UpgradeHash;
+    public CheckResult(bool valid, string upgradeHash) { Valid = valid; UpgradeHash = upgradeHash; }
+  }
+  public static string Hash(string password) {
+    byte[] salt = new byte[16];
+    using (var random = System.Security.Cryptography.RandomNumberGenerator.Create()) random.GetBytes(salt);
+    using (var derive = new System.Security.Cryptography.Rfc2898DeriveBytes(password, salt, Iterations))
+      return "pbkdf2-sha1$" + Iterations.ToString(System.Globalization.CultureInfo.InvariantCulture) + "$" +
+        Convert.ToBase64String(salt) + "$" + Convert.ToBase64String(derive.GetBytes(32));
+  }
+  static string LegacyHash(string password) {
+    using (var sha = System.Security.Cryptography.SHA256.Create())
+      return BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(password))).Replace("-", "");
+  }
+  static bool IsLegacyHash(string stored) {
+    return stored != null && System.Text.RegularExpressions.Regex.IsMatch(stored, "^[A-Fa-f0-9]{64}$");
+  }
+  static bool FixedTimeEquals(string left, string right) {
+    if (left == null || right == null || left.Length != right.Length) return false;
+    int diff = 0;
+    for (int i = 0; i < left.Length; i++) diff |= left[i] ^ right[i];
+    return diff == 0;
+  }
+  static bool FixedTimeEquals(byte[] left, byte[] right) {
+    if (left == null || right == null || left.Length != right.Length) return false;
+    int diff = 0;
+    for (int i = 0; i < left.Length; i++) diff |= left[i] ^ right[i];
+    return diff == 0;
+  }
+  public static bool VerifyHash(string password, string stored) {
+    if (password == null || stored == null) return false;
+    if (IsLegacyHash(stored)) return FixedTimeEquals(LegacyHash(password), stored);
+    string[] parts = stored.Split('$');
+    int iterations;
+    if (parts.Length != 4 || parts[0] != "pbkdf2-sha1" ||
+        !int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out iterations) ||
+        iterations < 100000 || iterations > 1000000) return false;
+    byte[] salt, expected;
+    try { salt = Convert.FromBase64String(parts[2]); expected = Convert.FromBase64String(parts[3]); }
+    catch (FormatException) { return false; }
+    if (salt.Length != 16 || expected.Length != 32) return false;
+    using (var derive = new System.Security.Cryptography.Rfc2898DeriveBytes(password, salt, iterations))
+      return FixedTimeEquals(derive.GetBytes(expected.Length), expected);
+  }
+  static CheckResult Check(string password, string stored) {
+    bool legacy = IsLegacyHash(stored), valid = VerifyHash(password, stored);
+    return new CheckResult(valid, legacy && valid ? Hash(password) : null);
+  }
+  public static System.Threading.Tasks.Task<CheckResult> CheckAsync(string password, string stored) {
+    return System.Threading.Tasks.Task.Run(() => Check(password, stored));
+  }
+}
+
 }
