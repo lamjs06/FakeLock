@@ -52,11 +52,6 @@ function Test-PasswordHash([string]$password, [string]$stored, [switch]$UpgradeL
   try { return (Test-FixedTimeBytes $derive.GetBytes($expected.Length) $expected) }
   finally { $derive.Dispose() }
 }
-function Test-Password([string]$password) {
-  if (-not (Test-Path -LiteralPath $pwFile)) { return $true }
-  $stored = (Get-Content -LiteralPath $pwFile -Raw -ErrorAction Stop).Trim()
-  return (Test-PasswordHash $password $stored -UpgradeLegacy)
-}
 function Get-RequestMac([string]$key, [string]$action, [string]$ticks, [string]$nonce) {
   $hmac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::ASCII.GetBytes($key))
   try {
@@ -918,17 +913,88 @@ function Stop-Video {
 }
 
 $pw = & $f Pwd
+$script:passwordTask = $null
+$script:passwordTaskPassword = $null
+$script:passwordTaskStored = $null
+$script:passwordTaskFromEnter = $false
+$script:passwordEnterPending = $false
 $passwordDebounce = New-Object Windows.Threading.DispatcherTimer
 $passwordDebounce.Interval = [TimeSpan]::FromMilliseconds(250)
-$passwordDebounce.Add_Tick({
-  $passwordDebounce.Stop()
-  if ($pw.Password -and (Test-Path $pwFile) -and (Test-Password $pw.Password)) {
+$passwordCheckPoll = New-Object Windows.Threading.DispatcherTimer
+$passwordCheckPoll.Interval = [TimeSpan]::FromMilliseconds(40)
+function Reject-Password {
+  $pw.Password = ''
+  $shake = New-Object Windows.Media.Animation.DoubleAnimation -10, 10, ([TimeSpan]::FromMilliseconds(50))
+  $shake.AutoReverse = $true; $shake.RepeatBehavior = New-Object Windows.Media.Animation.RepeatBehavior 3
+  $shake.FillBehavior = 'Stop'
+  (& $f Shake).BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $shake)
+}
+function Start-PasswordVerification([string]$password, [switch]$FromEnter) {
+  if ($script:passwordTask) {
+    if ($FromEnter) { $script:passwordEnterPending = $true }
+    return
+  }
+  try {
+    $stored = (Get-Content -LiteralPath $pwFile -Raw -ErrorAction Stop).Trim()
+    $script:passwordTaskPassword = $password
+    $script:passwordTaskStored = $stored
+    $script:passwordTaskFromEnter = [bool]$FromEnter -or $script:passwordEnterPending
+    $script:passwordEnterPending = $false
+    $script:passwordTask = [PasswordKdf]::CheckAsync($password, $stored)
+    $passwordCheckPoll.Start()
+  } catch {
+    Write-Log "password verification failed: $_"
+    if ($FromEnter) { Reject-Password }
+  }
+}
+$passwordCheckPoll.Add_Tick({
+  $task = $script:passwordTask
+  if (-not $task -or -not $task.IsCompleted) { return }
+  $passwordCheckPoll.Stop()
+  $tested = $script:passwordTaskPassword
+  $stored = $script:passwordTaskStored
+  $taskFromEnter = $script:passwordTaskFromEnter
+  $pendingEnter = $script:passwordEnterPending
+  $script:passwordTask = $null
+  $script:passwordTaskPassword = $null
+  $script:passwordTaskStored = $null
+  $script:passwordTaskFromEnter = $false
+  $script:passwordEnterPending = $false
+  try { $result = $task.GetAwaiter().GetResult() }
+  catch { Write-Log "password verification failed: $_"; $result = $null }
+  $samePassword = $pw.Password -ceq $tested
+  $fromEnter = $pendingEnter -or ($samePassword -and $taskFromEnter)
+  if (-not $samePassword) {
+    if ($pw.Password -and (Test-Path -LiteralPath $pwFile)) {
+      if ($fromEnter) { Start-PasswordVerification $pw.Password -FromEnter }
+      else { $passwordDebounce.Start() }
+    }
+    return
+  }
+  if (-not (Test-Path -LiteralPath $pwFile)) { Unlock; return }
+  try { $currentStored = (Get-Content -LiteralPath $pwFile -Raw -ErrorAction Stop).Trim() }
+  catch { Write-Log "password verification failed: $_"; if ($fromEnter) { Reject-Password }; return }
+  if ($currentStored -cne $stored) { Start-PasswordVerification $pw.Password -FromEnter:$fromEnter; return }
+  if ($result -and $result.Valid) {
+    if ($result.UpgradeHash) {
+      try {
+        if ((Get-Content -LiteralPath $pwFile -Raw -ErrorAction Stop).Trim() -ceq $stored) {
+          [IO.File]::WriteAllText($pwFile, $result.UpgradeHash, [Text.Encoding]::ASCII)
+          Write-Log 'password: upgraded legacy SHA-256 hash to PBKDF2'
+        }
+      } catch { Write-Log "password hash migration failed: $_" }
+    }
     if ($faceOk -and $script:faceUi -eq 'failed' -and [FaceCam]::LearnLast()) { Write-Log 'Face ID: learned this look (password after a miss)' }
     Unlock
-  }
+  } elseif ($fromEnter) { Reject-Password }
+})
+$passwordDebounce.Add_Tick({
+  $passwordDebounce.Stop()
+  if ($pw.Password -and (Test-Path -LiteralPath $pwFile)) { Start-PasswordVerification $pw.Password }
 })
 $pw.Add_PasswordChanged({
   (& $f Hint).Visibility = if ($pw.Password) { 'Hidden' } else { 'Visible' }
+  $script:passwordEnterPending = $false
   $passwordDebounce.Stop()
   if ($pw.Password -and (Test-Path $pwFile)) { $passwordDebounce.Start() }
 })
@@ -1874,14 +1940,8 @@ $win.Add_MouseMove({ if ($script:faceUi -eq 'idle' -and -not $script:unlocking) 
 $pw.Add_KeyDown({
   if ($_.Key -ne 'Return') { return }
   $passwordDebounce.Stop()
-  $ok = Test-Password $pw.Password
-  if ($ok) { Unlock } else {
-    $pw.Password = ''
-    $shake = New-Object Windows.Media.Animation.DoubleAnimation -10, 10, ([TimeSpan]::FromMilliseconds(50))
-    $shake.AutoReverse = $true; $shake.RepeatBehavior = New-Object Windows.Media.Animation.RepeatBehavior 3
-    $shake.FillBehavior = 'Stop'   # spring back to centre afterwards (it used to stay 10 px to the left)
-    (& $f Shake).BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $shake)
-  }
+  if (-not (Test-Path -LiteralPath $pwFile)) { Unlock; return }
+  Start-PasswordVerification $pw.Password -FromEnter
 })
 $win.Add_MouseDown({ if ((& $f Custom).Visibility -ne 'Visible') { [void]$pw.Focus() } })   # not while the customise panel is open (it has its own box)
 $win.Add_Closing({ $_.Cancel = $true })   # Alt+F4 does nothing

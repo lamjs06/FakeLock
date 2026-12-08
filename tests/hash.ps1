@@ -31,6 +31,10 @@ $($methods -join "`n")
 }
 "@
 Add-Type -TypeDefinition $type
+$winl = [IO.File]::ReadAllText((Join-Path $root 'winl.cs'))
+$kdf = [regex]::Match($winl, 'public static class PasswordKdf\s*\{(?>[^{}]+|\{(?<d>)|\}(?<-d>))*(?(d)(?!))\}')
+if (-not $kdf.Success) { throw 'Missing C# PasswordKdf class' }
+Add-Type -TypeDefinition "using System; using System.Threading.Tasks; $($kdf.Value)"
 
 $failed = 0
 $pwFile = Join-Path ([IO.Path]::GetTempPath()) ('fakelock-hash-' + [Guid]::NewGuid().ToString('N') + '.txt')
@@ -50,11 +54,16 @@ try {
     Assert (-not (Test-PasswordHash ($password + '!') $fromCSharp)) "PowerShell rejects incorrect password: $password"
     Assert (-not [HashT]::VerifyHash(($password + '!'), $fromPowerShell)) "C# rejects incorrect password: $password"
   }
+  $asyncHash = [PasswordKdf]::CheckAsync($password, $fromPowerShell).GetAwaiter().GetResult()
+  Assert $asyncHash.Valid 'Async verifier accepts a PBKDF2 password hash'
 
   $legacyPassword = 'existing legacy password'
   $legacy = Get-LegacyHash $legacyPassword
   Assert (Test-PasswordHash $legacyPassword $legacy) 'PowerShell verifies legacy SHA-256'
   Assert ([HashT]::VerifyHash($legacyPassword, $legacy)) 'C# verifies legacy SHA-256'
+  $asyncLegacy = [PasswordKdf]::CheckAsync($legacyPassword, $legacy).GetAwaiter().GetResult()
+  Assert ($asyncLegacy.Valid -and $asyncLegacy.UpgradeHash -and $asyncLegacy.UpgradeHash.StartsWith('pbkdf2-sha1$')) 'Async verifier accepts and upgrades legacy SHA-256'
+  Assert ([HashT]::VerifyHash($legacyPassword, $asyncLegacy.UpgradeHash)) 'Settings verifies async-upgraded legacy hash'
   Assert (-not (Test-PasswordHash $legacyPassword 'pbkdf2-sha1$99999$YWFhYWFhYWFhYWFhYWFhYQ==$YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=')) 'PowerShell rejects out-of-range iterations'
   Assert (-not [HashT]::VerifyHash($legacyPassword, 'pbkdf2-sha1$1000001$YWFhYWFhYWFhYWFhYWFhYQ==$YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=')) 'C# rejects out-of-range iterations'
   [IO.File]::WriteAllText($pwFile, $legacy, [Text.Encoding]::ASCII)
