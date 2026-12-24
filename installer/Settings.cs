@@ -1,4 +1,4 @@
-// FakeLock Settings window (WPF, inside FakeLock.exe). Edits style.json, name.txt, avatar.jpg,
+// PlayIsland Settings window (WPF, inside FakeLock.exe). Edits style.json, name.txt, avatar.jpg,
 // wallpaper.*, password.txt next to lock.ps1; the running lock.ps1 picks changes up within a second
 // (Sync-Settings). Face ID / lock actions go to it as one-shot requests in request.txt.
 // C# 5 only (built with the .NET Framework csc).
@@ -98,6 +98,19 @@ static class Sys
         using (var derive = new Rfc2898DeriveBytes(password, salt, iterations))
             return FixedTimeEquals(derive.GetBytes(expected.Length), expected);
     }
+    public static bool IsValidSha256Digest(string digest)
+    {
+        return Regex.IsMatch(digest ?? "", @"\Asha256:[a-f0-9]{64}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+    public static bool VerifyUpdateDigest(string path, string digest)
+    {
+        if (!IsValidSha256Digest(digest)) return false;
+        string got;
+        using (var fs = File.OpenRead(path))
+        using (var sha = SHA256.Create())
+            got = "sha256:" + BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+        return string.Equals(got, digest, StringComparison.OrdinalIgnoreCase);
+    }
     public static bool HasPassword() { return File.Exists(P("password.txt")); }
     // The password is optional; without one, any key opens the cosmetic lock as the UI explains.
     public static bool CheckPassword(string pw)
@@ -123,14 +136,16 @@ static class Sys
                     if ((p["CommandLine"] ?? "").ToString().IndexOf("lock.ps1", StringComparison.OrdinalIgnoreCase) >= 0) r.Add(Convert.ToInt32(p["ProcessId"]));
         }
         catch (Exception e) { Log("listing lock.ps1 processes", e); }
+        foreach (var p in Process.GetProcessesByName("FakeLockR")) using (p) r.Add(p.Id);
         return r;
     }
-    public static bool Off;   // "Use FakeLock" switched off: nothing may start the lock
+    public static bool Off;   // "Use PlayIsland" switched off: nothing may start the lock
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string title);
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
-    // lock.ps1 hides the WacOS notch ("Ilha Dinamica") and draws its own; give it back when FakeLock stops
+    // lock.ps1 hides the WacOS notch ("Ilha Dinamica") and draws its own; give it back when PlayIsland stops
     public static void WacNotch(bool show) { var h = FindWindow("ShellIlha", null); if (h != IntPtr.Zero) ShowWindow(h, show ? 8 : 0); }
-    public static void StartLock() { Process.Start(IOPath.Combine(System32, "wscript.exe"), "\"" + P("launcher.vbs") + "\""); }
+    // FakeLockR.exe is the Rust app; without it the PowerShell one starts
+    public static void StartLock() { if (File.Exists(P("FakeLockR.exe"))) { Process.Start(P("FakeLockR.exe")); return; } Process.Start(IOPath.Combine(System32, "wscript.exe"), "\"" + P("launcher.vbs") + "\""); }
     public static void StopLock()
     {
         foreach (int id in LockPids()) try { Process.GetProcessById(id).Kill(); } catch (Exception e) { Log("stopping lock.ps1 (pid " + id + ")", e); }
@@ -197,18 +212,47 @@ static class Sys
         }
         catch { return false; }
     }
-    static bool HasTask() { return Run("schtasks.exe", "/query /tn FakeLock", false); }   // set up by the old fix.ps1
+    static bool HasTask() { return Run("schtasks.exe", "/query /tn FakeLock", false); }
+    // Start with Windows is a logon task for this user (no admin needed). The Startup folder is run by Explorer only
+    // while it is the shell: with another shell (WacOS) some sign-ins skipped every startup app, PlayIsland too.
+    static bool AddTask(string exe)
+    {
+        string me = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;   // SID: nothing to escape
+        Func<string, string> x = System.Security.SecurityElement.Escape;
+        string xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+            "<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + me + "</UserId></LogonTrigger></Triggers>" +
+            "<Principals><Principal id=\"Author\"><UserId>" + me + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>" +
+            // the defaults skip the task on battery and run it (and the lock it starts) at low CPU and disk priority
+            "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>" +
+            "<Actions Context=\"Author\"><Exec><Command>" + x(exe) + "</Command><Arguments>--logon</Arguments><WorkingDirectory>" + x(IOPath.GetDirectoryName(exe)) + "</WorkingDirectory></Exec></Actions></Task>";
+        string f = IOPath.Combine(IOPath.GetTempPath(), "FakeLock-task.xml");
+        try { File.WriteAllText(f, xml, Encoding.Unicode); return Run("schtasks.exe", "/create /tn FakeLock /xml \"" + f + "\" /f", false); }
+        catch (Exception e) { Log("adding the logon task", e); return false; }
+        finally { try { File.Delete(f); } catch { } }
+    }
     public static bool StartsWithWindows() { return File.Exists(StartLnk) || HasTask(); }
     public static void SetStartup(bool on)
     {
-        if (on && !HasTask())
+        // FakeLock.exe --logon starts the lock and, with Show PlayIsland at logon, covers the desktop until it is up
+        string exe = System.Windows.Forms.Application.ExecutablePath;
+        if (on && AddTask(exe)) { try { File.Delete(StartLnk); } catch (Exception e) { Log("removing the Startup shortcut", e); } return; }
+        if (on)
         {
-            // FakeLock.exe --logon starts the lock and, with Show FakeLock at logon, covers the desktop until it is up
-            Shortcut(StartLnk, System.Windows.Forms.Application.ExecutablePath, "--logon", Root);
+            // no task (Task Scheduler refused): the Startup folder still works while Explorer is the shell
+            Shortcut(StartLnk, exe, "--logon", IOPath.GetDirectoryName(exe));
             // Windows holds Startup-folder apps back a few seconds after sign-in: no wait for this user
             try { using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize")) k.SetValue("StartupDelayInMSec", 0, RegistryValueKind.DWord); } catch (Exception e) { Log("turning off the startup delay", e); }
+            return;
         }
-        else { try { File.Delete(StartLnk); } catch (Exception e) { Log("removing the Startup shortcut", e); } if (HasTask()) Run("schtasks.exe", "/delete /tn FakeLock /f", true); }
+        try { File.Delete(StartLnk); } catch (Exception e) { Log("removing the Startup shortcut", e); }
+        // admin only for a task the old fix.ps1 made elevated
+        if (HasTask() && !Run("schtasks.exe", "/delete /tn FakeLock /f", false)) Run("schtasks.exe", "/delete /tn FakeLock /f", true);
+    }
+    // older versions start from a Startup-folder shortcut: move it to the logon task
+    public static void MoveStartupToTask()
+    {
+        if (File.Exists(StartLnk)) SetStartup(true);
     }
     const string PolKey = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
     public static bool WinL()
@@ -236,10 +280,12 @@ static class Sys
 
     public static bool Uninstall()
     {
-        if (MessageBox.Show("Remove FakeLock from this PC?\n\nThis stops it, turns Windows' own Win + L lock back on and deletes your FakeLock password, Face ID data and pictures.",
-                "Uninstall FakeLock", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return false;
+        if (MessageBox.Show("Remove PlayIsland from this PC?\n\nThis stops it, turns Windows' own Win + L lock back on and deletes your PlayIsland password, Face ID data and pictures.",
+                "Uninstall PlayIsland", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return false;
+        // the entry in Claude's settings would point at a missing program
+        if (File.Exists(P("FakeLockR.exe"))) Run(P("FakeLockR.exe"), "--approve off", false);
         StopLock(); SetStartup(false); if (WinL()) SetWinL(false);
-        foreach (string l in new[] { IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"),
+        foreach (string l in new[] { IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"), IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PlayIsland.lnk"),
                                      IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FakeLock.lnk") })
             try { File.Delete(l); } catch (Exception e) { Log("removing " + l, e); }
         try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FakeLock", false); } catch (Exception e) { Log("removing the Apps & features entry", e); }
@@ -249,7 +295,7 @@ static class Sys
             var psi = new ProcessStartInfo("cmd.exe", "/c timeout /t 2 /nobreak >nul & rmdir /s /q \"" + InstallDir + "\"");
             psi.CreateNoWindow = true; psi.UseShellExecute = false; Process.Start(psi);
         }
-        MessageBox.Show("FakeLock was removed.", "FakeLock");
+        MessageBox.Show("PlayIsland was removed.", "PlayIsland");
         return true;
     }
 }
@@ -262,7 +308,7 @@ class Settle : EasingFunctionBase
     protected override double EaseInCore(double t) { double w = 8; return (1 - (1 + w * t) * Math.Exp(-w * t)) / (1 - 9 * Math.Exp(-8)); }
     protected override Freezable CreateInstanceCore() { return new Settle(); }
 }
-class SettingsUi
+partial class SettingsUi
 {
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
     Window win;
@@ -284,7 +330,7 @@ class SettingsUi
     public static void Run(string version)
     {
         var app = new Application();
-        var ui = new SettingsUi(); ui.version = version; ui.Build();
+        var ui = new SettingsUi(); ui.version = version; ui.Build(); if (!ui.style.ContainsKey("tour")) ui.ShowTour();
         app.Run(ui.win);
     }
 
@@ -326,8 +372,22 @@ class SettingsUi
         new[] { "Thumb", "#40FFFFFF", "#40000000" }, new[] { "ToastFill", "#F22C2C2E", "#F5FFFFFF" },
         new[] { "SideGlass", "#33161618", "#40F2F2F5" },   // light tint over the Acrylic backdrop; Theme() makes it opaque when glass is off
         new[] { "DangerText", "#FF6961", "#D70015" }, new[] { "DangerFill", "#3A2224", "#FCE8E8" } };   // red label 5.2:1 / 4.6:1 on its fill
-    static bool LightTheme()
+    // the same names on glass: see-through, so the backdrop shows. Label2 is stronger here, the ground under it varies
+    static readonly string[][] OnGlass = {
+        new[] { "Window", "#B01C1C1F", "#B4F2F2F5" }, new[] { "Card", "#17FFFFFF", "#A8FFFFFF" }, new[] { "Separator", "#1CFFFFFF", "#18000000" }, new[] { "Label2", "#B4B4BA", "#55555A" },
+        new[] { "Status", "#1CFFFFFF", "#80FFFFFF" }, new[] { "Control", "#26FFFFFF", "#1A000000" }, new[] { "NavHover", "#1CFFFFFF", "#14000000" }, new[] { "Field", "#40000000", "#B0FFFFFF" },
+        new[] { "Track", "#3DFFFFFF", "#30000000" }, new[] { "DangerFill", "#38FF453A", "#26FF3B30" } };
+    // the light on the edge of glass: bright on top, thin below
+    static Brush RimBrush(bool light)
     {
+        var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) }; byte t = (byte)(light ? 255 : 96), m = (byte)(light ? 90 : 26), e = (byte)(light ? 160 : 52);
+        b.GradientStops.Add(new GradientStop(Color.FromArgb(t, 255, 255, 255), 0)); b.GradientStops.Add(new GradientStop(Color.FromArgb(m, 255, 255, 255), 0.4)); b.GradientStops.Add(new GradientStop(Color.FromArgb(e, 255, 255, 255), 1)); b.Freeze(); return b;
+    }
+    // FAKELOCK_LOOK (light or dark) is for the test pictures
+    bool LightTheme()   // the choice of the welcome tour first, then Windows
+    {
+        object mine; if (style != null && style.TryGetValue("look", out mine) && (mine as string == "light" || mine as string == "dark")) return mine as string == "light";
+        string look = Environment.GetEnvironmentVariable("FAKELOCK_LOOK"); if (look != null) return look == "light";
         try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")) { object v = k == null ? null : k.GetValue("AppsUseLightTheme"); return v is int && (int)v == 1; } }
         catch { return false; }
     }
@@ -335,11 +395,14 @@ class SettingsUi
     {
         bool light = LightTheme();
         foreach (var t in Tokens) win.Resources[t[0]] = Br(light ? t[2] : t[1]);
+        win.Resources["Rim"] = win.Resources["CardBorder"]; win.Resources["Accent2"] = Br("#0071E3");
+        if (glass) { foreach (var t in OnGlass) win.Resources[t[0]] = Br(light ? t[2] : t[1]); win.Resources["Rim"] = RimBrush(light); }
         if (!glass) win.Resources["SideGlass"] = win.Resources["Sidebar"];   // Windows 10, or Transparency effects off: solid sidebar
         try { int dark = light ? 0 : 1; DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(win).Handle, 20, ref dark, 4); } catch (Exception e) { Sys.Log("dark window border", e); }
+        if (tour != null) TourLook(false);
     }
 
-    // sidebar glass: Windows 11 Acrylic system backdrop (blurs and tints what is behind the window, like macOS's
+    // window glass: Windows 11 Acrylic system backdrop (blurs and tints what is behind the window, like macOS's
     // behind-window sidebar material). Honours Settings > Personalization > Colors > Transparency effects.
     bool glass;
     void Glass(IntPtr hwnd)
@@ -377,21 +440,9 @@ class SettingsUi
     CheckBox Switch(bool on, Action<CheckBox> click)
     {
         var c = new CheckBox(); c.Style = (Style)Res("Switch"); c.IsChecked = on; c.Click += delegate { click(c); };
-        c.Loaded += delegate { Paint(c, false); };   // first show: no slide
-        RoutedEventHandler h = delegate { Paint(c, c.IsLoaded); }; c.Checked += h; c.Unchecked += h;
+        c.Loaded += delegate { Liquid.Switch(c, false); };   // first show: no slide
+        RoutedEventHandler h = delegate { Liquid.Switch(c, c.IsVisible); }; c.Checked += h; c.Unchecked += h;
         return c;
-    }
-    // knob slides on a damping-1 spring curve (settles, no fake bounce), green fades in
-    static void Paint(CheckBox c, bool animate)
-    {
-        if (c.Template == null) return;
-        var k = c.Template.FindName("K", c) as FrameworkElement; var on = c.Template.FindName("On", c) as UIElement;
-        if (k == null || on == null) return;
-        var tt = k.RenderTransform as TranslateTransform;
-        if (tt == null || tt.IsFrozen) { tt = new TranslateTransform(); k.RenderTransform = tt; }
-        bool v = c.IsChecked == true;
-        Ease(tt, TranslateTransform.XProperty, v ? 16 : 0, animate ? 240 : 0, new Settle());
-        Ease(on, UIElement.OpacityProperty, v ? 1 : 0, animate ? 160 : 0, null);
     }
     static StackPanel HStack(params UIElement[] els)
     {
@@ -440,8 +491,8 @@ class SettingsUi
     {
         // macOS grouped-form header: 13 pt semibold in title case, not iOS small caps
         if (!string.IsNullOrEmpty(title)) { var h = Tx(title, 13, "Label", FontWeights.SemiBold); h.Margin = new Thickness(4, 24, 0, 8); page.Children.Add(h); }
-        var b = new Border(); b.CornerRadius = new CornerRadius(10); b.BorderThickness = new Thickness(1);
-        b.SetResourceReference(Border.BackgroundProperty, "Card"); b.SetResourceReference(Border.BorderBrushProperty, "CardBorder");
+        var b = new Border(); b.CornerRadius = new CornerRadius(16); b.BorderThickness = new Thickness(1);
+        b.SetResourceReference(Border.BackgroundProperty, "Card"); b.SetResourceReference(Border.BorderBrushProperty, "Rim");
         if (string.IsNullOrEmpty(title)) b.Margin = new Thickness(0, 18, 0, 0);
         var sp = new StackPanel(); b.Child = sp; page.Children.Add(b); return sp;
     }
@@ -481,7 +532,7 @@ class SettingsUi
         var sp = new StackPanel(); sp.Margin = new Thickness(14, 11, 14, 8);
         sp.Children.Add(Tx(title, 13)); control.Margin = new Thickness(0, 9, 0, 0); sp.Children.Add(control); card.Children.Add(sp);
     }
-    WrapPanel Pills(string key, IEnumerable<string> options)
+    FrameworkElement Pills(string key, IEnumerable<string> options)
     {
         var w = new WrapPanel();
         foreach (string o in options)
@@ -490,7 +541,7 @@ class SettingsUi
             string opt = o; r.Checked += delegate { style[key] = opt; Save(); };
             w.Children.Add(r);
         }
-        return w;
+        return Liquid.Choice(w, "Accent2", 0);
     }
     // destructive actions: warning with Cancel as the default button
     bool Confirm(string title, string body)
@@ -592,7 +643,7 @@ class SettingsUi
             var hwnd = new System.Windows.Interop.WindowInteropHelper(win).Handle;
             int round = 2; DwmSetWindowAttribute(hwnd, 33, ref round, 4);
             Glass(hwnd); Theme(); };
-        nav = F<StackPanel>("Nav"); pageHost = F<Grid>("Pages");
+        Liquid.Buttons(); nav = F<StackPanel>("Nav"); { var side = (DockPanel)nav.Parent; side.Children.Remove(nav); side.Children.Add(Liquid.Choice(nav, "Accent2", 10)); } pageHost = F<Grid>("Pages");
         Theme(); win.SourceInitialized += delegate { Theme(); };
         SystemEvents.UserPreferenceChanged += (o, e) => { if (e.Category == UserPreferenceCategory.General) win.Dispatcher.BeginInvoke(new Action(() => { Glass(new System.Windows.Interop.WindowInteropHelper(win).Handle); Theme(); })); };   // live light / dark and transparency switch
         sayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2600) };
@@ -637,21 +688,22 @@ class SettingsUi
 
     void BuildStart()
     {
-        var p = Page("start", 0xE768, "Get started", "Welcome to FakeLock", "A Mac-style lock screen and Dynamic Island for Windows. Finish these steps and you are set.");
+        var p = Page("start", 0xE768, "Get started", "Welcome to PlayIsland", "A Mac-style lock screen and Dynamic Island for Windows. Finish these steps and you are set.");
         var c = Card(p, null);
         enabledSw = Switch(On("enabled"), sw => SetEnabled(sw.IsChecked == true));
-        AddRow(c, "Use FakeLock", "Off stops FakeLock, gives Win + L back to the Windows lock screen, stops it starting with Windows and brings back the WacOS notch. On puts it all back.", enabledSw, Icon(0xE7E8, "#FF9F0A"));
+        AddRow(c, "Use PlayIsland", "Off stops PlayIsland, gives Win + L back to the Windows lock screen, stops it starting with Windows and brings back the WacOS notch. On puts it all back.", enabledSw, Icon(0xE7E8, "#FF9F0A"));
+        AddRow(c, "Welcome tour", "A short look at what PlayIsland can do.", Btn("Show", ShowTour), Icon(0xE7BE, "#5E5CE6"));
         c = Card(p, "Setup");
         Action<string, string, string, Button> step = (key, title, hint, btn) => { var d = Dot(); AddRow(c, title, hint, btn, d); dots[key] = d; stepBtns[key] = btn; };
-        step("run", "FakeLock is running", "It waits quietly in the background and appears when you lock.", Btn("Start", () => {
-            if (Sys.Off) { Say("Turn on Use FakeLock first"); return; }
-            if (Sys.LockPids().Count > 0) { Sys.StopLock(); Say("Restarting FakeLock..."); } else Say("Starting FakeLock...");
+        step("run", "PlayIsland is running", "It waits quietly in the background and appears when you lock.", Btn("Start", () => {
+            if (Sys.Off) { Say("Turn on Use PlayIsland first"); return; }
+            if (Sys.LockPids().Count > 0) { Sys.StopLock(); Say("Restarting PlayIsland..."); } else Say("Starting PlayIsland...");
             Sys.StartLock(); RefreshStatus(); }));
         step("pw", "Set a lock password", "Without a password, any key opens the lock.", Btn("Set password", () => { ShowPage("password"); newPw.Focus(); }));
         step("ff", "Install ffmpeg", "Needed for Face ID, screen recording and video wallpapers. About 100 MB.", Btn("Install", () => {
             try
             {
-                Process.Start("cmd.exe", "/c title Installing ffmpeg & winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements & echo. & echo Done. Close this window and press Restart in FakeLock. & pause");
+                Process.Start("cmd.exe", "/c title Installing ffmpeg & winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements & echo. & echo Done. Close this window and press Restart in PlayIsland. & pause");
                 Say("Installing ffmpeg in a new window...");
             }
             catch { Process.Start("https://ffmpeg.org/download.html"); Say("Download ffmpeg and add it to PATH."); }
@@ -659,32 +711,32 @@ class SettingsUi
         step("face", "Set up Face ID", "Unlock by looking at your webcam.", Btn("Set up", () => ShowPage("face")));
 
         c = Card(p, "Startup");
-        AddRow(c, "Start with Windows", "Run FakeLock in the background when you sign in.", bootSw = Switch(Sys.StartsWithWindows(), sw => {
+        AddRow(c, "Start with Windows", "Run PlayIsland in the background when you sign in.", bootSw = Switch(Sys.StartsWithWindows(), sw => {
             Sys.SetStartup(sw.IsChecked == true); sw.IsChecked = Sys.StartsWithWindows(); Say("Start with Windows: " + (sw.IsChecked == true ? "on" : "off")); }), Icon(0xE7E8, "#30D158"));
-        AddRow(c, "Use Win + L for FakeLock", "Turns off Windows' own lock so Win + L shows FakeLock instead. Restart FakeLock after changing.", winlSw = Switch(Sys.WinL(), sw => {
-            Sys.SetWinL(sw.IsChecked == true); sw.IsChecked = Sys.WinL(); Say("Win + L: " + (sw.IsChecked == true ? "FakeLock" : "Windows lock")); }), Icon(0xE765, "#0A84FF"));
-        AddRow(c, "FakeLock lock screen", "Off keeps only the Dynamic Island: Win + L and waking from sleep show the Windows lock screen (or WacOS's Mac one) instead.", Switch(On("lockScreen"), sw => {
+        AddRow(c, "Use Win + L for PlayIsland", "Turns off Windows' own lock so Win + L shows PlayIsland instead. Restart PlayIsland after changing.", winlSw = Switch(Sys.WinL(), sw => {
+            Sys.SetWinL(sw.IsChecked == true); sw.IsChecked = Sys.WinL(); Say("Win + L: " + (sw.IsChecked == true ? "PlayIsland" : "Windows lock")); }), Icon(0xE765, "#0A84FF"));
+        AddRow(c, "PlayIsland lock screen", "Off keeps only the Dynamic Island: Win + L and waking from sleep show the Windows lock screen (or WacOS's Mac one) instead.", Switch(On("lockScreen"), sw => {
             bool on = sw.IsChecked == true; style["lockScreen"] = on; Save();
             if (!on && Sys.WinL()) { Sys.SetWinL(false); winlSw.IsChecked = false; }   // give Win + L back to the real lock screen
-            Say("Lock screen: " + (on ? "FakeLock" : "Windows / WacOS")); }), Icon(0xE72E, "#FF9F0A"));
-        AddRow(c, "Show FakeLock at logon", "Locks right after Windows signs you in. With Windows auto sign-in this makes FakeLock the only screen at restart, but it is cosmetic: Ctrl + Alt + Del still gets past it. Needs Start with Windows.", Switch(style.ContainsKey("logonLock") && style["logonLock"] is bool && (bool)style["logonLock"], sw => {
+            Say("Lock screen: " + (on ? "PlayIsland" : "Windows / WacOS")); }), Icon(0xE72E, "#FF9F0A"));
+        AddRow(c, "Show PlayIsland at logon", "Locks right after Windows signs you in. With Windows auto sign-in this makes PlayIsland the only screen at restart, but it is cosmetic: Ctrl + Alt + Del still gets past it. Needs Start with Windows.", Switch(style.ContainsKey("logonLock") && style["logonLock"] is bool && (bool)style["logonLock"], sw => {
             bool on = sw.IsChecked == true; style["logonLock"] = on; Save();
             if (on) { Sys.SetStartup(true); bootSw.IsChecked = Sys.StartsWithWindows(); }   // also moves an older shortcut to FakeLock.exe --logon
-            Say("Show FakeLock at logon: " + (on ? "on" : "off")); }), Icon(0xE7E8, "#5E5CE6"));
-        var lockBtn = Btn("Lock now", () => { if (Sys.Off) { Say("Turn on Use FakeLock first"); return; } Sys.Request("lock"); Say("Locking..."); }, "Accent");
+            Say("Show PlayIsland at logon: " + (on ? "on" : "off")); }), Icon(0xE7E8, "#5E5CE6"));
+        var lockBtn = Btn("Lock now", () => { if (Sys.Off) { Say("Turn on Use PlayIsland first"); return; } Sys.Request("lock"); Say("Locking..."); }, "Accent");
         lockBtn.Margin = new Thickness(0, 22, 0, 0); lockBtn.Padding = new Thickness(22, 9, 22, 9); lockBtn.HorizontalAlignment = HorizontalAlignment.Left;
         p.Children.Add(lockBtn);
     }
 
     CheckBox enabledSw, bootSw, winlSw;
-    // off: remember what was on, then undo everything FakeLock changed; on: put it back (missing = on)
+    // off: remember what was on, then undo everything PlayIsland changed; on: put it back (missing = on)
     void SetEnabled(bool on)
     {
         if (!on)
         {
             style["wasStartup"] = Sys.StartsWithWindows(); style["wasWinL"] = Sys.WinL(); style["enabled"] = false; Save();
             Sys.Off = true; Sys.StopLock(); Sys.SetStartup(false); if (Sys.WinL()) Sys.SetWinL(false); Sys.WacNotch(true);
-            Say("FakeLock is off. Win + L uses the Windows lock screen.");
+            Say("PlayIsland is off. Win + L uses the Windows lock screen.");
         }
         else
         {
@@ -692,7 +744,7 @@ class SettingsUi
             if (On("wasStartup")) Sys.SetStartup(true);
             if (On("wasWinL")) Sys.SetWinL(true);
             if (Sys.LockPids().Count == 0) Sys.StartLock();
-            Say("FakeLock is on.");
+            Say("PlayIsland is on.");
         }
         enabledSw.IsChecked = on; bootSw.IsChecked = Sys.StartsWithWindows(); winlSw.IsChecked = Sys.WinL();
         bootSw.IsEnabled = winlSw.IsEnabled = on;
@@ -723,6 +775,51 @@ class SettingsUi
         nameBox.LostFocus += delegate { saveName(); };
         nameBox.KeyDown += (o, e) => { if (e.Key == System.Windows.Input.Key.Return) saveName(); };
         AddRow(c, "Name", "Shown under your picture.", nameBox, Icon(0xE77B, "#8E8E93"));
+        var cityBox = new TextBox(); cityBox.Text = S("city"); AutomationProperties.SetName(cityBox, "City");
+        Action findCity = () => {
+            string q = cityBox.Text.Trim(); if (q == S("city")) return;
+            if (q.Length == 0) { style.Remove("city"); style.Remove("lat"); style.Remove("lon"); Save(); Say("Weather is off"); return; }
+            Say("Looking for " + q + "...");
+            Task.Run(() => {
+                Dictionary<string, object> hit = null; string err = null;
+                try
+                {
+                    System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                    using (var wc = new System.Net.WebClient())
+                    {
+                        wc.Encoding = Encoding.UTF8; var r = json.Deserialize<Dictionary<string, object>>(wc.DownloadString("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + Uri.EscapeDataString(q.Split(',')[0].Trim())));
+                        var l = r.ContainsKey("results") ? r["results"] as System.Collections.ArrayList : null; if (l != null && l.Count > 0) hit = (Dictionary<string, object>)l[0];
+                    }
+                }
+                catch (Exception e) { err = e.Message; }
+                win.Dispatcher.BeginInvoke(new Action(() => {
+                    if (hit == null) { Say(err != null ? "Could not look it up: " + err : "City not found"); return; }
+                    string full = hit["name"] + (hit.ContainsKey("country") ? ", " + hit["country"] : "");
+                    style["city"] = full; style["lat"] = hit["latitude"]; style["lon"] = hit["longitude"]; Save(); cityBox.Text = full; Say("Weather for " + full);
+                }));
+            });
+        };
+        cityBox.LostFocus += delegate { findCity(); };
+        cityBox.KeyDown += (o, e) => { if (e.Key == System.Windows.Input.Key.Return) findCity(); };
+        AddRow(c, "City", "For the weather, air quality and sunset. The name goes to open-meteo.com. Empty: off.", cityBox, Icon(0xE753, "#0A84FF"));
+        // the secret iCal address: read only, kept in a file of this PC, never shown again
+        var calBox = new PasswordBox(); calBox.Width = 150; AutomationProperties.SetName(calBox, "Google Calendar secret address"); string calFile = Sys.P("calendar.txt");
+        AddRow(c, "Google Calendar", "Shows your events in the island. In Google Calendar on the web: Settings, your calendar, Integrate calendar, copy \"Secret address in iCal format\". Anyone with this address can read your calendar, so keep it private.", HStack(calBox,
+            Btn("Connect", () => {
+                string u = calBox.Password.Trim(); Uri uri; if (!Uri.TryCreate(u, UriKind.Absolute, out uri) || uri.Scheme != "https") { Say("Paste the secret address, it starts with https://"); return; }
+                Say("Checking the calendar...");
+                Task.Run(() => {
+                    string err = null;
+                    try
+                    {
+                        System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                        using (var wc = new System.Net.WebClient()) { wc.Encoding = Encoding.UTF8; if (!wc.DownloadString(uri).TrimStart().StartsWith("BEGIN:VCALENDAR")) err = "This address is not a calendar. Copy the one in iCal format"; }
+                    }
+                    catch (Exception) { err = "Could not read that calendar. Check the address and your internet"; }   // the message could hold the address
+                    win.Dispatcher.BeginInvoke(new Action(() => { if (err != null) { Say(err); return; } File.WriteAllText(calFile, u, new UTF8Encoding(false)); calBox.Password = ""; style["calendarAt"] = DateTime.UtcNow.Ticks.ToString(); Save(); Say("Google Calendar is connected"); }));
+                });
+            }),
+            Btn("Disconnect", () => { if (!File.Exists(calFile)) { Say("No calendar is connected"); return; } File.Delete(calFile); style["calendarAt"] = ""; Save(); Say("Google Calendar is disconnected"); })), Icon(0xE787, "#FF453A"));
         AddRow(c, "Picture", "A photo, or your initials.", HStack(
             Btn("Choose photo...", () => { string f = PickFile("Pictures|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"); if (f != null) { File.Copy(f, Sys.P("avatar.jpg"), true); UpdateAvatars(); Say("Picture saved"); } }),
             Btn("Use initials", () => { try { File.Delete(Sys.P("avatar.jpg")); } catch (Exception ex) { Say("Could not remove the photo: " + ex.Message); return; } UpdateAvatars(); Say("Using initials"); })), Avatar(28));
@@ -737,14 +834,14 @@ class SettingsUi
             r.Background = col[1].Length > 0 ? Br(col[1]) : col[0] == "Liquid Glass" ? LiquidBrush() : GlassBrush(); r.IsChecked = S("color") == col[0];
             string name = col[0]; r.Checked += delegate { style["color"] = name; Save(); }; sw.Children.Add(r);
         }
-        AddBlock(c, "Colour", sw);
-        AddBlock(c, "Password box", Pills("box", new[] { "Frosted", "Clear", "Dark" }));
+        AddBlock(c, "Colour", Liquid.Choice(sw, null, 0));
+        AddBlock(c, "Password box", Pills("box", new[] { "Frosted", "Liquid Glass", "Clear", "Dark" }));
 
         c = Card(p, "Wallpaper");
         var wr = AddRow(c, "Wallpaper", WallText(), HStack(
             Btn("Picture...", () => { string f = PickFile("Pictures|*.jpg;*.jpeg;*.png;*.bmp"); if (f != null) { File.Copy(f, Sys.P("wallpaper.jpg"), true); Del("wallpaper.mp4"); UpdateWall(); Say("Wallpaper saved"); } }),
             Btn("Video...", () => { string f = PickFile("Videos|*.mp4"); if (f != null) { File.Copy(f, Sys.P("wallpaper.mp4"), true); Del("wallpaper.jpg"); UpdateWall(); Say("Video wallpaper saved"); } }),
-            Btn("Desktop", () => { Del("wallpaper.jpg"); Del("wallpaper.mp4"); UpdateWall(); Say("Using your desktop wallpaper"); })), Icon(0xE91B, "#FF9F0A"));
+            Btn("Desktop", () => { Del("wallpaper.jpg"); Del("wallpaper.mp4"); Del("wallpaper-frame.jpg"); UpdateWall(); Say("Using your desktop wallpaper"); })), Icon(0xE91B, "#FF9F0A"));
         wallHint = wr.Hint;
         AddRow(c, "Play video wallpaper", "Turn off to save battery; the first frame is shown instead.", Switch(On("liveWallpaper"), s => { style["liveWallpaper"] = s.IsChecked == true; Save(); }), Icon(0xE714, "#FF375F"));
     }
@@ -773,6 +870,7 @@ class SettingsUi
         pName.Text = Name();
         switch (S("box"))
         {
+            case "Liquid Glass": pBox.Background = Br("#22FFFFFF"); pBox.BorderBrush = LiquidBrush(); pBox.BorderThickness = new Thickness(1); break;
             case "Clear": pBox.Background = Brushes.Transparent; pBox.BorderBrush = Br("#AAFFFFFF"); pBox.BorderThickness = new Thickness(1); break;
             case "Dark": pBox.Background = Br("#A0000000"); pBox.BorderThickness = new Thickness(0); break;
             default: pBox.Background = Br("#50FFFFFF"); pBox.BorderThickness = new Thickness(0); break;
@@ -787,7 +885,7 @@ class SettingsUi
         AddRow(c, "Scan my face when the lock appears", "Off: click the notch to scan.", Switch(On("faceId"), s => { style["faceId"] = s.IsChecked == true; Save(); }), null);
         AddRow(c, "Unlock as soon as my face matches", "Off: after the scan, press any key or click to open (like the iPhone).", Switch(On("faceAuto"), s => { style["faceAuto"] = s.IsChecked == true; Save(); }), null);
         c = Card(p, "Camera");
-        camWrap = new WrapPanel(); camWrap.Children.Add(Note("Looking for cameras...")); AddBlock(c, "Webcam", camWrap);
+        camWrap = new WrapPanel(); camWrap.Children.Add(Note("Looking for cameras...")); AddBlock(c, "Webcam", Liquid.Choice(camWrap, "Accent2", 0));
         c = Card(p, "Manage");
         facePw = new PasswordBox();
         facePwRow = AddRow(c, "Your password", "Needed to change Face ID.", facePw, Icon(0xE72E, "#8E8E93")).Grid;
@@ -825,47 +923,58 @@ class SettingsUi
         var c = Card(p, null);
         AddRow(c, "Dynamic Island", "Off hides the whole notch on the desktop. The lock screen keeps its own.", Switch(On("notch"), s => {
             style["notch"] = s.IsChecked == true; Save(); Say("Dynamic Island: " + (s.IsChecked == true ? "on" : "off")); }), Icon(0xE8A1, "#FFFFFF"));
-        // shape is read once at start, so FakeLock restarts to switch (in the background: nothing locks)
+        // shape is read once at start, so PlayIsland restarts to switch (in the background: nothing locks)
         AddRow(c, "Island shape", "On: a floating pill just below the top edge, like the iPhone. Off: the notch hangs from the top edge. Both end at the same height, so neither covers more of your screen.",
             Switch(style.ContainsKey("shape") && (style["shape"] as string) == "island", s => {
                 style["shape"] = s.IsChecked == true ? "island" : "notch"; Save();
                 if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); }
                 Say("Shape: " + (s.IsChecked == true ? "island" : "notch")); }), Icon(0xE91F, "#FFFFFF"));
-        // island height and up/down nudge, for menu bars that differ per PC; read at start, so FakeLock restarts on release
+        // island height and up/down nudge, for menu bars that differ per PC; read at start, so PlayIsland restarts on release
         Func<string, double, double, double, string, FrameworkElement> slide = (key, min, max, def, unit) => {
-            var sl = new Slider(); sl.Minimum = min; sl.Maximum = max; sl.Width = 180; sl.IsSnapToTickEnabled = true; sl.TickFrequency = 1;
+            var sl = new Slider(); sl.Minimum = min; sl.Maximum = max; sl.Width = 180; sl.IsSnapToTickEnabled = true; sl.TickFrequency = 1; Liquid.Slide(sl);
             sl.Value = style.ContainsKey(key) ? Convert.ToDouble(style[key]) : def;
-            var t = new TextBlock(); t.Width = 48; t.VerticalAlignment = VerticalAlignment.Center; t.Text = sl.Value + unit;
+            var t = new TextBlock(); t.Width = 48; t.Margin = new Thickness(10, 0, 0, 0); t.VerticalAlignment = VerticalAlignment.Center; t.Text = sl.Value + unit;
             sl.ValueChanged += delegate { t.Text = sl.Value + unit; };
             sl.PreviewMouseLeftButtonUp += delegate { style[key] = sl.Value; Save(); if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } };
             sl.LostKeyboardFocus += delegate { if (!style.ContainsKey(key) || Convert.ToDouble(style[key]) != sl.Value) { style[key] = sl.Value; Save(); if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } } };
             return HStack(sl, t); };
-        AddRow(c, "Island height", "Size of the island compared to the menu bar. FakeLock restarts in the background to apply.", slide("islandHeight", 60, 140, 100, "%"), Icon(0xE740, "#FFFFFF"));
+        AddRow(c, "Island height", "Size of the island compared to the menu bar. PlayIsland restarts in the background to apply.", slide("islandHeight", 60, 140, 100, "%"), Icon(0xE740, "#FFFFFF"));
         AddRow(c, "Island position", "Moves the island up (minus) or down (plus) to center it in your menu bar.", slide("islandOffset", -15, 15, 0, " px"), Icon(0xE8CB, "#FFFFFF"));
+        AddRow(c, "Slide away over windows", "The island leaves the screen while a window is under it, so it never covers a tab or a title. It comes back for a new song, a message or a call, and when the mouse rests at the top edge. For Windows without a menu bar at the top.", tuckSw = Switch(Slides(), s => {
+            style["tuck"] = s.IsChecked == true; Save(); Say("Slide away: " + (s.IsChecked == true ? "on" : "off")); }), Icon(0xE74A, "#30D158"));
         c = Card(p, "Live activities");
         object[][] feats = {
+            new object[] { "glance", "Small facts when nothing runs", "One icon and one value: date, weather or rain, sunset, next event, a low battery", 0xE946, "#64D2FF" },
             new object[] { "volume", "Volume and brightness", "Level pills, Silent / Ring", 0xE767, "#0A84FF" },
             new object[] { "media", "Now playing", "Song, cover art and controls", 0xE8D6, "#FF2D55" },
-            new object[] { "devices", "Earbuds and Bluetooth", "Connect, disconnect and battery", 0xE702, "#5E5CE6" },
+            new object[] { "devices", "Earbuds and Bluetooth", "Connect, disconnect, battery and sound mode", 0xE702, "#5E5CE6" },
             new object[] { "battery", "Battery and power mode", "Charging, low battery, Fn + Q modes", 0xE83F, "#34C759" },
-            new object[] { "network", "Wi-Fi and VPN", "Connected and disconnected", 0xE701, "#0A84FF" },
+            new object[] { "network", "Wi-Fi, VPN and internet", "Connected and disconnected, and when only the internet is gone", 0xE701, "#0A84FF" },
             new object[] { "keyboard", "Caps Lock and input language", "Keyboard changes", 0xE765, "#8E8E93" },
-            new object[] { "clipboard", "Copied", "When you copy text or a picture", 0xE8C8, "#FF9F0A" },
+            new object[] { "clipboard", "Copied", "The message, and the clipboard page with your last six copies. They stay in memory; only texts you pin are saved, encrypted. Password managers are left out", 0xE8C8, "#FF9F0A" },
             new object[] { "progress", "Downloads and file copies", "Progress ring and done tick", 0xE896, "#30D158" },
-            new object[] { "agents", "AI agents", "Claude Code / Gemini CLI working, needs approval, done", 0xE99A, "#BF5AF2" },
-            new object[] { "notifications", "Notifications", "App icon bubble on new notifications", 0xEA8F, "#FF453A" } };
+            new object[] { "agents", "AI agents", "Claude Code and Copilot progress, Antigravity usage and alerts", 0xE99A, "#BF5AF2" },
+            new object[] { "notifications", "Notifications", "App icon bubble on new notifications", 0xEA8F, "#FF453A" },
+            new object[] { "codes", "Login codes", "One click copies the code from a notification. The island never shows the digits", 0xE8D7, "#0A84FF" },
+            new object[] { "meetings", "Join meetings", "Two minutes before a calendar event with a Google Meet, Zoom or Teams link", 0xE714, "#34C759" },
+            new object[] { "reminders", "Reminders", "Press Ctrl + Alt + M and write, for example: call mom 6pm", 0xEA8F, "#FF9F0A" },
+            new object[] { "frozen", "Apps that do not respond", "Wait for the app or close it", 0xE7BA, "#FF9F0A" } };
         foreach (var ft in feats)
         {
             string key = (string)ft[0], label = (string)ft[1];
             AddRow(c, label, (string)ft[2], Switch(On(key), s => { style[key] = s.IsChecked == true; Save(); Say(label + ": " + (s.IsChecked == true ? "on" : "off")); }), Icon((int)ft[3], (string)ft[4]));
         }
+        object brk; bool breaks = style.TryGetValue("breaks", out brk) && brk is bool && (bool)brk;   // the only one that is off until you want it
+        AddRow(c, "Break reminder", "A short message after 50 minutes at the PC without a break", Switch(breaks, s => { style["breaks"] = s.IsChecked == true; Save(); Say("Break reminder: " + (s.IsChecked == true ? "on" : "off")); }), Icon(0xEC32, "#34C759"));
         c = Card(p, "Shortcuts");
         AddRow(c, "Screen recording", "Press Ctrl + Alt + R to start and stop. Saved to your Videos folder.", null, Icon(0xE7C8, "#FF3B30"));
+        AddRow(c, "Record screen sound", "Recordings include what your speakers play, not your microphone. A change counts from the next recording.", Switch(On("recSound"), s => {
+            style["recSound"] = s.IsChecked == true; Save(); Say("Record screen sound: " + (s.IsChecked == true ? "on" : "off")); }), Icon(0xE767, "#FF3B30"));
     }
 
     void BuildPassword()
     {
-        var p = Page("password", 0xE8D7, "Password", "Password", "The password that opens FakeLock.");
+        var p = Page("password", 0xE8D7, "Password", "Password", "The password that opens PlayIsland.");
         var c = Card(p, null);
         oldPw = new PasswordBox(); newPw = new PasswordBox(); newPw2 = new PasswordBox();
         oldRow = AddRow(c, "Current password", null, oldPw, null).Grid;
@@ -889,7 +998,7 @@ class SettingsUi
         }, "Danger");
         save.Margin = new Thickness(0);
         var btns = HStack(save, removePwBtn); btns.Margin = new Thickness(0, 14, 0, 0); p.Children.Add(btns);
-        var n = Note("FakeLock is a cosmetic lock, not real security: Ctrl + Alt + Del still works and the password is stored as a plain SHA-256 hash. Don't reuse an important password.");
+        var n = Note("PlayIsland is a cosmetic lock, not real security: Ctrl + Alt + Del still works and the password is stored as a plain SHA-256 hash. Don't reuse an important password.");
         n.Margin = new Thickness(6, 14, 0, 0); p.Children.Add(n);
     }
 
@@ -897,9 +1006,9 @@ class SettingsUi
     TextBlock updText, updNotes; Button updBtn; string updUrl, updSha;
     void BuildUpdates()
     {
-        var p = Page("updates", 0xE895, "Updates", "Updates", "Get the newest FakeLock from GitHub.");
+        var p = Page("updates", 0xE895, "Updates", "Updates", "Get the newest PlayIsland from GitHub.");
         var c = Card(p, null);
-        var row = AddRow(c, "FakeLock " + version.Split('+')[0], "Checking for updates...", null, Icon(0xE895, "#0A84FF"));
+        var row = AddRow(c, "PlayIsland " + version.Split('+')[0], "Checking for updates...", null, Icon(0xE895, "#0A84FF"));
         updText = row.Hint; updText.Visibility = Visibility.Visible;
         updBtn = Btn("Check again", () => CheckUpdate(), "Btn");
         updBtn.Margin = new Thickness(16, 0, 0, 0); updBtn.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(updBtn, 2); row.Grid.Children.Add(updBtn);
@@ -911,6 +1020,7 @@ class SettingsUi
     void CheckUpdate()
     {
         if (version == "dev") { updText.Text = "Running from the source folder: update it with git pull, then run installer\\build.ps1."; updBtn.Visibility = Visibility.Collapsed; return; }
+        updUrl = null; updSha = null;
         updText.Text = "Checking for updates..."; updBtn.IsEnabled = false;
         Task.Run(() => {
             string tag = null, notes = "", url = null, sha = null, err = null;
@@ -923,7 +1033,7 @@ class SettingsUi
                     var rel = json.Deserialize<Dictionary<string, object>>(wc.DownloadString("https://api.github.com/repos/lamjs06/FakeLock/releases/latest"));
                     tag = rel["tag_name"] as string; notes = rel.ContainsKey("body") ? rel["body"] as string ?? "" : "";
                     foreach (Dictionary<string, object> a in (System.Collections.ArrayList)rel["assets"])
-                        if (string.Equals(a["name"] as string, "FakeLock.exe", StringComparison.OrdinalIgnoreCase)) { url = a["browser_download_url"] as string; sha = a.ContainsKey("digest") ? a["digest"] as string : null; }
+                        if (string.Equals(a["name"] as string, "PlayIsland.exe", StringComparison.OrdinalIgnoreCase)) { url = a["browser_download_url"] as string; sha = a.ContainsKey("digest") ? a["digest"] as string : null; }
                 }
             }
             catch (Exception e) { err = e.Message; }
@@ -933,7 +1043,12 @@ class SettingsUi
                 if (err != null) { updText.Text = "Could not check: " + err; return; }
                 if (url == null || latest == null || cur == null || latest <= cur)
                 { updText.Text = "You have the latest version" + (tag != null ? " (" + tag + ")." : "."); updNotes.Text = ""; SetUpdBtn("Check again", () => CheckUpdate(), "Btn"); return; }
-                updUrl = url; updSha = sha; updText.Text = "FakeLock " + tag + " is available.";
+                if (!Sys.IsValidSha256Digest(sha))
+                {
+                    updText.Text = "Update blocked: release is missing a valid SHA-256 digest.";
+                    updNotes.Text = ""; SetUpdBtn("Check again", () => CheckUpdate(), "Btn"); return;
+                }
+                updUrl = url; updSha = sha; updText.Text = "PlayIsland " + tag + " is available.";
                 updNotes.Text = Regex.Replace(notes, @"(?m)^#+\s*|\*\*|`|^>\s*|🤖.*$", "").Trim();
                 SetUpdBtn("Update now", () => InstallUpdate(), "Accent");
             }));
@@ -953,15 +1068,12 @@ class SettingsUi
             try
             {
                 using (var wc = new System.Net.WebClient()) { wc.Headers.Add("User-Agent", "FakeLock-Updater"); wc.DownloadFile(url, tmp); }
-                // verify the download against GitHub's published SHA-256 before running it (blocks a tampered release)
-                if (!string.IsNullOrEmpty(want))
+                if (!Sys.VerifyUpdateDigest(tmp, want))
                 {
-                    string got;
-                    using (var fs = File.OpenRead(tmp))
-                    using (var sha = System.Security.Cryptography.SHA256.Create())
-                        got = "sha256:" + BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
-                    if (!string.Equals(got, want.Trim(), StringComparison.OrdinalIgnoreCase))
-                    { try { File.Delete(tmp); } catch (Exception e) { Sys.Log("deleting the rejected update", e); } err = "Update rejected: checksum mismatch. Download does not match the published release."; }
+                    try { File.Delete(tmp); } catch (Exception e) { Sys.Log("deleting the rejected update", e); }
+                    err = Sys.IsValidSha256Digest(want)
+                        ? "Update rejected: checksum mismatch. Download does not match the published release."
+                        : "Update rejected: release is missing a valid SHA-256 digest.";
                 }
             }
             catch (Exception e) { err = e.Message; }
@@ -976,14 +1088,14 @@ class SettingsUi
     void BuildAbout()
     {
         const string repo = "https://github.com/lamjs06/FakeLock";
-        var p = Page("about", 0xE946, "About", "About", "FakeLock " + version);
+        var p = Page("about", 0xE946, "About", "About", "PlayIsland " + version);
         var c = Card(p, null);
-        AddRow(c, "FakeLock folder", Sys.Root, Btn("Open", () => Process.Start("explorer.exe", Sys.Root)), Icon(0xE8B7, "#0A84FF"));
-        AddRow(c, "Log", "What FakeLock did, for troubleshooting.", Btn("Open log", () => { if (File.Exists(Sys.P("log.txt"))) Process.Start("notepad.exe", Sys.P("log.txt")); else Say("No log yet"); }), Icon(0xE9D9, "#8E8E93"));
+        AddRow(c, "PlayIsland folder", Sys.Root, Btn("Open", () => Process.Start("explorer.exe", Sys.Root)), Icon(0xE8B7, "#0A84FF"));
+        AddRow(c, "Log", "What PlayIsland did, for troubleshooting.", Btn("Open log", () => { string log = new[] { "log-rust.txt", "log.txt" }.Select(f => Sys.P(f)).FirstOrDefault(File.Exists); if (log != null) Process.Start("notepad.exe", "\"" + log + "\""); else Say("No log yet"); }), Icon(0xE9D9, "#8E8E93"));
         AddRow(c, "Source code and updates", repo, Btn("GitHub", () => Process.Start(repo)), Icon(0xE943, "#3A3A3C"));
-        AddRow(c, "Built on WacOS", "The macOS-style desktop for Windows by renzyxx.", Btn("WacOS", () => Process.Start("https://github.com/renzyxx/WacOS")), Icon(0xE7F4, "#5E5CE6"));
+        AddRow(c, "Built on WacOS", "The macOS-style desktop for Windows by renzyxreal.", Btn("WacOS", () => Process.Start("https://github.com/renzyxreal/WacOS")), Icon(0xE7F4, "#5E5CE6"));
         c = Card(p, "Remove");
-        AddRow(c, "Uninstall FakeLock", "Stops it and removes it from this PC.", Btn("Uninstall", () => { if (Sys.Uninstall()) win.Close(); }, "Danger"), Icon(0xE74D, "#FF453A"));
+        AddRow(c, "Uninstall PlayIsland", "Stops it and removes it from this PC.", Btn("Uninstall", () => { if (Sys.Uninstall()) win.Close(); }, "Danger"), Icon(0xE74D, "#FF453A"));
     }
 
     // ---------------- live status (checks run off the UI thread) ----------------
@@ -998,7 +1110,7 @@ class SettingsUi
             List<string> cams = needCams ? Sys.Cameras() : null;
             win.Dispatcher.BeginInvoke(new Action(() => {
                 refreshing = false;
-                F<Ellipse>("RunDot").Fill = Br(run ? "#34C759" : "#8E8E93"); F<TextBlock>("RunText").Text = run ? "FakeLock is running" : Sys.Off ? "FakeLock is off" : "FakeLock is stopped";
+                F<Ellipse>("RunDot").Fill = Br(run ? "#34C759" : "#8E8E93"); F<TextBlock>("RunText").Text = run ? "PlayIsland is running" : Sys.Off ? "PlayIsland is off" : "PlayIsland is stopped";
                 SetDot(dots["run"], run); stepBtns["run"].Content = run ? "Restart" : "Start";
                 SetDot(dots["pw"], pw); stepBtns["pw"].Content = pw ? "Change" : "Set password";
                 SetDot(dots["ff"], ff); stepBtns["ff"].Visibility = ff ? Visibility.Collapsed : Visibility.Visible;

@@ -119,7 +119,9 @@ $script:media = @{}
 
 # load at low priority so WacOS starts first (High under the FAKELOCK_* self-tests); Normal once loaded
 $script:bootNotes = @()   # problems hit before Write-Log exists; logged once it does
-try { (Get-Process -Id $PID).PriorityClass = $(if (Test-Path env:FAKELOCK_*) { 'High' } else { 'BelowNormal' }) } catch { $script:bootNotes += "priority: $_" }
+# FAKELOCK_AGENTS is a setting (where the agents' hooks write), not a self-test: left set for good, it made every start lock at once
+$script:testMode = [bool](Get-ChildItem env:FAKELOCK_* -ErrorAction SilentlyContinue | Where-Object Name -ne 'FAKELOCK_AGENTS')
+try { (Get-Process -Id $PID).PriorityClass = $(if ($script:testMode) { 'High' } else { 'BelowNormal' }) } catch { $script:bootNotes += "priority: $_" }
 # startup timing (ms since the script began), written with the "lock on screen" log line
 $script:sw = [Diagnostics.Stopwatch]::StartNew(); $script:phases = @()
 function Mark($n) { $script:phases += "$n $($script:sw.ElapsedMilliseconds)" }
@@ -144,7 +146,15 @@ Add-Type -Path $dll
 Mark 'hook'
 $log =Join-Path $PSScriptRoot 'log.txt'
 if ((Test-Path $log) -and (Get-Item $log).Length -gt 1MB) { Move-Item $log (Join-Path $PSScriptRoot 'log.old.txt') -Force -ErrorAction SilentlyContinue }   # keep the log small; one old copy
-function Write-Log($m) { Add-Content $log "$(Get-Date -Format 'MM-dd HH:mm:ss') $m" }
+$script:logWriter = try {
+  $fs = New-Object IO.FileStream $log, ([IO.FileMode]::Append), ([IO.FileAccess]::Write), ([IO.FileShare]::ReadWrite)
+  $w = New-Object IO.StreamWriter $fs, ([Text.Encoding]::UTF8); $w.AutoFlush = $true; $w   # not $sw: that is the startup stopwatch
+} catch { $null }
+function Write-Log($m) {
+  $line = "$(Get-Date -Format 'MM-dd HH:mm:ss') $m"
+  if ($script:logWriter) { try { $script:logWriter.WriteLine($line); return } catch { } }
+  Add-Content $log $line
+}
 # timers poll every few hundred ms: a call that keeps failing is logged the first time only, per key
 $script:loggedOnce = @{}
 function Write-LogOnce([string]$key, $m) { if (-not $script:loggedOnce.ContainsKey($key)) { $script:loggedOnce[$key] = $true; Write-Log $m } }
@@ -240,11 +250,11 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
       </TextBlock>
       <!-- glass look: translucent white fading top to bottom + soft shadow.
            Liquid Glass colour: ClockGlass shows the wallpaper behind the digits, blurred and brightened,
-           clipped to the digit shapes (Update-ClockGlass); TimeText then only draws the sheen on top -->
+           clipped to the digit shapes (Update-ClockGlass); TimeText itself then draws nothing -->
       <Grid Name="ClockBox" HorizontalAlignment="Center">
       <Grid Name="ClockGlass" Visibility="Collapsed" IsHitTestVisible="False" Opacity="{Binding Opacity, ElementName=TimeText}">
-        <Canvas><Rectangle Name="ClockBlur"><Rectangle.Effect><BlurEffect Radius="18" KernelType="Gaussian"/></Rectangle.Effect></Rectangle></Canvas>
-        <Rectangle Name="ClockTint" Fill="#66FFFFFF"/>
+        <Canvas><Rectangle Name="ClockBlur"><Rectangle.Effect><BlurEffect Radius="11" KernelType="Gaussian"/></Rectangle.Effect></Rectangle></Canvas>
+        <Rectangle Name="ClockTint"><Rectangle.Fill><LinearGradientBrush StartPoint="0,0.15" EndPoint="0,0.9"><GradientStop Color="#8CF4F8FF" Offset="0"/><GradientStop Color="#4DE6F0FF" Offset="0.55"/><GradientStop Color="#80F4F8FF" Offset="1"/></LinearGradientBrush></Rectangle.Fill></Rectangle>
       </Grid>
       <TextBlock Name="TimeText" FontWeight="SemiBold"
                  FontFamily="SF Pro Rounded, SF Pro Display, Segoe UI Variable Display" HorizontalAlignment="Center">
@@ -255,8 +265,8 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
           </LinearGradientBrush>
         </TextBlock.Foreground>
       </TextBlock>
-      <!-- Liquid Glass: thin bright rim round each digit, the edge highlight that sells the glass -->
-      <Path Name="ClockRim" Visibility="Collapsed" IsHitTestVisible="False" StrokeThickness="1.3" Opacity="{Binding Opacity, ElementName=TimeText}"/>
+      <!-- Liquid Glass: light on the bevelled edge of each digit (winl.cs ClockBevel). In a Canvas so it can't widen the clock -->
+      <Canvas><Image Name="ClockRim" Visibility="Collapsed" IsHitTestVisible="False" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" Opacity="{Binding Opacity, ElementName=TimeText}"/></Canvas>
       </Grid>
     </StackPanel>
     <StackPanel Name="Bottom" VerticalAlignment="Bottom" HorizontalAlignment="Center">
@@ -282,9 +292,11 @@ if ($env:FAKELOCK_DEMOUSER) { $name = $env:FAKELOCK_DEMOUSER; $avatar = Join-Pat
         <Grid Name="BoxGrid">
           <!-- in a Canvas so the oversized blur layer can't push the box off-centre -->
           <Canvas>
-            <Rectangle Name="BoxBlur">
-              <Rectangle.Effect><BlurEffect Radius="22" KernelType="Gaussian"/></Rectangle.Effect>
-            </Rectangle>
+            <Grid Name="BoxLens" ClipToBounds="True">
+              <Rectangle Name="BoxBlur">
+                <Rectangle.Effect><BlurEffect Radius="22" KernelType="Gaussian"/></Rectangle.Effect>
+              </Rectangle>
+            </Grid>
           </Canvas>
           <Rectangle Name="BoxTint"/>
           <TextBlock Name="Hint" Text="Enter Password" Foreground="#B3FFFFFF" FontSize="12"
@@ -632,7 +644,8 @@ function Set-BgSource($src) {
   $bg.Stretch = 'Fill'; $bg.Width = $cw; $bg.Height = $ch
   $bg.Margin = New-Object Windows.Thickness (-($cw - $W) / 2), (-($ch - $H) / 2), (-($cw - $W) / 2), (-($ch - $H) / 2)
 }
-if (Test-Path $img) { Set-BgSource (Load-Bitmap $img) }
+# Defer loading the full-screen wallpaper until Show-Lock unless we are locking at logon or running a self-test.
+$script:bgInitialImg = $img
 # Apply-Avatar: fills the round avatar with avatar.jpg, or falls back to a translucent circle
 # showing the initials of the display name.
 function Apply-Avatar {
@@ -650,12 +663,19 @@ function Apply-Avatar {
 Apply-Avatar
 (& $f NameText).Text = $name
 
-function Update-ClockText { $now = Get-Date; (& $f DateText).Text = $now.ToString('dddd, d MMMM'); (& $f TimeText).Text = $now.ToString('HH:mm') }
-Update-ClockText
+$script:lastClockKey = ''
+function Update-ClockText([switch]$Force) {
+  $now = Get-Date
+  $key = "$($now.Year)-$($now.DayOfYear)-$($now.Hour)-$($now.Minute)"
+  if (-not $Force -and $key -eq $script:lastClockKey) { return }
+  $script:lastClockKey = $key
+  (& $f DateText).Text = $now.ToString('dddd, d MMMM'); (& $f TimeText).Text = $now.ToString('HH:mm')
+}
+Update-ClockText -Force
 # timer ticks only start once the script has finished loading, so the functions defined further down exist by then
 $tick = {
-  Update-ClockText
-  if ($style.color -eq 'Liquid Glass') { Update-ClockGlass }   # also catches the video wallpaper starting / stopping
+  if ($win.IsVisible) { Update-ClockText }
+  if ($style.color -eq 'Liquid Glass' -and $win.IsVisible) { Update-ClockGlass }   # also catches the video wallpaper starting / stopping
   Sync-Settings
 }
 $timer = New-Object Windows.Threading.DispatcherTimer
@@ -675,7 +695,7 @@ $fonts = [ordered]@{ Rounded = 'SF Pro Rounded, Segoe UI Variable Display'; Disp
 $weights = 'Light', 'Regular', 'SemiBold', 'Bold'
 $colors = [ordered]@{ Glass = ''; 'Liquid Glass' = ''; White = '#FFFFFF'; Pink = '#FF7AB8'; Orange = '#FFA24D'; Yellow = '#FFD95A'
                       Green = '#63E68C'; Blue = '#64BCFF'; Purple = '#BC94FF' }
-$boxes = 'Frosted', 'Clear', 'Dark'
+$boxes = 'Frosted', 'Liquid Glass', 'Clear', 'Dark'
 function New-Color([string]$hex, [byte]$a) { $c = [Windows.Media.ColorConverter]::ConvertFromString($hex); $c.A = $a; $c }
 function New-Grad($top, $bottom) {
   $g = New-Object Windows.Media.LinearGradientBrush; $g.StartPoint = '0,0'; $g.EndPoint = '0,1'
@@ -687,18 +707,32 @@ $box = & $f Box; $bgHost = & $f BgHost
 $glassBrush = New-Object Windows.Media.VisualBrush $bgHost
 $glassBrush.ViewboxUnits = 'Absolute'; $glassBrush.Stretch = 'Fill'
 (& $f BoxBlur).Fill = $glassBrush
+# Set-BoxLens: aims a blurred copy at what's behind the box, for the lock window and its live-video twin. Liquid Glass
+# blurs less and bends the copy near the edge (winl.cs GlassFx, as on the lock cards); no shader (old GPU) = plain frost.
+function Set-BoxLens($lens, $blur, $brush, $pt) {
+  $w = $box.ActualWidth; $h = $box.ActualHeight; $fx = $null; $p = 12
+  if ($style.box -eq 'Liquid Glass') {
+    try {
+      $fx = New-Object FakeLockFx.GlassFx; $p = 24   # the bend reads from outside the box, so the copy reaches further
+      $fx.Opt = New-Object Windows.Media.Media3D.Point4D 13, 14, 0.7, 0.25   # the card defaults are wider than this small pill
+      $fx.Dim = 0.5   # darkens the middle, so the white text reads on a bright wallpaper
+      $fx.SetGeo($w + 2 * $p, $h + 2 * $p, $p, $h / 2)
+    } catch { $fx = $null; $p = 12; Write-LogOnce 'boxfx' "password box: glass shader off: $_" }
+  }
+  $brush.Viewbox = New-Object Windows.Rect ($pt.X - $p), ($pt.Y - $p), ($w + 2 * $p), ($h + 2 * $p)
+  [Windows.Controls.Canvas]::SetLeft($lens, -$p - 1); [Windows.Controls.Canvas]::SetTop($lens, -$p - 1)   # 1 = the box border
+  $lens.Width = $w + 2 * $p; $lens.Height = $h + 2 * $p
+  $blur.Effect.Radius = $(if ($fx) { 4 } else { 22 }); $lens.Effect = $fx
+}
 # Re-aim the blurred copy only when the box really moved or resized. Updating it on every layout pass
 # made WPF lay out again, an endless loop that kept the UI thread busy and made Win+L feel dead.
 $box.Add_LayoutUpdated({
   if ($box.ActualWidth -eq 0) { return }
   $pt = $box.TransformToVisual($bgHost).Transform((New-Object Windows.Point 0, 0))
-  $key = '{0:N0},{1:N0},{2:N0},{3:N0}' -f $pt.X, $pt.Y, $box.ActualWidth, $box.ActualHeight
+  $key = '{0:N0},{1:N0},{2:N0},{3:N0},{4}' -f $pt.X, $pt.Y, $box.ActualWidth, $box.ActualHeight, $style.box
   if ($key -eq $script:glassKey) { return }
   $script:glassKey = $key
-  $glassBrush.Viewbox = New-Object Windows.Rect ($pt.X - 12), ($pt.Y - 12), ($box.ActualWidth + 24), ($box.ActualHeight + 24)
-  $bb = & $f BoxBlur
-  [Windows.Controls.Canvas]::SetLeft($bb, -13); [Windows.Controls.Canvas]::SetTop($bb, -13)   # -12 plus the 1px border
-  $bb.Width = $box.ActualWidth + 24; $bb.Height = $box.ActualHeight + 24
+  Set-BoxLens (& $f BoxLens) (& $f BoxBlur) $glassBrush $pt
   $rr = $box.ActualHeight / 2 - 1
   (& $f BoxGrid).Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, ($box.ActualWidth - 2), ($box.ActualHeight - 2)), $rr, $rr
 })
@@ -725,18 +759,34 @@ function Set-Style {
               $box.BorderBrush = New-Grad (New-Color '#FFFFFF' 0x99) (New-Color '#FFFFFF' 0x22); $box.BorderThickness = 1 }
     'Dark'  { $blur.Visibility = 'Collapsed'; $tint.Fill = New-Object Windows.Media.SolidColorBrush (New-Color '#000000' 0x80)
               $box.BorderThickness = 0 }
+    'Liquid Glass' { $blur.Visibility = 'Visible'; $tint.Fill = New-Grad (New-Color '#FFFFFF' 0x1F) (New-Color '#FFFFFF' 0x0D)
+              $box.BorderBrush = New-Grad (New-Color '#FFFFFF' 0x66) (New-Color '#FFFFFF' 0x14); $box.BorderThickness = 1 }
     default { $blur.Visibility = 'Visible'; $tint.Fill = New-Object Windows.Media.SolidColorBrush (New-Color '#FFFFFF' 0x30)
               $box.BorderBrush = New-Grad (New-Color '#FFFFFF' 0x8C) (New-Color '#FFFFFF' 0x1A); $box.BorderThickness = 1 }
   }
-  if ($vGlass) { $vGlass.Visibility = $blur.Visibility }   # live-video glass follows the box style
+  $box.InvalidateArrange()   # a style change alone may not lay out: make LayoutUpdated re-aim the glass
+  if ($vGlass) { Set-VGlass }   # live-video glass follows the box style
   $script:clockKey = ''; Update-ClockGlass
 }
 # Liquid Glass clock: the blurred wallpaper copy is aimed at the clock and clipped to the digit outlines, under a
-# light tint; TimeText draws a top-lit sheen over it. Re-done only when the time, size or position changes (same
+# light tint, with the lit bevel on top. Re-done only when the time, size or position changes (same
 # guard as the password box). With the live video wallpaper BgHost is hidden, so it falls back to the Glass gradient.
 $clockBrush = New-Object Windows.Media.VisualBrush $bgHost
 $clockBrush.ViewboxUnits = 'Absolute'; $clockBrush.Stretch = 'Fill'
 (& $f ClockBlur).Fill = $clockBrush
+# Get-ClockShape: the outline of the time where TimeText ($tt) draws it ($x,$y), with the colon level with the middle of the digits
+function Get-ClockShape($tt, [double]$x, [double]$y) {
+  $tf = New-Object Windows.Media.Typeface $tt.FontFamily, $tt.FontStyle, $tt.FontWeight, $tt.FontStretch
+  $all = New-Object Windows.Media.GeometryGroup; $all.FillRule = 'Nonzero'; $mid = $null
+  foreach ($ch in $tt.Text.ToCharArray()) {
+    $ft = New-Object Windows.Media.FormattedText ([string]$ch), ([Globalization.CultureInfo]::InvariantCulture), 'LeftToRight', $tf, $tt.FontSize, ([Windows.Media.Brushes]::White), 1.0
+    $g = $ft.BuildGeometry((New-Object Windows.Point $x, $y)).GetOutlinedPathGeometry(0.05, 'Absolute'); $b = $g.Bounds; $x += $ft.WidthIncludingTrailingWhitespace
+    if ($b.IsEmpty) { continue }
+    if ($ch -ne ':') { $mid = $b.Y + $b.Height / 2 } elseif ($null -ne $mid) { $g.Transform = New-Object Windows.Media.TranslateTransform 0, ($mid - $b.Y - $b.Height / 2) }
+    $all.Children.Add($g)
+  }
+  $all
+}
 function Update-ClockGlass {
   $tt = & $f TimeText; $cg = & $f ClockGlass
   $on = $style.color -eq 'Liquid Glass' -and -not $script:vidLive
@@ -757,15 +807,12 @@ function Update-ClockGlass {
   $clockBrush.Viewbox = New-Object Windows.Rect ($pt.X - $pad), ($pt.Y - $pad), ($w + 2 * $pad), ($h + 2 * $pad)
   $bl = & $f ClockBlur
   [Windows.Controls.Canvas]::SetLeft($bl, -$pad); [Windows.Controls.Canvas]::SetTop($bl, -$pad); $bl.Width = $w + 2 * $pad; $bl.Height = $h + 2 * $pad
-  $tf = New-Object Windows.Media.Typeface $tt.FontFamily, $tt.FontStyle, $tt.FontWeight, $tt.FontStretch
-  $ft = New-Object Windows.Media.FormattedText $tt.Text, ([Globalization.CultureInfo]::CurrentUICulture), 'LeftToRight', $tf, $tt.FontSize, ([Windows.Media.Brushes]::White), 1.0
-  $geo = $ft.BuildGeometry((New-Object Windows.Point $o.X, $o.Y)); $cg.Clip = $geo
-  $rim = & $f ClockRim; $rim.Data = $geo; $rim.Stroke = New-Grad (New-Color '#FFFFFF' 0xD9) (New-Color '#FFFFFF' 0x40); $rim.Visibility = 'Visible'
-  # sheen: bright top edge fading out, so the glass reads as lit from above
-  $sh = New-Object Windows.Media.LinearGradientBrush; $sh.StartPoint = '0,0'; $sh.EndPoint = '0,1'
-  foreach ($st in @(@('#FFFFFF', 0xB3, 0), @('#FFFFFF', 0x40, 0.4), @('#FFFFFF', 0x1A, 0.7), @('#FFFFFF', 0x4D, 1))) {
-    $sh.GradientStops.Add((New-Object Windows.Media.GradientStop (New-Color $st[0] $st[1]), $st[2])) }
-  $tt.Foreground = $sh
+  $rim = & $f ClockRim; $sk = "$($tt.Text),$($style.font),$($style.weight),$($tt.FontSize),$w,$h,$($o.X),$($o.Y)"
+  if ($sk -ne $script:clockShapeKey) {   # a clock that only moved keeps its digits
+    $script:clockShapeKey = $sk; $script:clockGeo = Get-ClockShape $tt $o.X $o.Y; $rim.Width = $w; $rim.Height = $h
+    $rim.Source = [FakeLockFx.ClockBevel]::Render($script:clockGeo, $w, $h, 2, $tt.FontSize * 0.05) }
+  $cg.Clip = $script:clockGeo; $rim.Visibility = 'Visible'
+  $tt.Foreground = [Windows.Media.Brushes]::Transparent
   $cg.Visibility = 'Visible'
 }
 (& $f ClockBox).Add_LayoutUpdated({ if ($style.color -eq 'Liquid Glass') { Update-ClockGlass } })
@@ -773,18 +820,40 @@ Set-Style
 # Sync-Settings: picks up changes saved by FakeLock.exe Settings (style.json, name.txt, avatar) and its
 # one-shot requests in request.txt (faceSetup / faceTest / faceReset / lock), authenticated when a password is configured.
 $reqFile = Join-Path $PSScriptRoot 'request.txt'
-function Sync-Settings {
-  $stamp = (@($styleFile, $nameFile, $avatar) | ForEach-Object { if (Test-Path $_) { (Get-Item $_).LastWriteTimeUtc.Ticks } }) -join ','
-  if ($script:setStamp -and $stamp -ne $script:setStamp) {
-    try {
-      Read-StyleFile
-      Set-Style; Apply-Avatar
-      if ($faceOk -and $style.camera) { [FaceCam]::Device = $style.camera }
-      if (Test-Path $nameFile) { $script:name = (Get-Content $nameFile -Raw).Trim(); (& $f NameText).Text = $script:name }
-      Write-Log 'settings reloaded'
-    } catch { Write-Log "settings reload failed: $_" }
+$script:settingsDirty = $true
+$script:reqDirty = $true
+try {
+  $script:rootWatcher = New-Object IO.FileSystemWatcher $PSScriptRoot
+  $script:rootWatcher.IncludeSubdirectories = $false
+  $script:rootWatcher.NotifyFilter = [IO.NotifyFilters]'FileName, LastWrite'
+  $onRootChange = {
+    $n = $Event.SourceEventArgs.Name
+    if ($n -eq 'rec.toggle') { $script:recTogglePending = $true }
+    elseif ($n -eq 'settings.req') { $script:reqDirty = $true }
+    elseif ($n -in 'style.json', 'name.txt', 'avatar.jpg') { $script:settingsDirty = $true }
   }
-  $script:setStamp = $stamp
+  $null = Register-ObjectEvent $script:rootWatcher Created -Action $onRootChange
+  $null = Register-ObjectEvent $script:rootWatcher Changed -Action $onRootChange
+  $null = Register-ObjectEvent $script:rootWatcher Renamed -Action $onRootChange
+  $script:rootWatcher.EnableRaisingEvents = $true
+} catch { $script:rootWatcher = $null }
+function Sync-Settings {
+  if ($script:settingsDirty -or -not $script:rootWatcher) {
+    $script:settingsDirty = $false
+    $stamp = (@($styleFile, $nameFile, $avatar) | ForEach-Object { if (Test-Path $_) { (Get-Item $_).LastWriteTimeUtc.Ticks } }) -join ','
+    if ($script:setStamp -and $stamp -ne $script:setStamp) {
+      try {
+        Read-StyleFile
+        Set-Style; Apply-Avatar
+        if ($faceOk -and $style.camera) { [FaceCam]::Device = $style.camera }
+        if (Test-Path $nameFile) { $script:name = (Get-Content $nameFile -Raw).Trim(); (& $f NameText).Text = $script:name }
+        Write-Log 'settings reloaded'
+      } catch { Write-Log "settings reload failed: $_" }
+    }
+    $script:setStamp = $stamp
+  }
+  if (-not $script:reqDirty -and $script:rootWatcher) { return }
+  $script:reqDirty = $false
   if (-not (Test-Path $reqFile)) { return }
   try {
     $requestText = (Get-Content $reqFile -Raw -ErrorAction Stop).Trim()
@@ -825,51 +894,54 @@ function Sync-Settings {
          own glass can't see another window) -->
     <Canvas>
       <Grid Name="VGlass">
-        <Canvas><Rectangle Name="VBlur"><Rectangle.Effect><BlurEffect Radius="22" KernelType="Gaussian"/></Rectangle.Effect></Rectangle></Canvas>
+        <Canvas><Grid Name="VLens" ClipToBounds="True"><Rectangle Name="VBlur"><Rectangle.Effect><BlurEffect Radius="22" KernelType="Gaussian"/></Rectangle.Effect></Rectangle></Grid></Canvas>
       </Grid>
     </Canvas>
   </Grid>
 </Window>
 '@
-$vidWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $vidXaml))
-$vidWin.Left = 0; $vidWin.Top = 0; $vidWin.Width = $W; $vidWin.Height = $H
-$vid = $vidWin.FindName('Vid'); $vGlass = $vidWin.FindName('VGlass'); $vBlur = $vidWin.FindName('VBlur')
-$vBrush = New-Object Windows.Media.VisualBrush $vid
-$vBrush.ViewboxUnits = 'Absolute'; $vBrush.Stretch = 'Fill'; $vBlur.Fill = $vBrush
-$vGlass.RenderTransform = $box.RenderTransform   # same Shake transform, so the glass shakes with the box
+$vidWin = $null; $vid = $null; $vGlass = $null; $vBlur = $null; $vBrush = $null
 $nearClear = New-Object Windows.Media.SolidColorBrush ([Windows.Media.Color]::FromArgb(1, 0, 0, 0))   # alpha 1: invisible but still catches clicks
-$vid.Add_MediaEnded({ $vid.Position = [TimeSpan]::Zero; $vid.Play() })   # loop
-$vid.Add_MediaFailed({ Write-Log "video failed: $($_.ErrorException.Message)"; Stop-Video })
+function Ensure-VidWin {
+  if ($script:vidWin) { return }
+  $script:vidWin = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $vidXaml))
+  $script:vidWin.Left = 0; $script:vidWin.Top = 0; $script:vidWin.Width = $W; $script:vidWin.Height = $H
+  $script:vid = $script:vidWin.FindName('Vid'); $script:vGlass = $script:vidWin.FindName('VGlass'); $script:vBlur = $script:vidWin.FindName('VBlur')
+  $script:vBrush = New-Object Windows.Media.VisualBrush $script:vid
+  $script:vBrush.ViewboxUnits = 'Absolute'; $script:vBrush.Stretch = 'Fill'; $script:vBlur.Fill = $script:vBrush
+  $script:vGlass.RenderTransform = $box.RenderTransform   # same Shake transform, so the glass shakes with the box
+  $script:vid.Add_MediaEnded({ $script:vid.Position = [TimeSpan]::Zero; $script:vid.Play() })   # loop
+  $script:vid.Add_MediaFailed({ Write-Log "video failed: $($_.ErrorException.Message)"; Stop-Video })
+  $script:vid.Add_MediaOpened({ Set-VidLive })
+}
 # Set-VidLive: gives the decoder a moment to put frames up, then lets the lock window go see-through
 function Set-VidLive {
   $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(150)
   $t.Add_Tick({
     $this.Stop()
-    if (-not $vidWin.IsVisible -or $script:unlocking) { return }
+    if (-not $vidWin -or -not $vidWin.IsVisible -or $script:unlocking) { return }
     $script:vidLive = $true
     (& $f BgHost).Visibility = 'Hidden'; (& $f Shade).Fill = $nearClear; (& $f BoxBlur).Opacity = 0
   })
   $t.Start()
 }
-$vid.Add_MediaOpened({ Set-VidLive })
 # Set-VGlass: lines the live-video glass up with the password box (both windows cover the screen from 0,0)
 function Set-VGlass {
-  if ($box.ActualWidth -eq 0) { return }
+  if (-not $vGlass -or $box.ActualWidth -eq 0) { return }
   $pt = $box.TransformToVisual($win).Transform((New-Object Windows.Point 0, 0))
   $bw = $box.ActualWidth; $bh = $box.ActualHeight; $rr = $bh / 2 - 1
   [Windows.Controls.Canvas]::SetLeft($vGlass, $pt.X + 1); [Windows.Controls.Canvas]::SetTop($vGlass, $pt.Y + 1)
   $vGlass.Width = $bw - 2; $vGlass.Height = $bh - 2
   $vGlass.Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, ($bw - 2), ($bh - 2)), $rr, $rr
-  [Windows.Controls.Canvas]::SetLeft($vBlur, -13); [Windows.Controls.Canvas]::SetTop($vBlur, -13)
-  $vBlur.Width = $bw + 24; $vBlur.Height = $bh + 24
-  $vBrush.Viewbox = New-Object Windows.Rect ($pt.X - 12), ($pt.Y - 12), ($bw + 24), ($bh + 24)
+  Set-BoxLens ($vidWin.FindName('VLens')) $vBlur $vBrush $pt
   $vGlass.Visibility = $(if ($script:noPw) { 'Hidden' } else { (& $f BoxBlur).Visibility })
 }
 # Start-Video: plays wallpaper.mp4 in its own plain window under the lock (GPU-composited, far cheaper
 # than video inside the layered window) and lines up a live blurred copy behind the password box.
 # Does nothing when there is no video, the lock is hidden, or an unlock is running.
 function Start-Video {
-  if (-not (On 'liveWallpaper') -or -not (Test-Path $video) -or -not $win.IsVisible -or $script:unlocking -or $vidWin.IsVisible) { return }
+  if (-not (On 'liveWallpaper') -or -not (Test-Path $video) -or -not $win.IsVisible -or $script:unlocking -or ($vidWin -and $vidWin.IsVisible)) { return }
+  Ensure-VidWin
   Set-VGlass
   # the lock still scales in while this runs: line the glass up again once it has settled
   $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromMilliseconds(900); $t.Add_Tick({ $this.Stop(); Set-VGlass }); $t.Start()
@@ -891,6 +963,7 @@ function Start-Video {
 # Stop-Video: freezes the current video frame into the still wallpaper (so the unlock fade starts
 # from exactly what was on screen), hides the video window and releases the player.
 function Stop-Video {
+  if (-not $vidWin) { $script:vidLive = $false; return }
   # freeze the frame on screen into the still, so the unlock fade starts from exactly what you saw
   if ($script:vidLive) {
     try {
@@ -1052,7 +1125,7 @@ function Get-FrameDt([string]$k, [switch]$Reset) {
 function Unlock([switch]$Face, [switch]$Swipe) {
   if ($script:unlocking) { return }
   $script:unlocking = $true
-  if ($script:muActOff) { $script:muActOff = $false; $actWin.Opacity = 1 }   # notch pill back before the handoff (Set-MusicMode)
+  if ($script:muActOff) { Set-MusicActivityHidden $false }   # notch pill back before the handoff (Set-MusicMode)
   if (-not $actWin.IsVisible) { $actWin.ShowActivated = $false; $actWin.Show() }   # the empty notch under the lock island (Show-Lock hid it)
   $script:lastTick = $null   # a timer gap from while the lock was up must not read as "woke from sleep" and re-lock
   Stop-Face   # camera off the moment we unlock
@@ -1448,7 +1521,7 @@ function Show-Lock([switch]$Instant) {
   Hide-OpenHint
   # no password set: no box, Space opens (the hint says so); checked each lock, so Settings changes apply at once
   $script:noPw = -not (Test-Path $pwFile)
-  (& $f Box).Visibility = $(if ($script:noPw) { 'Hidden' } else { 'Visible' }); if ($script:noPw) { $vGlass.Visibility = 'Hidden'; Show-OpenHint }
+  (& $f Box).Visibility = $(if ($script:noPw) { 'Hidden' } else { 'Visible' }); if ($script:noPw) { if ($vGlass) { $vGlass.Visibility = 'Hidden' }; Show-OpenHint }
   $script:recBack = $false; if ($script:recBackTimer) { $script:recBackTimer.Stop() }
   foreach ($t in $script:splitT, $script:joinT, $script:deskFade) { if ($t) { $t.Stop() } }
   $isl.BeginAnimation([Windows.UIElement]::OpacityProperty, $null)
@@ -1459,7 +1532,7 @@ function Show-Lock([switch]$Instant) {
   $lockFromW = if ($actWin.Opacity -gt 0 -and $actPill.ActualWidth -gt 0) { $actPill.ActualWidth } else { $islW }   # the lock island grows out of the pill as it was
   # hidden, not only see-through: a WPF opacity change reaches the screen only on its next render, too late for Save-DeskShot
   # Win+L from the desktop: the pill stays up under the lock until the lock window has drawn (see below), so the notch never blinks out
-  $script:muActOff = $true; if ($win.IsVisible) { $actWin.Opacity = 0; $actWin.Hide() }
+  Set-MusicActivityHidden $true; if ($win.IsVisible) { $actWin.Hide() }
   # activity kind / lyUi too: left as 'media', the lyrics tick kept resizing the hidden pill and it came back during the unlock
   $script:activity.Kind = ''; $script:lyUi = $null; $script:lyX = $null
   $actTimer.Stop(); $script:activity.Open = $false; $script:activity.Ball = $false; $script:activity.Shown = $false; (& $af ActBall).Visibility = 'Collapsed'; (& $af ActBallL).Visibility = 'Collapsed'; (& $af ActBallL2).Visibility = 'Collapsed'; $script:l2Kind = $null; $script:lb.On = $false; $script:lb.RipT = -1.0; $lGoo.Data = $null; Set-IdleNotch
@@ -1479,7 +1552,7 @@ function Show-Lock([switch]$Instant) {
   # Also when re-locked mid-unlock (window still up) after the video froze its frame into the still (imgStamp
   # cleared) and its player is already closed: the video restarts from frame 0, so show that, not the old frame.
   # (Player only paused: Start-Video resumes on the frozen frame, so keep it.)
-  if (-not $win.IsVisible -or (-not $script:imgStamp -and -not $vid.Source)) {
+  if (-not $win.IsVisible -or (-not $script:imgStamp -and (-not $vid -or -not $vid.Source))) {
     # reload only when the wallpaper file actually changed
     $img = Resolve-WallpaperStill
     if (Test-Path $img) {
@@ -1491,7 +1564,9 @@ function Show-Lock([switch]$Instant) {
   }
   if ($script:vidLive) { (& $f BgHost).Visibility = 'Hidden' }   # Win+L while the live wallpaper already plays
   $intro = -not $win.IsVisible
+  Update-ClockText -Force
   & $tick
+  if ($lkTick) { $lkTick.Start() }
   # live wallpaper swaps in under the still once the lock-in has settled (no-op if already playing)
   $vt = New-Object Windows.Threading.DispatcherTimer
   $vt.Interval = [TimeSpan]::FromMilliseconds($(if ($intro -and -not $Instant) { 750 } else { 300 }))
@@ -1945,10 +2020,14 @@ $pw.Add_KeyDown({
 })
 $win.Add_MouseDown({ if ((& $f Custom).Visibility -ne 'Visible') { [void]$pw.Focus() } })   # not while the customise panel is open (it has its own box)
 $win.Add_Closing({ $_.Cancel = $true })   # Alt+F4 does nothing
+$win.Add_SourceInitialized({ [PinTop]::Attach((New-Object Windows.Interop.WindowInteropHelper $win).Handle) })
 
 # Win+L: needs Windows' own Win+L lock disabled (DisableLockWorkstation policy)
 $lockOff = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableLockWorkstation
-Write-Log "started; hook=$([WinHook]::Start()) windowsLockDisabled=$lockOff"
+Write-Log "started; hook=$([WinHook]::Start()) osdHide=$([OsdHide]::Start()) windowsLockDisabled=$lockOff"
+$script:winHwnd = [IntPtr]::Zero
+$script:actHwnd = [IntPtr]::Zero
+$toggleFile = Join-Path $PSScriptRoot 'rec.toggle'
 $keyTimer = New-Object Windows.Threading.DispatcherTimer
 $keyTimer.Interval = [TimeSpan]::FromMilliseconds(100)
 $keyTimer.Add_Tick({
@@ -1956,16 +2035,30 @@ $keyTimer.Add_Tick({
   # Settings "Dynamic Island" switch off: no notch at all on the desktop (the lock screen keeps its own)
   if ($actWin) { $nv = if (On 'notch') { 'Visible' } else { 'Hidden' }
     if ($actWin.Visibility -ne $nv) { $actWin.Visibility = $nv; Write-Log "notch: $nv" } }
+  $winVis = $win.IsVisible
+  if ([PinTop]::Blocked) { Write-Log "lock window push blocked: $([PinTop]::Blocked)"; [PinTop]::Blocked = $null }
+  $fgProc = $null; $fsNow = $null
   # the player app itself in front, maximized or full screen: its own song / lyrics are on screen, so the
   # now-playing pill steps aside to the empty notch, and comes back once it is minimised or not filling the screen
-  if ($actWin -and -not $win.IsVisible) {
-    $mh = $false; if ($script:media.App) { $fp = [WinWindow]::FgProcess(); $mh = $fp -and $script:media.App -match "^$([regex]::Escape($fp))(\.exe)?$" -and ([WinWindow]::FgZoomed() -or [WinWindow]::FullScreen()) }
+  if ($actWin -and -not $winVis) {
+    $mh = $false; if ($script:media.App) {
+      $fgProc = [WinWindow]::FgProcess()
+      if ($fgProc -and $script:media.App -match "^$([regex]::Escape($fgProc))(\.exe)?$") {
+        $fsNow = [WinWindow]::FullScreen()
+        $mh = [WinWindow]::FgZoomed() -or $fsNow
+      }
+    }
     if ($mh -ne [bool]$script:media.Hid) { $script:media.Hid = $mh; Write-Log "player in front: $mh"
       if ($mh -and $script:activity.Open -and $script:activity.Kind -like 'media*') { Close-Activity } else { Refresh-Ongoing } }
   }
-  if ($actWin -and -not $win.IsVisible) {
+  if ($actWin -and -not $winVis) {
     # desktop / shell / Alt+Tab can report "busy" for a moment: ignore them and wait 1 s so the notch never blinks
-    $fs = [WinWindow]::FullScreen() -and [WinWindow]::FgProcess() -notmatch '^(explorer|WacOS.*|ShellExperienceHost|SearchHost|StartMenuExperienceHost|powershell|FakeLock)$'
+    if ($null -eq $fsNow) { $fsNow = [WinWindow]::FullScreen() }
+    $fs = $false
+    if ($fsNow) {
+      if ($null -eq $fgProc) { $fgProc = [WinWindow]::FgProcess() }
+      $fs = $fgProc -notmatch '^(explorer|WacOS.*|ShellExperienceHost|SearchHost|StartMenuExperienceHost|powershell|FakeLock)$'
+    }
     if ($fs) { if (-not $script:fsSince) { $script:fsSince = Get-Date }; $fs = ((Get-Date) - $script:fsSince).TotalMilliseconds -ge 1000 } else { $script:fsSince = $null }
     if ($fs -ne [bool]$script:fsHidden) {
       $script:fsHidden = $fs; Write-Log "fullscreen: $fs"
@@ -1990,34 +2083,41 @@ $keyTimer.Add_Tick({
     if ([WinDisplay]::BriChanged) { [WinDisplay]::BriChanged = $false; Show-Level 'brightness' ([string][char]0xE706) ([WinDisplay]::Brightness / 100) }
     Test-Clip
   }
+  if ($winVis -and $script:winHwnd -eq [IntPtr]::Zero) { $script:winHwnd = (New-Object Windows.Interop.WindowInteropHelper $win).Handle }
+  if ($actWin -and $script:actHwnd -eq [IntPtr]::Zero) { $script:actHwnd = (New-Object Windows.Interop.WindowInteropHelper $actWin).Handle }
   # the idle notch too: the WacOS menu bar is topmost and would otherwise cover it
   # not while locked: raising it and then the lock in the same tick let the compositor show a frame of the blank
   # activity pill over the lock's notch every few seconds (the lock icon blinked out)
-  if ((On 'notch') -and -not ($win.IsVisible -and -not $script:unlocking) -and ($script:activity.Shown -or (-not $win.IsVisible -and -not $script:fsHidden))) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $actWin).Handle) }
+  if ($script:actHwnd -ne [IntPtr]::Zero -and (On 'notch') -and -not ($winVis -and -not $script:unlocking) -and ($script:activity.Shown -or (-not $winVis -and -not $script:fsHidden))) { [WinWindow]::Raise($script:actHwnd) }
   # locked: the lock screen (its notch with the lock icon) stays above our activity pill, which would cover it with a blank notch
-  if ($win.IsVisible -and -not $script:unlocking -and -not $recWin.IsVisible -and -not $script:dialogOpen) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
+  if ($winVis -and $script:winHwnd -ne [IntPtr]::Zero -and -not $script:unlocking -and -not $recWin.IsVisible -and -not $script:dialogOpen) { [WinWindow]::Raise($script:winHwnd) }
   # our notch replaces WacOS's; WacOS re-shows its own on focus changes, so hide it every tick
   [WinWindow]::WacNotch($false)
   # wall clock ran 10 s+ ahead of awake time = the PC really slept: wake up on the lock screen
   # (a plain timer gap also fires when the UI thread stalls, e.g. under a fullscreen game)
   $now = Get-Date; $awake = [WinWindow]::AwakeSeconds()
-  if ($script:lastTick -and (($now - $script:lastTick).TotalSeconds - ($awake - $script:lastAwake)) -gt 10 -and -not $win.IsVisible -and (On 'lockScreen')) { Write-Log 'woke from sleep'; Show-Lock }
+  if ($script:lastTick -and (($now - $script:lastTick).TotalSeconds - ($awake - $script:lastAwake)) -gt 10 -and -not $winVis -and (On 'lockScreen')) { Write-Log 'woke from sleep'; Show-Lock }
   $script:lastTick = $now; $script:lastAwake = $awake
   Update-FaceScan
   # Ctrl+Alt+R, or the "Screen Recording" shortcut (it drops a rec.toggle file here)
-  $toggleFile = Join-Path $PSScriptRoot 'rec.toggle'
-  if (Test-Path $toggleFile) { Remove-Item $toggleFile -Force -ErrorAction SilentlyContinue; [WinHook]::RecPressed = $true }
+  if ($script:recTogglePending -or (-not $script:rootWatcher -and (Test-Path $toggleFile))) {
+    $script:recTogglePending = $false
+    if (Test-Path $toggleFile) { Remove-Item $toggleFile -Force -ErrorAction SilentlyContinue; [WinHook]::RecPressed = $true }
+  }
   if ([WinHook]::RecPressed) { [WinHook]::RecPressed = $false; if ($script:rec) { Stop-Rec } else { Start-Rec } }
   # during the unlock animation keep our notch above the WacOS notch (it is topmost too)
-  if ($script:unlocking -and $win.IsVisible) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
+  if ($script:unlocking -and $winVis -and $script:winHwnd -ne [IntPtr]::Zero) { [WinWindow]::Raise($script:winHwnd) }
   # live wallpaper: its window is topmost too and sometimes climbed over the lock (video with no clock / Face ID)
-  if (-not $script:unlocking -and $vidWin.IsVisible -and $vidWin.Left -eq 0 -and $win.IsVisible -and -not $recWin.IsVisible -and -not $script:dialogOpen) { [WinWindow]::Raise((New-Object Windows.Interop.WindowInteropHelper $win).Handle) }
+  if (-not $script:unlocking -and $vidWin -and $vidWin.IsVisible -and $vidWin.Left -eq 0 -and $winVis -and -not $recWin.IsVisible -and -not $script:dialogOpen -and $script:winHwnd -ne [IntPtr]::Zero) { [WinWindow]::Raise($script:winHwnd) }
   # take focus back from apps that pop up, but only for the first 8 s after locking (startup apps),
   # and never from screen recorders / screenshot tools, or the two fight and the screen flickers
-  $grabbing = $script:shownAt -and ((Get-Date) - $script:shownAt).TotalSeconds -lt 8
-  if ($grabbing -and [WinWindow]::FgProcess() -match '^(ScreenClippingHost|SnippingTool|ScreenSketch|obs64|obs32|ShareX|GameBar|XboxGameBar|WacOSScreenshot)$') { $grabbing = $false }
-  if ($win.IsVisible -and -not $script:unlocking -and $grabbing -and -not $script:dialogOpen -and (& $f Custom).Visibility -ne 'Visible') {
-    [WinWindow]::ForceFocus((New-Object Windows.Interop.WindowInteropHelper $win).Handle)
+  $grabbing = $winVis -and $script:shownAt -and ((Get-Date) - $script:shownAt).TotalSeconds -lt 8
+  if ($grabbing) {
+    if ($null -eq $fgProc) { $fgProc = [WinWindow]::FgProcess() }
+    if ($fgProc -match '^(ScreenClippingHost|SnippingTool|ScreenSketch|obs64|obs32|ShareX|GameBar|XboxGameBar|WacOSScreenshot)$') { $grabbing = $false }
+  }
+  if ($winVis -and -not $script:unlocking -and $grabbing -and -not $script:dialogOpen -and (& $f Custom).Visibility -ne 'Visible') {
+    if ($script:winHwnd -ne [IntPtr]::Zero) { [WinWindow]::ForceFocus($script:winHwnd) }
     if (-not $pw.IsKeyboardFocused) { [void]$pw.Focus() }
   }
 })
@@ -2221,7 +2321,8 @@ $powerCheck = {
 # first check once the lock is on screen (dozens of registry writes would otherwise delay it)
 $null = $win.Dispatcher.BeginInvoke([Action]{ & $powerCheck }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 $powerTimer = New-Object Windows.Threading.DispatcherTimer
-$powerTimer.Interval = [TimeSpan]::FromSeconds(2); $powerTimer.Add_Tick($powerCheck); $powerTimer.Start()
+$powerTimer.Interval = [TimeSpan]::FromSeconds(10); $powerTimer.Add_Tick($powerCheck); $powerTimer.Start()
+try { [Microsoft.Win32.SystemEvents]::add_PowerModeChanged({ $win.Dispatcher.BeginInvoke([Action]{ & $powerCheck }) | Out-Null }) } catch { }
 
 $win.Add_ContentRendered({
   Write-Log "lock on screen $([int]((Get-Date) - (Get-Process -Id $PID).StartTime).TotalMilliseconds) ms after start ($($script:phases -join ', '), painted $($script:sw.ElapsedMilliseconds))"
@@ -2578,13 +2679,13 @@ function Refresh-Ongoing([switch]$Swipe) {
     elseif ($script:media.Playing -and $script:media.Icon) { Show-Media $script:media.Icon }
   }
 }
-# ----- AI agents: Claude Code / Gemini CLI write their state ("working" / "approval" / "done") into agents\<name>.state
+# ----- AI agents: Claude Code / Gemini CLI / Copilot CLI write their state ("working" / "approval" / "done") into agents\<name>.state
 # from their hooks; Claude Desktop and Antigravity are picked up from their Windows notifications -----
 # shared by the agent, progress and activity pills below (defined here: startup uses them before that)
 $actIconFont = New-Object Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
 $actTextFont = New-Object Windows.Media.FontFamily 'SF Pro Text, Segoe UI'
 function New-Brush($hex) { New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($hex)) }
-$agentDir = if ($env:FAKELOCK_AUDIT -or $env:FAKELOCK_PROMOTEST -or $env:FAKELOCK_PROMOTEST3 -or $env:FAKELOCK_PROMOTEST2 -or $env:FAKELOCK_LOCKDEMO -or $env:FAKELOCK_BALLTEST -or $env:FAKELOCK_INPUTTEST -or $env:FAKELOCK_NOTIFTEST) { Join-Path $env:TEMP 'fakelock-audit-agents' } else { Join-Path $PSScriptRoot 'agents' }
+$agentDir = if ($env:FAKELOCK_AUDIT -or $env:FAKELOCK_PROMOTEST -or $env:FAKELOCK_PROMOTEST3 -or $env:FAKELOCK_PROMOTEST2 -or $env:FAKELOCK_LOCKDEMO -or $env:FAKELOCK_BALLTEST -or $env:FAKELOCK_INPUTTEST -or $env:FAKELOCK_NOTIFTEST) { Join-Path $env:TEMP 'fakelock-audit-agents' } elseif ($env:FAKELOCK_AGENTS) { $env:FAKELOCK_AGENTS } else { Join-Path $PSScriptRoot 'agents' }   # FAKELOCK_AGENTS: the folder the agents' hooks write to
 New-Item -ItemType Directory -Force $agentDir | Out-Null; if ($env:FAKELOCK_AUDIT -or $env:FAKELOCK_PROMOTEST -or $env:FAKELOCK_PROMOTEST3 -or $env:FAKELOCK_PROMOTEST2 -or $env:FAKELOCK_LOCKDEMO -or $env:FAKELOCK_BALLTEST -or $env:FAKELOCK_INPUTTEST -or $env:FAKELOCK_NOTIFTEST) { Get-ChildItem $agentDir | Remove-Item -Force }
 $script:agents = @{}   # name -> @{ State; Since; Seen }
 $agentLook = @{
@@ -2592,6 +2693,7 @@ $agentLook = @{
   gemini      = @{ Glyph = [string][char]0x2726; Color = '#8AB4F8'; Name = 'Gemini' }
   claudeapp   = @{ Glyph = [string][char]0x273B; Color = '#D97757'; Name = 'Claude' }
   antigravity = @{ Glyph = [string][char]0x25B2; Color = '#4C8DF6'; Name = 'Antigravity' }
+  copilot     = @{ Glyph = [string][char]0x25C9; Color = '#A371F7'; Name = 'Copilot CLI' }
 }
 # a glyph drawn into a small bitmap (for the side ball, which shows images)
 function New-TickImage {
@@ -2710,14 +2812,11 @@ function Show-AgentDone([string]$name, [string]$text = 'Done', [switch]$Resume) 
     param($b)
     $g = New-Object Windows.Controls.Grid; $g.Margin = New-Object Windows.Thickness ($islH * 0.5), 0, ($islH * 0.5), 0
     $lg = New-AgentLogo $script:aiAn; $lg.HorizontalAlignment = 'Left'
-    $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'; $sp.HorizontalAlignment = 'Right'; $sp.VerticalAlignment = 'Center'
-    $ck = New-Object Windows.Controls.TextBlock; $ck.FontFamily = $actIconFont; $ck.Text = [string][char]0xE73E; $ck.FontSize = $islH * 0.38
-    $ck.Foreground = New-Brush '#34C759'; $ck.VerticalAlignment = 'Center'; $ck.Margin = New-Object Windows.Thickness 0, 0, ($islH * 0.22), 0
-    [void]$sp.Children.Add($ck); [void]$sp.Children.Add((New-ActText $script:aiTxt '#FFFFFF'))
-    [void]$g.Children.Add($lg); [void]$g.Children.Add($sp); [void]$b.Children.Add($g)
-  } $(if ($Resume -or $text -eq 'Done') { 0 } else { 15000 })   # "Done" stays until dismissed; anything new turns it into the tick ball (Show-Activity)
+    $tx = New-ActText $script:aiTxt '#FFFFFF'; $tx.HorizontalAlignment = 'Right'; $tx.VerticalAlignment = 'Center'
+    [void]$g.Children.Add($lg); [void]$g.Children.Add($tx); [void]$b.Children.Add($g)
+  } 10000   # a 10 s flash: no waiting "Done", no tick ball (doneUntil stays unset)
   if ($Resume -or $text -ne 'Done') { return }
-  $script:doneUntil = (Get-Date).AddHours(24); $script:doneAt = Get-Date   # a day at most: an old "Done" is no news
+  $script:doneAt = Get-Date
   Play-Chime   # the chime on every finished AI task
 }
 # Dismiss-AgentDone: you've seen it: "Done" (or its tick ball) leaves the notch
@@ -2754,45 +2853,54 @@ function Show-AgentDoneX {
     [void]$g.Children.Add($lt); [void]$g.Children.Add($bt); [void]$b.Children.Add($g)
   } 0
 }
-# usage (Ctrl+Alt+U, or right-click a Claude pill): what Claude Code's status line last reported. Plan limits
-# (session = 5-hour window, week) as % left with their reset time; without them, context used and cost.
-# The status line only runs in Claude Code in a terminal, so the numbers are as of that session's last update.
+# usage (Ctrl+Alt+U: every agent with numbers; right-click an agent pill: that agent's). Claude Code's come from its
+# status line (plan limits as % left with reset time; without them, context used and cost) and are as of that
+# session's last update. Copilot CLI's and Antigravity's come from agents\agent-usage.ps1, which this starts hidden
+# (network calls stay off the UI thread): the pill opens with the last snapshot and redraws when fresh numbers land.
+$usageAgents = 'claude', 'copilot', 'antigravity'
+$usageNone = @{ claude = 'Starts with Claude Code in a terminal'; copilot = 'Needs gh signed in'; antigravity = 'Open Antigravity to read' }
 function Format-Reset($epoch) { if (-not $epoch) { return '' }
   $t = [DateTimeOffset]::FromUnixTimeSeconds([long]$epoch).LocalDateTime
-  if (($t - (Get-Date)).TotalHours -lt 20) { $t.ToString('HH:mm') } else { $t.ToString('ddd HH:mm') } }
-function Show-AgentUsage {
-  $f = Join-Path $agentDir 'claude-usage.json'; $u = $null
+  if (($t - (Get-Date)).TotalHours -lt 20) { $t.ToString('HH:mm') } elseif (($t - (Get-Date)).TotalDays -lt 6) { $t.ToString('ddd HH:mm') } else { $t.ToString('MMM d') } }
+function Get-UsageSection([string]$nm) {
+  $f = Join-Path $agentDir "$nm-usage.json"; $u = $null
   if (Test-Path $f) { try { $u = Get-Content $f -Raw | ConvertFrom-Json } catch { Write-Log "usage file: $_" } }
-  $script:usRows = @(); $script:usNote = 'Starts with Claude Code in a terminal'
-  if ($u) {
-    $at = (Get-Item $f).LastWriteTime; $script:usNote = "as of $($at.ToString($(if ($at.Date -eq (Get-Date).Date) { 'HH:mm' } else { 'ddd HH:mm' })))"
-    foreach ($p in @(@('five_hour', 'Session'), @('seven_day', 'Week'))) {
-      $r = if ($u.rate_limits) { $u.rate_limits.($p[0]) } else { $null }
-      if ($r -and $null -ne $r.used_percentage) { $left = 100 - [double]$r.used_percentage; $rs = Format-Reset $r.resets_at
-        $script:usRows += , @($p[1], $left, "$([int][math]::Round($left))% left$(if ($rs) { ", resets $rs" })") }
-    }
-    if (-not $script:usRows.Count -and $u.context_window -and $null -ne $u.context_window.used_percentage) {
-      $c = [double]$u.context_window.used_percentage; $script:usRows += , @('Context', (100 - $c), "$([int][math]::Round($c))% used") }
-    if (-not $script:usRows.Count -and $null -ne $u.cost.total_cost_usd) { $script:usNote = '${0:N2} this session' -f [double]$u.cost.total_cost_usd }
+  $s = @{ Name = $nm; Rows = @(); Note = $usageNone[$nm]; Has = [bool]$u }
+  if (-not $u) { return $s }
+  $at = (Get-Item $f).LastWriteTime; $s.Note = "as of $($at.ToString($(if ($at.Date -eq (Get-Date).Date) { 'HH:mm' } else { 'ddd HH:mm' })))"
+  if ($nm -ne 'claude') {
+    foreach ($r in @($u.rows)) { if ($null -eq $r.left) { continue }; $left = [double]$r.left
+      $ex = if ($r.resets_at) { "resets $(Format-Reset $r.resets_at)" } elseif ($r.note) { ([string]$r.note).Substring(0, [math]::Min(18, ([string]$r.note).Length)) }
+      $s.Rows += , @([string]$r.label, $left, "$([int][math]::Round($left))% left$(if ($ex) { ", $ex" })") }
+    return $s }
+  foreach ($p in @(@('five_hour', 'Session'), @('seven_day', 'Week'))) {
+    $r = if ($u.rate_limits) { $u.rate_limits.($p[0]) } else { $null }
+    if ($r -and $null -ne $r.used_percentage) { $left = 100 - [double]$r.used_percentage; $rs = Format-Reset $r.resets_at
+      $s.Rows += , @($p[1], $left, "$([int][math]::Round($left))% left$(if ($rs) { ", resets $rs" })") }
   }
-  $n = [math]::Max(1, $script:usRows.Count)
-  Show-Activity 'ai-usage' ($islWA * 2.05) ($islH * (1.35 + 0.8 * $n)) {
-    param($b)
-    $g = New-Object Windows.Controls.StackPanel; $g.Margin = New-Object Windows.Thickness $xpP, 0, $xpP, 0; $g.VerticalAlignment = 'Center'
-    $top = New-Object Windows.Controls.Grid
+  if (-not $s.Rows.Count -and $u.context_window -and $null -ne $u.context_window.used_percentage) {
+    $c = [double]$u.context_window.used_percentage; $s.Rows += , @('Context', (100 - $c), "$([int][math]::Round($c))% used") }
+  if (-not $s.Rows.Count -and $null -ne $u.cost.total_cost_usd) { $s.Note = '${0:N2} this session' -f [double]$u.cost.total_cost_usd }
+  $s
+}
+function Add-UsageRows($g) {
+  $spr = New-Object Spring; $first = $true; $gap = if ($script:usSecs.Count -gt 1) { 0.18 } else { 0.32 }   # all agents: tighter, to fit the notch window
+  $lw = if (@($script:usSecs | ForEach-Object { $_.Rows } | Where-Object { $_[0].Length -gt 7 }).Count) { 2.7 } else { 1.9 }   # Antigravity's model names need more room
+  foreach ($s in $script:usSecs) {
+    $lk = $agentLook[$s.Name]
+    $top = New-Object Windows.Controls.Grid; if (-not $first) { $top.Margin = New-Object Windows.Thickness 0, ($islH * 0.4), 0, 0 }; $first = $false
     $hl = New-Object Windows.Controls.StackPanel; $hl.Orientation = 'Horizontal'
-    $lg = New-AgentLogo 'claude'; $lg.Margin = New-Object Windows.Thickness 0, 0, ($islH * 0.3), 0; [void]$hl.Children.Add($lg)
-    $tt = New-ActText 'Claude usage' '#FFFFFF'; $tt.VerticalAlignment = 'Center'; [void]$hl.Children.Add($tt); [void]$top.Children.Add($hl)
-    $nt = New-ActText $script:usNote '#99FFFFFF'; $nt.FontSize = $islH * 0.32; $nt.FontWeight = 'Normal'; $nt.HorizontalAlignment = 'Right'; $nt.VerticalAlignment = 'Center'
+    $lg = New-AgentLogo $s.Name; $lg.Margin = New-Object Windows.Thickness 0, 0, ($islH * 0.3), 0; [void]$hl.Children.Add($lg)
+    $tt = New-ActText "$($lk.Name -replace ' (Code|CLI)$') usage" '#FFFFFF'; $tt.VerticalAlignment = 'Center'; [void]$hl.Children.Add($tt); [void]$top.Children.Add($hl)
+    $nt = New-ActText $s.Note '#99FFFFFF'; $nt.FontSize = $islH * 0.32; $nt.FontWeight = 'Normal'; $nt.HorizontalAlignment = 'Right'; $nt.VerticalAlignment = 'Center'
     [void]$top.Children.Add($nt); [void]$g.Children.Add($top)
-    $spr = New-Object Spring
-    foreach ($r in $script:usRows) {
-      $row = New-Object Windows.Controls.Grid; $row.Margin = New-Object Windows.Thickness 0, ($islH * 0.32), 0, 0
+    foreach ($r in $s.Rows) {
+      $row = New-Object Windows.Controls.Grid; $row.Margin = New-Object Windows.Thickness 0, ($islH * $gap), 0, 0
       foreach ($cw in 'L', '*', 'A') { $c = New-Object Windows.Controls.ColumnDefinition
-        $c.Width = switch ($cw) { 'L' { New-Object Windows.GridLength ($islH * 1.9) } '*' { New-Object Windows.GridLength 1, 'Star' } default { [Windows.GridLength]::Auto } }
+        $c.Width = switch ($cw) { 'L' { New-Object Windows.GridLength ($islH * $lw) } '*' { New-Object Windows.GridLength 1, 'Star' } default { [Windows.GridLength]::Auto } }
         $row.ColumnDefinitions.Add($c) }
       $lb = New-ActText $r[0] '#FFFFFF'; $lb.FontSize = $islH * 0.36; $lb.VerticalAlignment = 'Center'; [void]$row.Children.Add($lb)
-      $left = [math]::Max(0, [math]::Min(100, $r[1])); $col = if ($left -le 10) { '#FF453A' } elseif ($left -le 30) { '#FF9F0A' } else { '#D97757' }
+      $left = [math]::Max(0, [math]::Min(100, $r[1])); $col = if ($left -le 10) { '#FF453A' } elseif ($left -le 30) { '#FF9F0A' } else { $lk.Color }
       $tr = New-Object Windows.Controls.Grid; $tr.Height = $islH * 0.2; $tr.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($tr, 1)
       $bg = New-Object Windows.Controls.Border; $bg.Background = New-Brush '#3DFFFFFF'; $bg.CornerRadius = New-Object Windows.CornerRadius ($islH * 0.1)
       $fl = New-Object Windows.Controls.Border; $fl.Background = New-Brush $col; $fl.CornerRadius = $bg.CornerRadius
@@ -2803,14 +2911,32 @@ function Show-AgentUsage {
       $rt.Margin = New-Object Windows.Thickness ($islH * 0.35), 0, 0, 0; [Windows.Controls.Grid]::SetColumn($rt, 2); [void]$row.Children.Add($rt)
       [void]$g.Children.Add($row)
     }
-    [void]$b.Children.Add($g)
-  } 8000
+  }
+}
+function Show-AgentUsage([string[]]$names = $usageAgents) {
+  # fresh Copilot / Antigravity numbers (not in test runs: their agents folder is a temp copy)
+  if ($agentDir -notlike "$env:TEMP*" -and (-not $script:usProc -or $script:usProc.HasExited) -and (-not $script:usAt -or ((Get-Date) - $script:usAt).TotalSeconds -gt 30)) {
+    $script:usAt = Get-Date
+    try { $script:usProc = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $agentDir 'agent-usage.ps1')`"", '-Dir', "`"$agentDir`"" } catch { Write-Log "usage fetch: $_" } }
+  $script:usNames = $names
+  $secs = @(foreach ($nm in $names) { Get-UsageSection $nm })
+  if ($names.Count -gt 1) { $secs = @($secs | Where-Object { $_.Has }); if (-not $secs.Count) { $secs = @(Get-UsageSection 'claude') } }   # all: only agents with numbers
+  $script:usSecs = $secs; $script:usRows = @($secs | ForEach-Object { $_.Rows }); $script:usNote = $secs[0].Note
+  $n = [math]::Max(1, $script:usRows.Count)
+  if ($script:activity.Open -and $script:activity.Kind -eq 'ai-usage' -and $script:usPanel) { $g = $script:usPanel; $g.Children.Clear() }   # already open: redraw in place
+  else { $g = New-Object Windows.Controls.StackPanel; $g.Margin = New-Object Windows.Thickness $xpP, 0, $xpP, 0; $g.VerticalAlignment = 'Center' }
+  Add-UsageRows $g; $script:usPanel = $g
+  $h = $islH * (1.35 + 0.8 * $n)
+  if ($secs.Count -gt 1) {   # all agents: as tall as the rows need, within the notch window
+    $g.Measure((New-Object Windows.Size ($islWA * 2.05), ([double]::PositiveInfinity))); $h = [math]::Min($actWin.Height - $islH * 0.2, $g.DesiredSize.Height + $islH * 0.9) }
+  Show-Activity 'ai-usage' ($islWA * 2.05) $h { param($b) [void]$b.Children.Add($script:usPanel) } 8000
 }
 # state files: read on change
-$agPoll = New-Object Windows.Threading.DispatcherTimer; $agPoll.Interval = [TimeSpan]::FromMilliseconds(300)
+$agyConv = Join-Path $env:USERPROFILE '.gemini\antigravity\conversations'; $script:agyChk = Get-Date; $script:agyW = $null; $script:agyBusy = $null; $script:agyLast = $null
+$agPoll = New-Object Windows.Threading.DispatcherTimer;$agPoll.Interval = [TimeSpan]::FromMilliseconds(300)
 $agPoll.Add_Tick({
   try {
-    foreach ($nm in 'claude', 'gemini') {
+    foreach ($nm in 'claude', 'gemini', 'copilot') {
       $f = Join-Path $agentDir "$nm.state"
       $t = [IO.File]::GetLastWriteTimeUtc($f); if ($t.Year -lt 1700) { continue }   # one disk call; a missing file reads as 1601
       $a = $script:agents[$nm]
@@ -2831,7 +2957,18 @@ $agPoll.Add_Tick({
                      else { Refresh-Ongoing } }   # newest first: a new task takes the centre
       }
     }
+    # Antigravity sends no Windows notification: its conversation db is written while the agent works, so
+    # >= 5 s of writes then 15 s quiet reads as "Done". shortcut: a long silent model think also ends it early; swap for a real hook if Antigravity grows one
+    if (((Get-Date) - $script:agyChk).TotalSeconds -ge 2) { $script:agyChk = Get-Date
+      $cf = Get-ChildItem $agyConv -Filter *.db -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+      if ($cf) { $now = Get-Date
+        if ($script:agyW -and $cf.LastWriteTimeUtc -ne $script:agyW) { if (-not $script:agyBusy) { $script:agyBusy = $now }; $script:agyLast = $now }
+        $script:agyW = $cf.LastWriteTimeUtc
+        if ($script:agyBusy -and ($now - $script:agyLast).TotalSeconds -ge 15) {
+          if (($script:agyLast - $script:agyBusy).TotalSeconds -ge 5) { Write-Log 'agent antigravity : done (db quiet)'; Show-AgentDone 'antigravity' }
+          $script:agyBusy = $null } } }
     if ($script:aiApprT -and ((Get-Date) - $script:aiApprT).TotalSeconds -gt 12 -and $script:activity.Kind -match 'ai-appr-(claudeapp|antigravity)') { $script:aiApprT = $null; Close-Activity }
+    if ($script:usProc -and $script:usProc.HasExited) { $script:usProc = $null; if ($script:activity.Open -and $script:activity.Kind -eq 'ai-usage') { Show-AgentUsage $script:usNames } }   # fresh numbers landed
     if ($script:aiTimer -and $script:activity.Kind -like 'ai-work-*' -and $script:aiWa) { $script:aiTimer.Text = Format-Elapsed $script:aiWa.Since
       if ($script:aiDoing) { $dn = Get-AgentDoing $script:aiWa.Name; if ($script:aiDoing.Text -ne $dn) { $script:aiDoing.Text = $dn } } }
   } catch { Write-Log "agent poll: $_" }
@@ -3145,12 +3282,13 @@ function Format-Timer([double]$s) { $s = [math]::Max(0, [math]::Ceiling($s)); $h
 function Get-TimerLeft { $t = $script:tm; if (-not $t) { return 0 }; if ($t.Done) { return 0 }; if ($t.Paused) { $t.Left } else { ($t.End - (Get-Date)).TotalSeconds } }
 function Start-NotchTimer([int]$secs) {
   $script:tm = @{ Name = 'Timer'; Total = [double]$secs; End = (Get-Date).AddSeconds($secs); Left = [double]$secs; Paused = $false; Done = $false }
+  if ($tmTick) { $tmTick.Start() }
   Write-Log "timer: start $(Format-Timer $secs)"; Refresh-Ongoing   # newest: it takes the centre
 }
 function Switch-TimerPause { $t = $script:tm; if (-not $t) { return }; if ($t.Done) { Stop-NotchTimer; return }
   if ($t.Paused) { $t.End = (Get-Date).AddSeconds($t.Left); $t.Paused = $false } else { $t.Left = ($t.End - (Get-Date)).TotalSeconds; $t.Paused = $true }
   Update-TimerUi }
-function Stop-NotchTimer { if (-not $script:tm) { return }; $script:tm = $null; Write-Log 'timer: stopped'; if ($tmAlert) { $tmAlert.Stop() }
+function Stop-NotchTimer { if (-not $script:tm) { return }; $script:tm = $null; if ($tmTick) { $tmTick.Stop() }; Write-Log 'timer: stopped'; if ($tmAlert) { $tmAlert.Stop() }
   if ($script:activity.Kind -in 'timer', 'timer-x') { Close-Activity } else { Refresh-Ongoing } }
 function Update-TimerUi {
   $t = $script:tm; if (-not $t) { return }; $left = Get-TimerLeft; $txt = if ($t.Done) { 'Done' } else { Format-Timer $left }
@@ -3282,7 +3420,8 @@ function Show-TimerSet {
   Set-TimerSetMin $script:tmSetMin -Now
 }
 $actPill.Add_MouseRightButtonUp({ $_.Handled = $true
-  if ($script:activity.Kind -eq 'ai-usage') { Close-Activity } elseif ($script:activity.Kind -like 'ai-*') { Show-AgentUsage }   # right-click a Claude pill: usage left
+  if ($script:activity.Kind -eq 'ai-usage') { Close-Activity } elseif ($script:activity.Kind -like 'ai-*') {   # right-click an agent pill: its usage left
+    $un = $script:activity.Kind -replace '^ai-(work|appr|done)-' -replace '^claudeapp$', 'claude'; if ($un -in $usageAgents) { Show-AgentUsage $un } else { Show-AgentUsage } }
   elseif ($script:tm) { Show-TimerX } else { Show-TimerSet } })
 $tmTick = New-Object Windows.Threading.DispatcherTimer; $tmTick.Interval = [TimeSpan]::FromMilliseconds(250)
 $tmTick.Add_Tick({
@@ -3299,7 +3438,8 @@ $tmTick.Add_Tick({
     if (((Get-Date) - $script:tmChimeAt).TotalSeconds -ge 2.4) { $script:tmChimeAt = Get-Date; if ($tmAlert) { $tmAlert.Play() } else { Play-Chime } }
     $o = 0.45 + 0.55 * [math]::Abs([math]::Cos(((Get-Date) - $t.DoneAt).TotalSeconds * 2.5)); foreach ($u in $script:tmUi, $script:tmX) { if ($u) { $u.T.Opacity = $o } }
   }
-  if ($script:tmUi -or $script:tmX) { Update-TimerUi } }); $tmTick.Start()# ----- lock screen live activities: dark glass cards under the clock (timer, music, AI agent, progress) -----
+  if ($script:tmUi -or $script:tmX) { Update-TimerUi } })   # started in Start-NotchTimer, stopped in Stop-NotchTimer
+# ----- lock screen live activities: dark glass cards under the clock (timer, music, AI agent, progress) -----
 # Keyboard focus never leaves the password box; the buttons are Borders (not focusable) and hand focus back.
 $lkS = $H / 1080; $script:lkSig = $null; $script:lkUi = @{}; $script:lkDim = 1; $script:lkMdAt = [datetime]::MinValue
 function New-LkCard([double]$h) {
@@ -3316,22 +3456,24 @@ function Add-LkSolid($c) {
 # frosted glass behind a card (iOS lock screen): the wallpaper right behind it, blurred, under a light tint
 # and a thin bright edge. Same "copy what's behind and blur it" idea as the password box.
 function Add-LkGlass($c) {
-  $r = 22 * $lkS; $pad = 40
+  $r = 22 * $lkS; $pad = 64
   $g = New-Object Windows.Controls.Grid; $g.Width = $c.Width; $g.Margin = New-Object Windows.Thickness 0, (10 * $lkS), 0, 0
   $g.RenderTransformOrigin = New-Object Windows.Point 0.5, 0; $g.RenderTransform = New-Object Windows.Media.ScaleTransform 1, 1
   $vb = New-Object Windows.Media.VisualBrush $bgHost; $vb.ViewboxUnits = 'Absolute'; $vb.Stretch = 'Fill'
-  $bl = New-Object Windows.Shapes.Rectangle; $bl.Fill = $vb; $bl.Margin = New-Object Windows.Thickness (-$pad); $bl.Effect = New-Object Windows.Media.Effects.BlurEffect -Property @{ Radius = 8; RenderingBias = 'Performance' }
+  $bl = New-Object Windows.Shapes.Rectangle; $bl.Fill = $vb; $bl.Margin = New-Object Windows.Thickness (-$pad); $bl.Effect = New-Object Windows.Media.Effects.BlurEffect -Property @{ Radius = 4; RenderingBias = 'Performance' }
   # liquid glass: the refraction shader (winl.cs GlassFx) bends the blurred copy near the card's rounded edge.
   # It sits on a holder because the copy already carries the blur effect; no shader (old GPU) = plain frost.
   $hold = New-Object Windows.Controls.Grid; $hold.ClipToBounds = $true; $hold.Margin = $bl.Margin; $bl.Margin = New-Object Windows.Thickness 0; [void]$hold.Children.Add($bl)
-  try { $hold.Effect = New-Object FakeLockFx.GlassFx } catch { Write-LogOnce 'glassfx' "lock card: glass shader off: $_" }
+  # Same look as the Liquid Glass password box: little blur, a strong bend, the middle darkened so the text reads.
+  try { $fx = New-Object FakeLockFx.GlassFx; $fx.Dim = 0.5; $hold.Effect = $fx }
+  catch { $bl.Effect.Radius = 22; Write-LogOnce 'glassfx' "lock card: glass shader off: $_" }
   $bl = $hold
   $tn = New-Object Windows.Controls.Border; $tn.CornerRadius = New-Object Windows.CornerRadius $r; $tn.BorderThickness = 1
   $tn.Background = New-Grad (New-Color '#FFFFFF' 0x14) (New-Color '#FFFFFF' 0x08)
   $tn.BorderBrush = New-Grad (New-Color '#FFFFFF' 0x40) (New-Color '#FFFFFF' 0x08)
   [void]$g.Children.Add($bl); [void]$g.Children.Add($tn); [void]$g.Children.Add($c)
   # LayoutUpdated has no sender: a closure carries the card, the brush and the wallpaper host
-  $t = @{ G = $g; VB = $vb; K = ''; H = $bgHost; R = $r; FX = $hold.Effect }
+  $t = @{ G = $g; VB = $vb; K = ''; H = $bgHost; R = $r; FX = $hold.Effect; P = $pad }
   # re-aim the blurred copy at what's behind the card. Layout changes call it, and so does Set-LockCardPositions every
   # time it moves the card (a render move doesn't re-lay-out, so the copy would show the wrong patch of wallpaper)
   $upd = { $q = $t.G; if ($q.ActualWidth -eq 0 -or -not $q.IsVisible) { return }
@@ -3340,8 +3482,9 @@ function Add-LkGlass($c) {
     $k = '{0:N1},{1:N1},{2:N0},{3:N0}' -f $pt.X, $pt.Y, $q.ActualWidth, $q.ActualHeight; if ($k -eq $t.K -and $q.Clip) { return }; $t.K = $k
     # the card may be scaled down in the stack: the copy covers its real on-screen size
     try { $sc = $q.TransformToVisual($t.H).Transform((New-Object Windows.Point $q.ActualWidth, 0)).X - $pt.X; $sc = $sc / $q.ActualWidth } catch { $sc = 1.0 }
-    $t.VB.Viewbox = New-Object Windows.Rect ($pt.X - 40 * $sc), ($pt.Y - 40 * $sc), (($q.ActualWidth + 80) * $sc), (($q.ActualHeight + 80) * $sc)
-    if ($t.FX) { $t.FX.SetGeo($q.ActualWidth + 80, $q.ActualHeight + 80, 40, $t.R) }
+    $t.VB.Viewbox = New-Object Windows.Rect ($pt.X - $t.P * $sc), ($pt.Y - $t.P * $sc), (($q.ActualWidth + 2 * $t.P) * $sc), (($q.ActualHeight + 2 * $t.P) * $sc)
+    if ($t.FX) { $t.FX.SetGeo($q.ActualWidth + 2 * $t.P, $q.ActualHeight + 2 * $t.P, $t.P, $t.R)
+      $bd = [math]::Min(44, $q.ActualHeight / 2 - 2); $t.FX.Opt = New-Object Windows.Media.Media3D.Point4D $bd, ($bd * 1.05), 0.7, 0.25 }   # the bend reaches almost to the middle, as on the box
     $q.Clip = New-Object Windows.Media.RectangleGeometry (New-Object Windows.Rect 0, 0, $q.ActualWidth, $q.ActualHeight), $t.R, $t.R }.GetNewClosure()
   $g.Add_LayoutUpdated($upd); $g.Tag = $upd
   $g
@@ -3394,13 +3537,13 @@ function New-LkMedia {
   $cv.Background = New-Object Windows.Media.ImageBrush; $cv.Child = $im
   $cv.Cursor = 'Hand'; $cv.Add_PreviewMouseLeftButtonDown({ $_.Handled = $true; Set-MusicMode 1; [void]$pw.Focus() })   # cover: full-screen album view
   $mid = New-Object Windows.Controls.StackPanel; $mid.Margin = New-Object Windows.Thickness (12 * $lkS), 0, (8 * $lkS), 0; $mid.VerticalAlignment = 'Center'
-  $ti = New-LkText '' 15 '#FFFFFF' 'Bold'; $ar = New-LkText '' 13 '#A6FFFFFF' 'Normal'; [void]$mid.Children.Add($ti); [void]$mid.Children.Add($ar)
+  $ti = New-LkText '' 15 '#FFFFFF' 'Bold'; $ar = New-LkText '' 13 '#D9FFFFFF' 'Normal'; [void]$mid.Children.Add($ti); [void]$mid.Children.Add($ar)
   $wv = New-Object Windows.Controls.Border; $wv.VerticalAlignment = 'Center'; $wv.Margin = New-Object Windows.Thickness 0, 0, (4 * $lkS), 0
   Add-LkCell $g $cv 0; Add-LkCell $g $mid 1; Add-LkCell $g $wv 2; [void]$sp.Children.Add($g)
   # progress: elapsed - bar - remaining. The bar takes a press and a drag (seeks on release), with a taller hit area
   $body = New-Object Windows.Controls.StackPanel
   $pr = New-LkRow; $pr.Margin = New-Object Windows.Thickness 0, (10 * $lkS), 0, 0
-  $e = New-LkText '' 11 '#99FFFFFF' 'Normal'; $rm = New-LkText '' 11 '#99FFFFFF' 'Normal'
+  $e = New-LkText '' 11 '#D9FFFFFF' 'Normal'; $rm = New-LkText '' 11 '#D9FFFFFF' 'Normal'
   $hit = New-Object Windows.Controls.Border; $hit.Background = [Windows.Media.Brushes]::Transparent; $hit.Height = 18 * $lkS; $hit.Cursor = 'Hand'; $hit.Margin = New-Object Windows.Thickness (8 * $lkS), 0, (8 * $lkS), 0
   $bar = New-Object Windows.Controls.Grid; $bar.Height = 5 * $lkS; $bar.VerticalAlignment = 'Center'; $hit.Child = $bar
   $tr = New-Object Windows.Controls.Border; $tr.Background = New-Brush '#33FFFFFF'; $tr.CornerRadius = New-Object Windows.CornerRadius (2.5 * $lkS)
@@ -3454,7 +3597,11 @@ $script:lkVolT.Add_Tick({ $script:lkVolT.Stop(); Show-LkVolume $false })
 $win.Add_PreviewMouseDown({ if (-not $script:lkVolT.IsEnabled -or -not $script:lkUi.media) { return }
   $o = $_.OriginalSource; if ($o -is [Windows.Media.Visual] -and $script:lkUi.media.VR.IsAncestorOf($o)) { return }; Show-LkVolume $false })
 # ----- full-screen music on the lock screen: 0 = normal, 1 = big centred cover, 2 = cover left + synced lyrics right -----
-$script:muMode = 0; $script:muUi = $null
+$script:muMode = 0; $script:muActOff = $false; $script:muUi = $null
+function Set-MusicActivityHidden([bool]$hidden) {
+  $script:muActOff = $hidden
+  if ($actWin) { $actWin.Opacity = if ($hidden) { 0 } else { 1 } }
+}
 function Build-Music {
   if ($script:muUi) { return }
   $mb = & $f MusicBody; $cd = $H * 0.30
@@ -3520,7 +3667,7 @@ function Set-MusicMode([int]$n, [switch]$Snap) {
   # the notch pill window sits under the lock's notch; the full-screen view repaints the whole layered lock window,
   # and between repaints that pill flashed through over the lock icon. Fully see-through while a music view is up
   # (back only once the close has landed, Complete-MusicClose)
-  if ($n -gt 0 -and -not $script:muActOff) { $script:muActOff = $true; $actWin.Opacity = 0 }
+  if ($n -gt 0 -and -not $script:muActOff) { Set-MusicActivityHidden $true }
   $OP = [Windows.UIElement]::OpacityProperty; $XP = [Windows.Media.TranslateTransform]::XProperty; $YP = [Windows.Media.TranslateTransform]::YProperty
   $SX = [Windows.Media.ScaleTransform]::ScaleXProperty; $SY = [Windows.Media.ScaleTransform]::ScaleYProperty
   $RX = [Windows.Media.RectangleGeometry]::RadiusXProperty; $RY = [Windows.Media.RectangleGeometry]::RadiusYProperty
@@ -3580,7 +3727,7 @@ function Complete-MusicClose {
       @($u.CL, [Windows.Media.RectangleGeometry]::RadiusYProperty, (14 * $lkS)), @($u.RS, [Windows.UIElement]::OpacityProperty, 1))) {
     $t[0].BeginAnimation($t[1], $null); $t[0].SetValue($t[1], [double]$t[2]) }
   if ($script:lkUi.media) { $script:lkUi.media.CV.Opacity = 1 }
-  if ($script:muActOff -and -not ($win.IsVisible -and -not $script:unlocking)) { $script:muActOff = $false; $actWin.Opacity = 1 }   # still locked: the pill stays off until Unlock
+  if ($script:muActOff) { Set-MusicActivityHidden $false }
 }
 # the cover blurred once into a 160 px bitmap (zoomed a little so the blur doesn't fade the edges); the Image
 # stretches it to full screen smoothly, so there's no per-frame full-screen blur
@@ -3647,7 +3794,7 @@ function New-LkAgent([string]$k) {
   $h = New-LkRow
   $lg = New-AgentLogo $n; $lg.Width = 18 * $lkS; $lg.Height = 18 * $lkS; $lg.Margin = New-Object Windows.Thickness 0, 0, (8 * $lkS), 0
   $who = if ($n -like 'claude*') { 'Claude Code' } else { (Get-Culture).TextInfo.ToTitleCase($n) }
-  $nm = New-LkText $who 13 '#B3FFFFFF'
+  $nm = New-LkText $who 13 '#D9FFFFFF'
   $chip = New-Object Windows.Controls.Border; $chip.CornerRadius = New-Object Windows.CornerRadius (10 * $lkS); Set-Squircle $chip
   $chip.Padding = New-Object Windows.Thickness (9 * $lkS), (2 * $lkS), (9 * $lkS), (3 * $lkS); $chip.Background = New-Object Windows.Media.SolidColorBrush (New-Color $acc 0x30)
   $chip.Child = New-LkText $(if ($done) { 'Done' } else { 'Working' }) 12 $acc
@@ -3657,14 +3804,14 @@ function New-LkAgent([string]$k) {
   $left = New-Object Windows.Controls.StackPanel
   $wa = Get-WorkingAgent
   $bt = New-LkText $(if ($done) { 'Finished' } elseif ($wa) { Format-Elapsed $wa.Since } else { '0:00' }) 30 $acc
-  $cap = New-LkText $(if ($done) { 'at ' + (Get-Date).ToString('HH:mm') } else { 'working for' }) 12 '#8CFFFFFF' 'Medium'
+  $cap = New-LkText $(if ($done) { 'at ' + (Get-Date).ToString('HH:mm') } else { 'working for' }) 12 '#D9FFFFFF' 'Medium'
   [void]$left.Children.Add($bt); [void]$left.Children.Add($cap); Add-LkCell $big $left 0
   $ctx = $null
   try { $uf = Join-Path $agentDir 'claude-usage.json'
     if ($n -like 'claude*' -and (Test-Path $uf)) { $u = Get-Content $uf -Raw | ConvertFrom-Json; if ($u.context_window -and $u.context_window.used_percentage) { $ctx = [int][double]$u.context_window.used_percentage } } } catch { Write-LogOnce 'ctx' "claude-usage.json unreadable: $_" }
   if ($null -ne $ctx) {
     $right = New-Object Windows.Controls.StackPanel; $right.HorizontalAlignment = 'Right'; $right.VerticalAlignment = 'Bottom'
-    $cv = New-LkText "$ctx%" 20 '#FFFFFF'; $cv.HorizontalAlignment = 'Right'; $cc = New-LkText 'context' 12 '#8CFFFFFF' 'Medium'; $cc.HorizontalAlignment = 'Right'
+    $cv = New-LkText "$ctx%" 20 '#FFFFFF'; $cv.HorizontalAlignment = 'Right'; $cc = New-LkText 'context' 12 '#D9FFFFFF' 'Medium'; $cc.HorizontalAlignment = 'Right'
     [void]$right.Children.Add($cv); [void]$right.Children.Add($cc); Add-LkCell $big $right 2 }
   [void]$sp.Children.Add($big)
   # what it's doing (one line)
@@ -3699,10 +3846,10 @@ function New-LkInfo($logo, [string]$title, [string]$chip, [string]$acc, [string]
   $chipB = New-Object Windows.Controls.Border; $chipB.CornerRadius = New-Object Windows.CornerRadius (10 * $lkS); Set-Squircle $chipB
   $chipB.Padding = New-Object Windows.Thickness (9 * $lkS), (2 * $lkS), (9 * $lkS), (3 * $lkS); $chipB.Background = New-Object Windows.Media.SolidColorBrush (New-Color $acc 0x30)
   $chipB.Child = New-LkText $chip 12 $acc
-  Add-LkCell $h $logo 0; Add-LkCell $h (New-LkText $title 13 '#B3FFFFFF') 1; Add-LkCell $h $chipB 2; [void]$sp.Children.Add($h)
+  Add-LkCell $h $logo 0; Add-LkCell $h (New-LkText $title 13 '#D9FFFFFF') 1; Add-LkCell $h $chipB 2; [void]$sp.Children.Add($h)
   $bg = New-LkRow; $bg.Margin = New-Object Windows.Thickness 0, (10 * $lkS), 0, 0
   $left = New-Object Windows.Controls.StackPanel
-  $bt = New-LkText $big 30 $acc; $ct = New-LkText $cap 12 '#8CFFFFFF' 'Medium'
+  $bt = New-LkText $big 30 $acc; $ct = New-LkText $cap 12 '#D9FFFFFF' 'Medium'
   [void]$left.Children.Add($bt); [void]$left.Children.Add($ct); Add-LkCell $bg $left 0
   if ($btn) { $btn.Margin = New-Object Windows.Thickness 0; $btn.VerticalAlignment = 'Center'; Add-LkCell $bg $btn 2 }
   [void]$sp.Children.Add($bg)
@@ -3912,7 +4059,7 @@ $win.Add_PreviewMouseWheel({ if (-not $win.IsVisible -or $script:unlocking -or -
   else { $script:lkRaw = $raw; $script:lkT = Get-Stretch $raw -1.0 $hi 0.6 }; Start-Frames })
 $lkTick = New-Object Windows.Threading.DispatcherTimer; $lkTick.Interval = [TimeSpan]::FromMilliseconds(250)
 $lkTick.Add_Tick({
-  if (-not $win.IsVisible -or $script:unlocking) { if ($script:muMode) { Set-MusicMode 0 -Snap }; if ($script:lkSig) { $script:lkSig = $null }; $script:lkV = $null; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShift = 0; $script:lkCards = $null; return }
+  if (-not $win.IsVisible -or $script:unlocking) { if ($script:muMode) { Set-MusicMode 0 -Snap }; if ($script:lkSig) { $script:lkSig = $null }; $script:lkV = $null; $script:lkVel = 0.0; $script:lkRaw = $null; $script:lkShift = 0; $script:lkCards = $null; $lkTick.Stop(); return }
   try { Sync-LkCards -Intro:(-not $script:lkSig)
     # the music stops = back to the lock screen
     $hasMd = [bool]$script:lkUi.media; if (-not $hasMd -and $script:muMode) { Set-MusicMode 0 }
@@ -3928,7 +4075,7 @@ function Set-LkDim([int]$ms = 320, [int]$delay = 0) {
     $st.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $st.Opacity $dim $ms $delay $ease)); $st.IsHitTestVisible = $dim -gt 0
     (& $f CardsMove).BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Anim (& $f CardsMove).Y $(if ($dim -lt 1) { -8 * $lkS } else { 0 }) $ms $delay $ease)) }
 }
-$lkTick.Start()
+if ($win.IsVisible) { $lkTick.Start() }
 # ----- swipe to choose which ongoing activity sits in the centre -----
 function Select-Ongoing([string]$k, [int]$dir = 1) {
   $order = @(Update-OngoingOrder); if ($order.Count -lt 2 -or -not ($order -contains $k) -or $order[0] -eq $k) { return }
@@ -4358,7 +4505,7 @@ $mdHoverT = New-Object Windows.Threading.DispatcherTimer; $mdHoverT.Interval = [
 $mdHoverT.Add_Tick({ $mdHoverT.Stop(); if (-not $script:media.Hover) { return }; if ($script:activity.Kind -eq 'media') { Show-MediaPlayer } elseif ($script:activity.Kind -eq 'prog') { Show-ProgressDetail } elseif ($script:activity.Kind -eq 'timer') { Show-TimerX } elseif ($script:activity.Kind -like 'kbl-[1-6]') { Show-KbPanel } })
 $actPill.Add_MouseEnter({ $script:media.Hover = $true; if ($script:activity.Kind -in 'media', 'prog', 'timer' -or $script:activity.Kind -like 'kbl-[1-6]') { $mdHoverT.Stop(); $mdHoverT.Start() } })   # rest 1 s to open the player
 # click: jump to the app behind the activity (agent > its app, download > its browser, Quick Share > Quick Share)
-$agentApps = @{ claude = 'claude', 'WindowsTerminal', 'Code', 'Cursor'; claudeapp = , 'claude'; gemini = 'WindowsTerminal', 'Code'; antigravity = 'Antigravity', 'antigravity' }
+$agentApps = @{ claude = 'claude', 'WindowsTerminal', 'Code', 'Cursor'; claudeapp = , 'claude'; gemini = 'WindowsTerminal', 'Code'; copilot = 'WindowsTerminal', 'Code'; antigravity = 'Antigravity', 'antigravity' }
 function Open-ActivitySource {
   $k = $script:activity.Kind
   if ($k -like 'ai-*') {
@@ -4685,6 +4832,8 @@ function Add-GlowEdge($b, [string]$color, [double]$h, [int]$Ms = 1100, [double]$
   } else { foreach ($x in $s1, $s2, $s3) { $br.GradientStops.Add($x) } }
   $e = New-Object Windows.Controls.Border; $e.BorderBrush = $br; $e.BorderThickness = $(if ($isIsland) { New-Object Windows.Thickness 1.6 } else { New-Object Windows.Thickness 1.6, 0, 1.6, 1.8 })
   $e.CornerRadius = New-PillCR $r; $e.IsHitTestVisible = $false
+  # island: follow the pill's live radius (HUD pills are taller than $h) and draw the same squircle, so the light hugs the curve
+  if ($isIsland) { [void]$e.SetBinding([Windows.Controls.Border]::CornerRadiusProperty, (New-Object Windows.Data.Binding 'CornerRadius' -Property @{ Source = $actPill })); Set-Squircle $e }
   $fx = New-Object Windows.Media.Effects.DropShadowEffect; $fx.Color = $c; $fx.ShadowDepth = 0; $fx.BlurRadius = $Blur; $fx.Opacity = $(if ($rainbow) { 0.7 } else { 1 }); $e.Effect = $fx
   [void]$b.Children.Add($e)
   $OP = [Windows.Media.GradientStop]::OffsetProperty; $ms = $Ms
@@ -4720,9 +4869,16 @@ function Show-MicMute([bool]$muted) { if (-not (On 'volume')) { return }
     New-ActRow $b $(if ($script:mmMuted) { [string][char]0xF781 } else { [string][char]0xE720 }) $col (New-ActText $(if ($script:mmMuted) { 'Mic Off' } else { 'Mic On' }) $col)
   } 1500
 }
+$script:micWatch = [WinAudio]::WatchMic()
 $script:micLast = [WinAudio]::MicMuted()
 $micT = New-Object Windows.Threading.DispatcherTimer; $micT.Interval = [TimeSpan]::FromMilliseconds(300)
-$micT.Add_Tick({ $m = [WinAudio]::MicMuted(); if ($null -ne $m -and $null -ne $script:micLast -and $m -ne $script:micLast) { Write-Log "mic mute: $m"; if (-not $script:fsHidden) { Show-MicMute ([bool]$m) } }; $script:micLast = $m })
+$micT.Add_Tick({
+  if ($script:micWatch) {
+    if (-not [WinAudio]::MicChanged) { return }
+    [WinAudio]::MicChanged = $false
+  }
+  $m = [WinAudio]::MicMuted(); if ($null -ne $m -and $null -ne $script:micLast -and $m -ne $script:micLast) { Write-Log "mic mute: $m"; if (-not $script:fsHidden) { Show-MicMute ([bool]$m) } }; $script:micLast = $m
+})
 $micT.Start()
 # input language: whenever the input changes (English <-> Pinyin, Pinyin's 中/英 mode, any other layout) the notch
 # springs open into a pill: a rounded-square glyph on the left (macOS input-menu style), the input's name on the right.
@@ -4847,10 +5003,16 @@ function Get-NetState {
     $_.OperationalStatus -eq 'Up' -and ($_.NetworkInterfaceType -eq 'Ppp' -or $_.Description -match 'VPN|WireGuard|TAP-|OpenVPN|Tailscale|ZeroTier|Fortinet|AnyConnect|NordLynx|Wintun|PANGP|WARP') -and $_.Description -notmatch 'Hyper-V' }) | Select-Object -First 1
   @{ Ssid = $ssid; Vpn = $(if ($vpn) { $vpn.Name } else { '' }) }
 }
+$script:netPollAt = [datetime]::MinValue
+# C# handler (winl.cs NetWatch): the event fires off the UI thread, where a scriptblock handler crashes FakeLock
+try { [NetWatch]::Start() } catch { Write-Log "network watch: $_" }
 $netT = New-Object Windows.Threading.DispatcherTimer; $netT.Interval = [TimeSpan]::FromSeconds(2)
 $netT.Add_Tick({
   try {
     if ($win.IsVisible) { $script:netQuietUntil = (Get-Date).AddSeconds(8) }   # reconnects after unlock / wake don't flash
+    $now = Get-Date
+    if (-not [NetWatch]::Dirty -and ($now - $script:netPollAt).TotalSeconds -lt 10) { return }
+    [NetWatch]::Dirty = $false; $script:netPollAt = $now
     $n = Get-NetState; $sig = "$($n.Ssid)|$($n.Vpn)"; $script:vpnOn = [bool]$n.Vpn
     if ($null -eq $script:netState) { $script:netState = $n; $script:netSig = $sig; return }
     if ($sig -eq $script:netSig) { $script:netCand = $null; return }
@@ -5510,21 +5672,28 @@ $nPoll.Add_Tick({
 if ($script:nOk) { $nPoll.Start() }
 # logonLock: opt-in (missing = off), lock right after Windows sign-in. FakeLock.exe --logon covers the
 # desktop with the wallpaper until then: tell it the lock is drawn so it can close
-if ((Get-ChildItem env:FAKELOCK_* -ErrorAction SilentlyContinue) -or ($style['logonLock'] -eq $true -and (On 'lockScreen'))) {
+if ($script:testMode -or ($style['logonLock'] -eq $true -and (On 'lockScreen'))) {
   Show-Lock -Instant
   [void]$win.Dispatcher.BeginInvoke([Action]{ $coverEv = $null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\FakeLockCover', [ref]$coverEv)) { [void]$coverEv.Set(); $coverEv.Dispose(); Write-Log 'logon cover released' } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 } else { (Get-Process -Id $PID).PriorityClass = 'Normal'; Write-Log 'started in background (no lock at logon)' }
 # self-tests and promo demos (FAKELOCK_* switches) live in tests\lock-drivers.ps1. Dot-sourced so they share
 # this script's scope; the release zip has no tests folder, so a stray FAKELOCK_* variable just does nothing.
 $lockDrivers = Join-Path $PSScriptRoot 'tests\lock-drivers.ps1'
-if ((Get-ChildItem env:FAKELOCK_* -ErrorAction SilentlyContinue) -and (Test-Path $lockDrivers)) { . $lockDrivers }
+if ($script:testMode -and (Test-Path $lockDrivers)) { . $lockDrivers }
 # display scale / resolution changed: powershell.exe keeps the DPI it started with, so every size and the
 # notch's centre go stale (the notch sat off-centre). Restart into a fresh copy once things settle and
 # we're unlocked; the new copy waits on the mutex until this one has gone.
+# Refresh-rate changes (Fn+R) also fire DisplaySettingsChanged but change no size, so only restart when
+# screen bounds or DPI differ.
+function Get-DispKey { (([Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.Bounds)" }) -join ';') + '|' + (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name AppliedDPI -ErrorAction SilentlyContinue).AppliedDPI }
+$script:dispKey = Get-DispKey; $script:srcRestart = $false
 $script:dispT = New-Object Windows.Threading.DispatcherTimer; $script:dispT.Interval = [TimeSpan]::FromSeconds(2)
 $script:dispT.Add_Tick({
   if ($win.IsVisible) { return }   # locked: retry after unlock
-  $this.Stop(); Write-Log 'display or source changed: restarting'
+  $this.Stop()
+  $k = Get-DispKey
+  if (-not $script:srcRestart -and $k -eq $script:dispKey) { Write-Log 'display changed (refresh rate only): no restart'; return }
+  Write-Log "restarting: $(if ($script:srcRestart) { 'source changed' } else { "display $($script:dispKey) -> $k" })"
   Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`""
   [Environment]::Exit(0) })
 if (-not ($env:FAKELOCK_PRIVTEST -or $env:FAKELOCK_NOTCHTEST)) {
@@ -5538,7 +5707,7 @@ if (-not ($env:FAKELOCK_PRIVTEST -or $env:FAKELOCK_NOTCHTEST -or $env:FAKELOCK_C
   $srcT = New-Object Windows.Threading.DispatcherTimer; $srcT.Interval = [TimeSpan]::FromSeconds(2)
   $srcT.Add_Tick({
     $s = ($script:srcFiles | ForEach-Object { (Get-Item $_).LastWriteTimeUtc.Ticks }) -join ','
-    if ($s -ne $script:srcStamp) { $script:srcStamp = $s; Write-Log 'source changed'; $script:dispT.Stop(); $script:dispT.Start() }
+    if ($s -ne $script:srcStamp) { $script:srcStamp = $s; Write-Log 'source changed'; $script:srcRestart = $true; $script:dispT.Stop(); $script:dispT.Start() }
   })
   $srcT.Start()
 }

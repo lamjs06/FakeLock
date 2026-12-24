@@ -146,16 +146,23 @@ public static class FaceCam {
 
   // ---------------- YuNet: face box + 5 points ----------------
   static readonly float[] detBuf = new float[3 * DET * DET];
+  static readonly int[] detXMap = BuildXMap();
+  static int[] BuildXMap() {
+    const double sc = (double)DET / FW;
+    var m = new int[DET];
+    for (int x = 0; x < DET; x++) m[x] = Math.Min(FW - 1, (int)(x / sc));
+    return m;
+  }
   // Detect(bgra): the most confident face as { x, y, w, h, score, lx0, ly0 ... lx4, ly4 } in frame pixels, or null.
   // The 480x270 frame is scaled into the top-left of a 640x640 input (BGR, 0-255, as OpenCV feeds it).
   static double[] Detect(byte[] f) {
     const double sc = (double)DET / FW; int dh = (int)(FH * sc);
-    Array.Clear(detBuf, 0, detBuf.Length);
     int plane = DET * DET;
     for (int y = 0; y < dh; y++) {
-      int fy = Math.Min(FH - 1, (int)(y / sc));
+      int fyOff = Math.Min(FH - 1, (int)(y / sc)) * FW;
+      int rowOff = y * DET;
       for (int x = 0; x < DET; x++) {
-        int q = (fy * FW + Math.Min(FW - 1, (int)(x / sc))) * 4, o = y * DET + x;
+        int q = (fyOff + detXMap[x]) * 4, o = rowOff + x;
         detBuf[o] = f[q]; detBuf[plane + o] = f[q + 1]; detBuf[2 * plane + o] = f[q + 2];
       }
     }
@@ -163,15 +170,20 @@ public static class FaceCam {
     b.Bind(detIn, TensorFloat.CreateFromArray(new long[] { 1, 3, DET, DET }, detBuf));
     var r = detS.Evaluate(b, "d").Outputs;
     double[] best = null; double bs = 0.6;   // OpenCV's demo uses 0.9; 0.6 still finds faces in dim rooms
+    double bs2 = bs * bs;
     foreach (int s in new[] { 8, 16, 32 }) {
-      var cls = Vec(r, "cls_" + s); var obj = Vec(r, "obj_" + s); var box = Vec(r, "bbox_" + s); var kps = Vec(r, "kps_" + s);
-      int cols = DET / s;
-      for (int i = 0; i < cls.Length; i++) {
-        double score = Math.Sqrt(Clamp01(cls[i]) * Clamp01(obj[i]));
-        if (score <= bs) continue;
-        bs = score; int row = i / cols, col = i % cols;
+      var cls = View(r, "cls_" + s); var obj = View(r, "obj_" + s); var box = View(r, "bbox_" + s); var kps = View(r, "kps_" + s);
+      int cols = DET / s, count = cls.Count;
+      for (int i = 0; i < count; i++) {
+        float cf = cls[i], of = obj[i];
+        if (cf <= 0f || of <= 0f) continue;
+        double c = cf > 1f ? 1.0 : cf, o = of > 1f ? 1.0 : of;
+        double sc2 = c * o;
+        if (sc2 <= bs2) continue;
+        double score = Math.Sqrt(sc2);
+        bs = score; bs2 = sc2; int row = i / cols, col = i % cols;
         double cx = (col + box[i * 4]) * s, cy = (row + box[i * 4 + 1]) * s, w = Math.Exp(box[i * 4 + 2]) * s, hh = Math.Exp(box[i * 4 + 3]) * s;
-        best = new double[15];
+        if (best == null) best = new double[15];
         best[0] = (cx - w / 2) / sc; best[1] = (cy - hh / 2) / sc; best[2] = w / sc; best[3] = hh / sc; best[4] = score;
         for (int k = 0; k < 5; k++) { best[5 + k * 2] = (kps[i * 10 + k * 2] + col) * s / sc; best[6 + k * 2] = (kps[i * 10 + k * 2 + 1] + row) * s / sc; }
       }
@@ -179,9 +191,8 @@ public static class FaceCam {
     return best;
   }
   static float[] Arr(IReadOnlyList<float> v) { var a = new float[v.Count]; for (int i = 0; i < a.Length; i++) a[i] = v[i]; return a; }
-  static double Clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-  static float[] Vec(IReadOnlyDictionary<string, object> r, string name) {
-    return Arr(((TensorFloat)r[name]).GetAsVectorView());
+  static IReadOnlyList<float> View(IReadOnlyDictionary<string, object> r, string name) {
+    return ((TensorFloat)r[name]).GetAsVectorView();
   }
 
   // ---------------- align + SFace ----------------
@@ -209,10 +220,19 @@ public static class FaceCam {
       double srcX = ia * qx - ib * qy + mx, srcY = ib * qx + ia * qy + my;
       int x0 = (int)Math.Floor(srcX), y0 = (int)Math.Floor(srcY); double fx = srcX - x0, fy = srcY - y0;
       int o = y * 112 + x;
-      for (int c = 0; c < 3; c++) {   // BGRA channel 2-c -> RGB plane c (OpenCV feeds SFace RGB, 0-255)
-        double v = Px(f, x0, y0, 2 - c) * (1 - fx) * (1 - fy) + Px(f, x0 + 1, y0, 2 - c) * fx * (1 - fy)
-                 + Px(f, x0, y0 + 1, 2 - c) * (1 - fx) * fy + Px(f, x0 + 1, y0 + 1, 2 - c) * fx * fy;
-        recBuf[c * plane + o] = (float)v;
+      double w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+      if (x0 >= 0 && x0 + 1 < FW && y0 >= 0 && y0 + 1 < FH) {
+        int i00 = (y0 * FW + x0) * 4, i10 = i00 + 4, i01 = i00 + FW * 4, i11 = i01 + 4;
+        for (int c = 0; c < 3; c++) {
+          int ch = 2 - c;
+          recBuf[c * plane + o] = (float)(f[i00 + ch] * w00 + f[i10 + ch] * w10 + f[i01 + ch] * w01 + f[i11 + ch] * w11);
+        }
+      } else {
+        for (int c = 0; c < 3; c++) {   // BGRA channel 2-c -> RGB plane c (OpenCV feeds SFace RGB, 0-255)
+          double v = Px(f, x0, y0, 2 - c) * w00 + Px(f, x0 + 1, y0, 2 - c) * w10
+                   + Px(f, x0, y0 + 1, 2 - c) * w01 + Px(f, x0 + 1, y0 + 1, 2 - c) * w11;
+          recBuf[c * plane + o] = (float)v;
+        }
       }
     }
     var b = new LearningModelBinding(recS);

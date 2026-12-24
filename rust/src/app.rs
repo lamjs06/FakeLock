@@ -1,0 +1,656 @@
+//! Windows and the main loop. The thread sleeps in MsgWait until an event, a deadline, or a running animation needs it.
+use crate::{auth, events::*, gfx::*, island::*, lock::*, media, model::*, needs::Need, online, spring::*, sys, util::*, views::*};
+use std::{cell::RefCell, collections::HashMap, io::Write, path::PathBuf, sync::atomic::Ordering::Relaxed, sync::mpsc::Receiver, time::*};
+use windows::{core::*, Win32::Foundation::*, Win32::Graphics::Gdi::*, Win32::System::LibraryLoader::*, Win32::System::Ole::*, Win32::System::Power::*, Win32::System::RemoteDesktop::*, Win32::System::SystemServices::*, Win32::UI::Accessibility::*, Win32::UI::Controls::WM_MOUSELEAVE, Win32::UI::HiDpi::*, Win32::UI::Input::KeyboardAndMouse::*, Win32::UI::Shell::*, Win32::UI::WindowsAndMessaging::*};
+#[derive(Default, Clone)]
+pub struct Opts { pub logon: bool, pub demo: Option<f64>, pub bench: Option<String> }
+struct Geo { mon: RECT, u: f32, top: f32 }
+/// how long the tick of a finished copy stays, s
+const DONE: f64 = 1.6;
+/// The island slides off the top edge while a window lies under it, so a tab or a title is never covered. It comes back for news, for the
+/// mouse resting at the top edge and for a dragged file. With a menu bar (WacOS) no window gets there.
+/// `under`: a window lies there; `out`: stay visible until then; `check`: look again then; `peek`: the mouse came to the edge, show it then
+struct Tuck { up: Spring, under: bool, out: f64, check: Option<f64>, peek: Option<f64>, last: (View, String) }
+struct App {
+    g: Gfx, rx: Receiver<Ev>, t0: Instant, m: Model, i: Island, l: Lock, style: serde_json::Value, geo: Geo,
+    vis: HWND, inp: HWND, lockw: HWND, blanks: Vec<HWND>, isurf: Option<Surface>, /// the blur behind an open page; Some(None) = this Windows cannot
+    blur: Option<Option<crate::blur::Blur>>, lsurf: Option<Surface>, engine: Option<crate::glass::Engine>, /// the glass of this lock, and since when
+    glass: Option<(crate::glass::Glass, f64)>, rect: RECT, moving: bool, last: Instant, dirty: bool,
+    locked: bool, full: bool, leave: Option<f64>, down: Option<(f32, f32)>, /// how clear the bottom of an open page should be, and when to look again
+    clear: f32, look_at: f64, trim: Option<f64>, wall_stamp: String, art: Option<Vec<u8>>, face: Option<(auth::Face, f64)>, opened: Option<View>,
+    rec: Option<(std::process::Child, PathBuf, Option<String>)>, muted: Option<bool>, power0: (bool, bool), real: Option<u32>, low: u8, demo: Option<f64>, frames: Vec<f32>, quiet: Option<f64>, /// the mouse rests on a pill until then; last wheel step; next ring of the timer
+    rest: Option<f64>, /// check again then that the lock has the keyboard
+    grab: Option<f64>, /// open the music app after the unlock; a song picked from the list: its title, presses of Next left, give up then
+    then_music: bool, goal: Option<(String, usize, f64)>, ask: f64, wheel: f64, chime: f64, track: bool, paused_at: f64, miss: bool, /// a face was asked for to look at a request, not to open the PC
+    review: bool, /// test only: when to break the glass engine
+    broken: Option<f64>, relook: Option<f64>, tuck: Tuck, stat: Option<([u32; 3], f64)>, nonces: HashMap<String, f64>, /// the window that had the keyboard before the reminder page; half a character that came first
+    back: Option<isize>, half: u16, /// the second of the last look, since when you work without a break, the last reminder that rang
+    look_s: f64, work: f64, rang: i64, /// meetings that were opened or put away
+    joined: Vec<(i64, String)>,
+}
+/// the lock window is on screen, also while it opens
+static COVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; static LATE: RefCell<Vec<(HWND, u32, WPARAM, LPARAM)>> = const { RefCell::new(vec![]) }; }
+/// a message that arrives while the app is busy (Windows calls back into us from SetWindowPos and similar) waits its turn
+fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> { APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f))) }
+fn lp(l: LPARAM) -> (f32, f32) { ((l.0 & 0xffff) as i16 as f32, (l.0 >> 16 & 0xffff) as i16 as f32) }
+
+unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_WINDOWPOSCHANGING => { // other shells push top windows below their bar: keep ours where we put it
+            let p = &mut *(l.0 as *mut WINDOWPOS); if let Some(Some(y)) = with(|a| (h == a.vis).then_some(a.geo.mon.top)) { if !p.flags.contains(SWP_NOMOVE) { p.y = y; } } return LRESULT(0) }
+        WM_MOUSEACTIVATE => return LRESULT(if with(|a| h == a.lockw).unwrap_or(false) { MA_ACTIVATE } else { MA_NOACTIVATE } as isize),
+        WM_SETCURSOR => { SetCursor(LoadCursorW(None, IDC_ARROW).unwrap_or_default()); return LRESULT(1) }
+        WM_CLOSE => return LRESULT(0),
+        WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE => { let s = &*(l.0 as *const POWERBROADCAST_SETTING); let (g, v) = (s.PowerSetting, s.Data[0] as u32); if with(|a| a.power(g, v)).is_none() { with_later(h, msg, w, l); } return LRESULT(1) }
+        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_CHAR | WM_KEYDOWN | WM_CLIPBOARDUPDATE | WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_POWERBROADCAST | WM_WTSSESSION_CHANGE | WM_ENDSESSION | WM_MOUSEWHEEL | WM_ACTIVATE => {
+            if with(|a| a.message(h, msg, w, l)).is_none() { with_later(h, msg, w, l); } if msg == WM_LBUTTONDOWN && with(|a| a.drag_out()).flatten().map(|p| drag(&p)).is_some() {} if msg != WM_KEYDOWN && msg != WM_ACTIVATE { return LRESULT(0); }
+        }
+        _ => {}
+    }
+    DefWindowProcW(h, msg, w, l)
+}
+fn with_later(h: HWND, m: u32, w: WPARAM, l: LPARAM) { if !matches!(m, WM_POWERBROADCAST | WM_SETTINGCHANGE) { LATE.with(|q| q.borrow_mut().push((h, m, w, l))) } }
+/// hear when the window in front is maximized, moved or made full screen; only its own thread, the whole PC would wake us all the time
+fn follow(h: HWND) { thread_local!(static H: std::cell::Cell<[isize; 2]> = const { std::cell::Cell::new([0; 2]) }); unsafe {
+    for o in H.get() { if o != 0 { let _ = UnhookWinEvent(HWINEVENTHOOK(o as _)); } } let mut pid = 0; let t = GetWindowThreadProcessId(h, Some(&mut pid)); if t == 0 { return H.set([0; 2]); }
+    // moved or sized; closed or hidden (nothing else may come to the front then)
+    H.set([(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE), (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE)].map(|(a, b)| SetWinEventHook(a, b, None, Some(front), pid, t, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS).0 as isize));
+} }
+/// foreground window or its size changed: check for a fullscreen app
+unsafe extern "system" fn front(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) { if ev == EVENT_SYSTEM_FOREGROUND { follow(h); } let gone = (ev == EVENT_OBJECT_HIDE || ev == EVENT_OBJECT_DESTROY) && child == 0 && GetAncestor(h, GA_PARENT) == GetDesktopWindow(); if obj == 0 && (gone || ev == EVENT_SYSTEM_FOREGROUND || h == GetForegroundWindow()) { with(|a| { a.check_full(); let t = a.t0.elapsed().as_secs_f64() + 0.12; if a.tuck.check.map_or(true, |c| c > t) { a.tuck.check = Some(t); } }); } }
+
+/// files dropped on the island
+#[implement(IDropTarget)]
+struct Drop_;
+fn files(d: &windows::Win32::System::Com::IDataObject) -> Vec<PathBuf> { unsafe {
+    let f = windows::Win32::System::Com::FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: 1, lindex: -1, tymed: 1 }; let Ok(mut s) = d.GetData(&f) else { return vec![] }; let h = HDROP(s.u.hGlobal.0);
+    let n = DragQueryFileW(h, u32::MAX, None); let v = (0..n).map(|i| { let mut b = [0u16; 1024]; let k = DragQueryFileW(h, i, Some(&mut b)); PathBuf::from(String::from_utf16_lossy(&b[..k as usize])) }).collect(); ReleaseStgMedium(&mut s); v } }
+impl IDropTarget_Impl for Drop__Impl {
+    fn DragEnter(&self, _: Option<&windows::Win32::System::Com::IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = DROPEFFECT_COPY; } with(|a| { a.leave = None; a.m.drag = true; a.open(View::Tray); }); Ok(()) }
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = DROPEFFECT_COPY; } Ok(()) }
+    fn DragLeave(&self) -> Result<()> { with(|a| { a.m.drag = false; a.leave = Some(a.m.now + 0.6) }); Ok(()) }
+    fn Drop(&self, d: Option<&windows::Win32::System::Com::IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = DROPEFFECT_COPY; } if let Some(d) = d { let f = files(d); with(|a| { a.m.drag = false; for p in f { a.m.tray.retain(|x| *x != p); a.m.tray.push(p); } a.dirty = true; a.leave = Some(a.m.now + 2.0); }); } Ok(()) }
+}
+fn drag(p: &std::path::Path) { unsafe { let r = (|| -> Result<()> { let it: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(p), None)?; let d: windows::Win32::System::Com::IDataObject = it.BindToHandler(None, &BHID_DataObject)?; SHDoDragDrop(None, &d, None, DROPEFFECT_COPY | DROPEFFECT_LINK)?; Ok(()) })(); if let Err(e) = r { log(&format!("drag out: {e}")); } } }
+
+pub fn run(o: Opts) -> Result<()> { unsafe {
+    let t0 = Instant::now(); let _ = START.set(t0); let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); let _ = OleInitialize(None);
+    let rx = channel(); let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+    RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst, lpszClassName: w!("FakeLockWindow"), ..Default::default() });
+    let mk = |ex: WINDOW_EX_STYLE, n: PCWSTR| CreateWindowExW(ex | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!("FakeLockWindow"), n, WS_POPUP, 0, 0, 10, 10, None, None, inst, None);
+    let lockw = mk(WS_EX_NOREDIRECTIONBITMAP, w!("FakeLock"))?; let vis = mk(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE, w!("FakeLock Island"))?; let inp = mk(WS_EX_LAYERED | WS_EX_NOACTIVATE, w!("FakeLock Input"))?;
+    // no input method on the lock: a Chinese keyboard would keep the letters for itself
+    let _ = windows::Win32::UI::Input::Ime::ImmAssociateContext(lockw, windows::Win32::UI::Input::Ime::HIMC::default());
+    SetLayeredWindowAttributes(vis, COLORREF(0), 255, LWA_ALPHA)?; SetLayeredWindowAttributes(inp, COLORREF(0), 1, LWA_ALPHA)?; MAIN.store(vis.0 as isize, Relaxed);
+    let g = Gfx::new()?; let style = read_json(&data_dir().join("style.json")).unwrap_or_default(); let geo = geometry(&style);
+    let mut a = App { g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo: o.demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![] };
+    a.clock(); let mut sp = SYSTEM_POWER_STATUS::default(); if GetSystemPowerStatus(&mut sp).is_ok() && sp.BatteryLifePercent <= 100 { a.m.battery = Some((sp.BatteryLifePercent, sp.ACLineStatus == 1)); }
+    a.m.weather = online::saved_weather(online::place(&a.style)); a.m.cal_on = online::calendar_on(); crate::needs::load(&mut a.m); a.m.rem_on = a.on("reminders", true); sys::REMIND.store(a.m.rem_on, Relaxed);
+    // the lock comes first; everything else starts after its first frame is on screen
+    if (o.logon && a.on("logonLock", false) && a.on("lockScreen", true)) || o.demo.is_some() { a.lock("start"); log(&format!("lock on screen after {} ms", t0.elapsed().as_millis())); }
+    a.place(); a.watchdog(); if a.on("glass", true) && o.bench.is_none() { crate::glass::load(&a.g); }
+    for id in [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS] { let _ = RegisterPowerSettingNotification(vis, &id, DEVICE_NOTIFY_WINDOW_HANDLE); }
+    let _ = WTSRegisterSessionNotification(vis, NOTIFY_FOR_THIS_SESSION); let _ = windows::Win32::System::DataExchange::AddClipboardFormatListener(vis); let _ = RegisterDragDrop(inp, &IDropTarget::from(Drop_));
+    SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS); follow(GetForegroundWindow());
+    let _ = windows::Win32::System::Recovery::RegisterApplicationRestart(w!("--restarted"), windows::Win32::System::Recovery::REGISTER_APPLICATION_RESTART_FLAGS(0));
+    a.show_island(true); APP.with(|c| *c.borrow_mut() = Some(a));
+    if o.bench.is_none() { sys::keys(); sys::language(); crate::lenovo::start(); crate::mouse::start(); } sys::volume(); sys::privacy(); if o.bench.is_none() { crate::agents::serve(); } if std::env::var_os("FAKELOCK_NOMEDIA").is_none() { media::start(t0); } crate::agents::start(); sys::toasts(); sys::bluetooth(); sys::downloads(); sys::quick_share(); sys::windows_shown(); sys::network(); if o.bench.is_none() { crate::needs::watch(); } online::weather(); online::calendar();
+    watch_dir(data_dir(), false, 120, || { if data_dir().join("request.txt").exists() || STYLE.swap(style_time(), Relaxed) != style_time() { send(Ev::Key(Key::Saved)); } }); STYLE.store(style_time(), Relaxed);
+    log(&format!("ready after {} ms", t0.elapsed().as_millis()));
+    if let Some(k) = std::env::var_os("FAKELOCK_HANG") { if k == "panic" { panic!("test: crash on purpose"); } log("test: hanging on purpose"); loop { std::thread::sleep(Duration::from_secs(60)); } }
+    let mut bench = o.bench.map(|b| Bench { out: b, at: 1.5, step: 0 });
+    loop {
+        let mut msg = MSG::default(); while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() { if msg.message == WM_QUIT { return Ok(()); } let _ = TranslateMessage(&msg); DispatchMessageW(&msg); }
+        for (h, m, w, l) in LATE.with(|q| std::mem::take(&mut *q.borrow_mut())) { with(|a| a.message(h, m, w, l)); }
+        let wait = with(|a| { if let Some(b) = &mut bench { b.run(a); } a.turn() }).unwrap_or(0.01); if wait < 0.0 { return Ok(()); }
+        if wait > 0.0 { MsgWaitForMultipleObjectsEx(None, (wait * 1000.0).ceil().min(60_000.0) as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
+    }
+} }
+static STYLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// one turn of the wheel is one step. A touchpad sends many small ones: its next step waits for a rest of the fingers
+fn turn(d: i16, now: f64, last: &mut f64) -> bool { let fine = d.abs() < 120; if now < *last + if fine { 0.5 } else { 0.22 } { if fine { *last = last.max(now - 0.25); } return false; } *last = now; true }
+#[test]
+fn wheel_turns() {
+    let mut l = -9.0; assert!(turn(-120, 0.0, &mut l) && !turn(-120, 0.1, &mut l) && turn(-120, 0.3, &mut l));
+    let mut l = -9.0; let n = (0..100).filter(|i| turn(-20, *i as f64 * 0.01, &mut l)).count(); assert_eq!(n, 1); assert!(turn(-20, 1.3, &mut l));
+}
+fn style_time() -> u64 { std::fs::metadata(data_dir().join("style.json")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64) }
+/// the scale of the main screen now; GetDpiForSystem keeps the one from the start of the program
+fn dpi() -> f32 { unsafe { let (mut x, mut y) = (0, 0); if GetDpiForMonitor(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x > 0 { x as f32 } else { GetDpiForSystem() as f32 } } }
+fn geometry(st: &serde_json::Value) -> Geo { unsafe {
+    let mon = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) }; let sc = dpi() / 96.0; let mut r = RECT::default();
+    let h = match FindWindowW(w!("ShellBarraDeMenus"), None) { Ok(b) if GetWindowRect(b, &mut r).is_ok() && r.bottom - r.top > 10 && r.bottom - r.top < 120 => (r.bottom - r.top) as f32, _ => 32.0 * sc };
+    let gap = (h * 0.11).round(); let u = ((h - 2.0 * gap) * st["islandHeight"].as_f64().unwrap_or(100.0) as f32 / 100.0).round(); Geo { mon, u, top: gap + st["islandOffset"].as_f64().unwrap_or(0.0) as f32 * sc }
+} }
+struct Bench { out: String, at: f64, step: usize }
+impl Bench { fn run(&mut self, a: &mut App) {
+    // self-driven open/close, for the frame-time check
+    if a.m.now < self.at { return; } let v = [View::Player, View::Music, View::Agents, View::Music, View::Calendar, View::Music, View::Grid, View::Music]; if self.step == 0 { a.frames.clear(); }
+    if self.step < v.len() { a.i.go(v[self.step], &a.m); a.opened = v[self.step].big().then_some(v[self.step]); a.dirty = true; a.leave = None; self.step += 1; self.at = a.m.now + 0.9; }
+    else { let mut f = a.frames.clone(); f.sort_by(f32::total_cmp); let n = f.len().max(1); let _ = std::fs::write(&self.out, format!("frames {}\nmean {:.2} ms\np50 {:.2}\np99 {:.2}\nmax {:.2}\nover 10.4 ms {}\n", f.len(), f.iter().sum::<f32>() / n as f32, f[n / 2], f[n * 99 / 100], f[n - 1], f.iter().filter(|x| **x > 10.4).count())); unsafe { PostQuitMessage(0); } self.at = 1e9; }
+} }
+impl App {
+    fn on(&self, k: &str, d: bool) -> bool { self.style["enabled"].as_bool().unwrap_or(true) && self.style[k].as_bool().unwrap_or(d) }
+    fn clock(&mut self) { let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; self.m.clock = Clock { y: t.wYear as i32, mo: t.wMonth as u32, d: t.wDay as u32, h: t.wHour as u32, mi: t.wMinute as u32, s: t.wSecond as u32, wd: (t.wDayOfWeek as u32 + 6) % 7 }; self.m.unix = unix() as i64; }
+    /// one pass: events, deadlines, drawing. Returns how long to sleep (0 = draw again now, below 0 = quit)
+    fn turn(&mut self) -> f64 {
+        self.m.now = self.t0.elapsed().as_secs_f64(); while let Ok(e) = self.rx.try_recv() { if matches!(e, Ev::Quit) { return -1.0; } self.event(e); } let now = self.m.now;
+        if let Some((c, t)) = &mut self.stat { c[0] += 1; if self.dirty { c[1] += 1; } if self.m.now > *t + 5.0 { log(&format!("stats: {} wakes, {} dirty, {} draws, view {:?}", c[0], c[1], c[2], self.i.cur)); *c = [0; 3]; *t = self.m.now; } }
+        self.clock(); self.deadlines(now); let v = self.pick(); if self.i.go(v, &self.m) { self.dirty = true; } self.tuck(v, now);
+        let hidden = !self.locked && self.full; if hidden { self.moving = false; return self.next(now, 60.0); }
+        let dt = if self.moving { self.last.elapsed().as_secs_f64().min(0.034) } else { 1.0 / 144.0 }; let was = self.moving;
+        if self.i.cur == View::TimerSet { let r = &mut self.m.ruler; let on = r.step(dt); let n = r.minute(); if n != r.shown { r.shown = n; crate::sys::tick(); } if on { self.dirty = true; } }
+        // an open page is darker over something bright, so its text stays readable
+        if !self.on("glass", true) { self.clear = 0.0 } else if self.i.cur.big() && now >= self.look_at { self.look_at = now + 0.95; if self.blur.is_none() { self.blur = Some(crate::blur::Blur::new(self.vis).map_err(|e| log(&format!("island glass: {e}"))).ok()); }
+            // without the blur the text behind would shine through, so the page is black
+            if !matches!(self.blur, Some(Some(_))) || !crate::blur::allowed() { self.clear = 0.0; } else { let q = self.i.cur.size(&self.m); let (u, r) = (self.geo.u, self.rect); let (c, y) = ((r.left + r.right) / 2, r.top + (self.geo.top + q.1 * u * 0.6) as i32); let (w, h) = ((q.0 * u / 2.0) as i32 + 6, (q.1 * u * 0.4) as i32); std::thread::spawn(move || send(Ev::Behind(sys::bright(c - w - 24, y, 24, h).max(sys::bright(c + w, y, 24, h))))); } }
+        let tick = if self.locked { self.l.tick(&self.m) } else if self.i.alive(&self.m) { if matches!(self.i.cur, View::Lyrics) { 1.0 / 60.0 } else { 1.0 / 30.0 } } else if matches!(self.i.cur, View::Timer | View::TimerX | View::Rec) || self.i.cur.big() || matches!(self.i.cur, View::Call) { 1.0 - (now.fract()) } else { 60.0 - self.m.clock.s as f64 };
+        // the resting artwork page: only the picture moves, 12 times a second
+        if !was && !self.dirty && self.locked && self.l.under { let (x, go) = self.l.sway(&self.m, self.geo.mon.right as f32); let left = tick - self.last.elapsed().as_secs_f64(); if go && left > 0.001 { if let Some(s) = &self.lsurf { s.slide_under(x); } return self.next(now, left.min(1.0 / 12.0)); } }
+        if !was && !self.dirty && self.last.elapsed().as_secs_f64() + 0.001 < tick { return self.next(now, tick - self.last.elapsed().as_secs_f64()); }
+        if let Some((c, _)) = &mut self.stat { c[2] += 1; } self.last = Instant::now(); let mut on = self.i.step(dt, &self.m) | self.tuck.up.step(dt) | self.m.knob.step(dt) | self.m.ear.step(dt) | (self.i.cur == View::TimerSet && self.m.ruler.v != 0.0); if self.i.cur.big() { let d = self.clear - self.m.clear; if d.abs() > 0.004 { self.m.clear += d * (1.0 - (-7.0 * dt as f32).exp()); on = true; } } else { self.m.clear = self.clear; } if self.locked { on |= self.l.step(dt, &self.m); } if let Some(c) = self.m.press { if c.moves(self.m.now) { on = true } else if c.up.is_some() { self.m.press = None } } self.dirty = false; let ft = Instant::now();
+        if self.locked { self.draw_lock(); if self.l.unlocking && self.l.out.x <= 0.0 { self.end_lock(); on = true; } } else { self.draw_island(); }
+        if was && on { let f = ft.elapsed().as_secs_f32() * 1000.0; if self.frames.len() < 20_000 { self.frames.push(f.max(dt as f32 * 1000.0)); } }
+        self.moving = on; self.input_rect(); if on { 0.0 } else { self.next(now, tick) }
+    }
+    fn tuck(&mut self, v: View, now: f64) {
+        if self.locked || self.full { self.tuck.peek = None; if self.tuck.check.map_or(false, |t| now >= t) { self.tuck.check = Some(now + 10.0); } return; }
+        if self.tuck.check.map_or(false, |t| now >= t) { let (r, u) = (self.rect, self.geo.u); let was = self.tuck.under; self.tuck.under = sys::covered((r.left + r.right) / 2, r.top + (self.geo.top + u * 0.5) as i32); if self.tuck.under != was { log(if was { "nothing under the island" } else { "a window under the island" }); if !was { self.tuck.out = self.tuck.out.max(now + 0.4); } }
+            self.tuck.check = self.tuck.under.then_some(now + 10.0); } // in case a window left without a word
+        // a new song or another activity shows itself for a moment
+        let k = (v, self.m.media.as_ref().filter(|m| m.playing).map_or(String::new(), |m| m.title.clone())); if k != self.tuck.last { if !matches!(v, View::Idle | View::Glance) { self.tuck.out = now + 3.5; } self.tuck.last = k; }
+        let edge = || unsafe { let mut c = POINT::default(); let _ = GetCursorPos(&mut c); c.y <= self.rect.top + 2 && (c.x - (self.rect.left + self.rect.right) / 2).abs() < (self.geo.u * 2.5) as i32 && GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0 };
+        if let Some(t) = self.tuck.peek { if !edge() { self.tuck.peek = None; self.dirty = true; } else if now >= t { self.tuck.peek = None; self.tuck.out = now + 1.5; } }
+        if self.i.over { self.tuck.out = self.tuck.out.max(now + 0.7); }
+        let away = self.on("tuck", false) && self.tuck.under && self.opened.is_none() && v.rests() && self.m.timer_done.is_none() && !self.m.agent().map_or(false, |a| matches!(a.work, Work::Approval | Work::Input)) && now >= self.tuck.out; let to = if away { 1.0 } else { 0.0 };
+        if to != self.tuck.up.to { self.tuck.up.go_auto(to); if away { self.tuck.up.kind = COLLAPSE; } self.dirty = true; self.moving = true; }
+    }
+    /// where the top of the pill is now; the balls beside it go along
+    fn top(&self) -> f32 { self.geo.top - self.tuck.up.x as f32 * (self.geo.top + 1.6 * self.geo.u) }
+    fn next(&self, now: f64, tick: f64) -> f64 { let mut t = tick; for d in [self.leave, self.m.code.as_ref().map(|c| c.1), self.m.reminders.iter().find(|r| r.at > self.m.unix).map(|r| now + r.at as f64 - unix() + 0.01), self.relook, self.tuck.check, self.tuck.peek.map(|_| now + 0.05), (self.tuck.under && self.tuck.up.to == 0.0 && self.tuck.out > now).then_some(self.tuck.out), self.m.note.as_ref().map(|n| n.until), self.trim, self.grab, self.goal.as_ref().map(|g| g.2), self.unlocked(), self.quiet, self.demo, self.face.as_ref().map(|f| f.1), self.m.enroll.as_ref().map(|e| e.end.map_or(e.at + 45.0, |x| { let t = x.1 + if x.0 { 2.5 } else { 1.3 }; if self.m.now < t { t } else { t + 0.8 } } + 0.001)), self.m.timer.map(|t| t.0), self.m.call.as_ref().filter(|c| c.phase != Phase::Active).map(|c| c.since + if c.phase == Phase::Ended { 2.2 } else { 45.0 }), self.m.progs.iter().filter(|p| p.done).map(|p| p.at + DONE).reduce(f64::min), self.m.progs.iter().filter(|p| p.done).map(|p| p.at + 0.52).filter(|t| *t > now).reduce(f64::min), self.m.fold, self.m.toast, self.m.glance.filter(|_| self.glancing()).map(|g| g.2 + crate::glance::STAY), self.rest, self.m.timer_done.map(|_| self.chime)].into_iter().flatten() { t = t.min(d - now); } t.max(0.002) }
+    /// the small facts are on screen, so it is worth to change them
+    fn glancing(&self) -> bool { self.i.cur == View::Glance && !self.locked && !self.full && self.tuck.up.to == 0.0 }
+    fn deadlines(&mut self, now: f64) {
+        if !self.on("glance", true) { if self.m.glance.take().is_some() { self.dirty = true; } } else { let late = self.glancing() && self.m.glance.map_or(false, |g| now >= g.2 + crate::glance::STAY); if self.m.next_glance(late, (now * 1000.0) as usize / 7) { self.dirty = true; } }
+        self.needs(now); let due = |x: Option<f64>| x.map_or(false, |t| now >= t);
+        // still playing after the end of the song: the player did not say what comes now, ask it
+        if self.m.media.as_ref().map_or(false, |k| k.playing && k.end > 0.0 && k.pos + (now - k.at) * k.rate > k.end + 1.0) && now > self.ask { self.ask = now + 2.0; media::cmd(media::Cmd::Refresh); }
+        if due(self.goal.as_ref().map(|g| g.2)) { self.goal = None; self.l.picked = None; self.find_queue(); }
+        if due(self.relook) { self.relook = None; if self.locked && !self.l.unlocking && self.face.is_none() && !self.m.ready { self.look(false); } }
+        if due(self.grab) { self.grab = None; self.focus_lock(); }
+        if self.m.enroll.is_some() { self.leave = None; self.enroll_step(now); }
+        if due(self.leave) { self.leave = None; self.opened = None; } if due(self.m.note.as_ref().map(|n| n.until)) { self.m.note = None; } if due(self.quiet) { self.quiet = None; } if due(self.demo) { self.demo = None; self.start_unlock("demo"); }
+        if due(self.m.toast) { self.m.toast = None; self.dirty = true; } if due(self.m.fold) { self.m.fold = None; if let Some(k) = self.m.pinned { self.expand(k); } self.dirty = true; }
+        // the mouse rests on a pill for a second: it opens
+        if due(self.rest) { self.rest = None; if self.i.over && self.opened.is_none() { if let Some(k) = self.i.cur.live() { self.expand(k); } else if matches!(self.m.note.as_ref().map(|n| &n.n), Some(Note::Light(_))) { self.click_pill(); } } }
+        if self.m.timer_done.is_some() && now >= self.chime { if self.m.timer_done.map_or(false, |t| now - t > 60.0) { self.act(Act::TimerStop, 0.0); } else { sound("timer-alert.wav"); self.chime = now + 2.4; } }
+        if due(self.face.as_ref().map(|f| f.1)) { self.face = None; self.l.close_big(now, true); if self.l.say == Say::Face { self.l.say = Say::Hint; self.dirty = true; } if self.locked && !self.l.unlocking { self.m.scan(Scan::Rest); } }
+        if due(self.trim) { self.trim = None; unsafe { if let Ok(d) = self.g.d3d.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() { d.Trim(); } let _ = windows::Win32::System::Threading::SetProcessWorkingSetSize(windows::Win32::System::Threading::GetCurrentProcess(), usize::MAX, usize::MAX); } }
+        // ran out: it takes the island and rings until it is stopped, at most a minute
+        if self.m.timer.map_or(false, |t| now >= t.0) { self.m.timer = None; self.m.timer_done = Some(now); self.chime = now; self.m.live.retain(|l| l.0 != Live::Timer); self.m.pinned = None; if self.opened == Some(View::TimerSet) { self.opened = None; } self.dirty = true; log("timer: done"); return self.deadlines(now); }
+        if let Some(c) = &self.m.call { if (c.phase == Phase::Ended && now >= c.since + 2.2) || (c.phase == Phase::Ringing && now >= c.since + 45.0) { self.m.was_call = self.m.call.take(); if self.opened == Some(View::CallCard) { self.opened = None; } } }
+        let n = self.m.progs.len(); self.m.progs.retain(|p| !p.done || now < p.at + DONE); if n != self.m.progs.len() { self.dirty = true; }
+        if self.m.progs.is_empty() && self.opened == Some(View::ProgX) || !self.m.timing() && self.opened == Some(View::TimerX) { self.opened = None; self.dirty = true; }
+        let mut on = vec![]; if self.m.rec.is_some() { on.push(Live::Rec); } if self.on("agents", true) && self.m.agent().map_or(false, |a| a.work != Work::Done) { on.push(Live::Ai); } if self.on("progress", true) && self.m.prog().is_some() { on.push(Live::Prog); } if self.m.timing() { on.push(Live::Timer); }
+        if self.on("media", true) && self.m.media.as_ref().map_or(false, |k| k.playing || now - self.paused_at < 20.0) { on.push(Live::Media); } let was = self.m.order(); self.m.track(&on); if was != self.m.order() { self.dirty = true; if !was.is_empty() && self.i.slide == 0.0 { self.i.slide = 1.0; } }
+    }
+    /// once a second: a meeting that starts, a reminder that is due, a break after 50 minutes
+    fn needs(&mut self, now: f64) {
+        if self.m.code.as_ref().map_or(false, |c| now >= c.1) { self.m.code = None; self.dirty = true; }
+        // the keyboard goes back to where you were
+        if self.opened != Some(View::Remind) { if let Some(h) = self.back.take() { unsafe { if GetForegroundWindow() == self.inp { let _ = SetForegroundWindow(HWND(h as _)); } } } }
+        if now - self.look_s < 1.0 { return; } let slept = now - self.look_s > 300.0; self.look_s = now; let t = self.m.local();
+        let meet = if !self.on("meetings", true) { None } else { let j = &self.joined; self.m.events.iter().filter(|e| !e.all_day && e.start - crate::needs::MEET <= t && t < e.start + crate::needs::MEET).find_map(|e| Some((e.start, e.link.clone()?)).filter(|x| !j.contains(x))) }; if meet != self.m.meet { self.m.meet = meet; self.dirty = true; }
+        if let Some(at) = self.m.reminders.iter().take_while(|r| r.at <= self.m.unix).map(|r| r.at).last().filter(|at| *at > self.rang && !self.locked && !self.full && self.m.rem_on) { self.rang = at; self.dirty = true; sound("timer-alert.wav"); }
+        // five minutes without a key or the mouse are a break
+        if self.locked || slept || crate::needs::idle() > 300.0 { self.work = now; }
+        if now - self.work > 3000.0 && !self.full && self.m.call.is_none() { self.work = now; if self.on("breaks", false) { self.note(Note::Text(0xEC32, GREEN, "Take a break".into(), String::new()), 5.0); } }
+    }
+    /// the reminder page needs the keyboard, which the island never takes otherwise
+    fn write(&mut self) { unsafe {
+        if self.locked || self.full || !self.m.rem_on || !self.on("notch", true) || self.opened == Some(View::Remind) { return; } let h = GetForegroundWindow(); self.leave = None; self.half = 0; self.input_rect();
+        let _ = SetForegroundWindow(self.inp);
+        // after a click Windows allows it, after a shortcut only with a tap on Alt
+        if GetForegroundWindow() != self.inp { keybd_event(0x12, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0); let _ = SetForegroundWindow(self.inp); }
+        let _ = SetFocus(self.inp); if GetForegroundWindow() != self.inp { return log("reminder: Windows did not give the keyboard"); }
+        self.back = Some(h.0 as isize).filter(|_| h != self.inp); self.opened = Some(View::Remind); self.dirty = true;
+    } }
+    fn typed(&mut self, c: u16) {
+        if self.opened != Some(View::Remind) { return; } self.dirty = true;
+        match c {
+            8 => { self.m.typed.pop(); } 127 => { let s = self.m.typed.trim_end(); let n = s.rfind(' ').map_or(0, |i| i + 1); self.m.typed.truncate(n); }
+            27 => { self.m.typed.clear(); self.opened = None; }
+            13 => if let Some((text, at)) = crate::needs::remind(&self.m.typed, self.m.local()) { let s = crate::needs::when(at, self.m.local()); let at = at - self.m.off(); self.m.reminders.push(crate::needs::Reminder { at, text }); self.m.reminders.sort_by_key(|r| r.at); crate::needs::save(&self.m); self.m.typed.clear(); self.opened = None; self.note(Note::Text(0xEA8F, ORANGE, s, String::new()), 3.0); }
+            0..=31 => {} 0xD800..=0xDBFF => self.half = c,
+            _ => { let u = if (0xDC00..=0xDFFF).contains(&c) { vec![self.half, c] } else { vec![c] }; if self.m.typed.chars().count() < 80 { self.m.typed.extend(char::decode_utf16(u).flatten()); } }
+        }
+    }
+    /// what the island shows now. A call always wins; the rest comes back when it ends
+    /// the island plays its unlock to the end, over the desktop
+    fn unlocked(&self) -> Option<f64> { let t = self.m.scan.1; match self.m.scan.0 { Scan::Open => Some(t + 0.6), _ => None }.filter(|t| self.m.now < *t) }
+    fn pick(&self) -> View {
+        if self.unlocked().is_some() || self.l.unlocking { return View::Lock; }
+        if let Some(c) = &self.m.call { if self.opened == Some(View::CallCard) || c.phase == Phase::Ringing && !c.quiet { return View::CallCard; } if self.opened.is_none() { return if self.m.note.is_some() { View::Note } else { View::Call }; } }
+        if let Some(v) = self.opened { return if v == View::ProgX && self.m.prog().is_none() && self.m.progs.iter().any(|p| p.done && self.m.now >= p.at + 0.52) { View::ProgDoneX } else { v }; } if self.m.note.is_some() { return View::Note; } if self.locked { return View::Lock; } if self.m.need().is_some() && self.m.timer_done.is_none() { return View::Need; }
+        if self.on("agents", true) && self.m.agent().map_or(false, |a| matches!(a.work, Work::Approval | Work::Input)) { return View::Agent; } if self.on("progress", true) && self.m.progs.iter().any(|p| p.done) { return View::ProgDone; }
+        self.m.order().first().map_or(if self.m.glance.is_some() { View::Glance } else { View::Idle }, |k| match k { Live::Rec => View::Rec, Live::Ai => View::Agent, Live::Prog => View::Prog, Live::Timer => View::Timer, Live::Media => View::Music })
+    }
+    fn home(&self) -> View { let busy = self.m.agent().map_or(false, |a| a.work != Work::Done); if busy && !self.m.media.as_ref().map_or(false, |k| k.playing) { View::Agents } else { View::Home } }
+    fn open(&mut self, v: View) { if self.locked { return; } if v == View::Remind { return self.write(); } if v == View::Agents { crate::agents::refresh_usage(); } if v == View::Clips { self.small_clips(); } if v == View::Calendar { self.m.day = None; self.m.month = 0; } if let (View::Buds, Some(b)) = (v, &self.m.buds_mode) { crate::buds::battery(&b.0); } self.opened = Some(v); self.dirty = true; }
+    /// a live activity opens into its page; an agent and a recording have none, they only take the middle
+    fn expand(&mut self, k: Live) { match k { Live::Media => { let v = self.home(); self.open(v) } Live::Timer => self.open(View::TimerX), Live::Prog => self.open(View::ProgX), Live::Ai | Live::Rec => {} } }
+    /// Face ID setup, in the island
+    fn enroll(&mut self) {
+        if self.locked || self.m.enroll.is_some() { return; } let Some(f) = auth::Face::enroll(&auth::camera(&self.style)) else { return log("Face ID setup: the helper did not start") };
+        self.face = Some((f, self.m.now + 45.0)); self.m.enroll = Some(Enroll { at: self.m.now, ..Default::default() }); self.opened = Some(View::Enroll); self.place(); self.moving = true;
+    }
+    fn enroll_step(&mut self, now: f64) {
+        let Some(e) = &mut self.m.enroll else { return };
+        match e.end {
+            // closed by a click, the lock or another page
+            None if self.opened != Some(View::Enroll) => { log("Face ID setup: cancelled"); self.face = None; e.end = Some((false, now - 2.0)); self.moving = true; }
+            None if now > e.at + 45.0 => { log("Face ID setup: no face in 45 s"); self.face = None; e.end = Some((false, now)); self.moving = true; }
+            Some((ok, t)) => { let hold = if ok { 2.5 } else { 1.3 }; if now > t + hold && self.opened == Some(View::Enroll) { self.opened = None; self.moving = true; } if now > t + hold + 0.8 { self.m.enroll = None; self.place(); } } _ => {}
+        }
+    }
+    /// the mode is not known any more: its page goes too
+    /// the small pictures of the shelf, made only when the page is there to show them
+    fn small_clips(&mut self) { let Ok(c) = self.g.ctx() else { return }; for k in self.m.clips.iter_mut().filter(|k| k.small.is_none()) { if let crate::clip::What::Picture(d) = &k.what { k.small = crate::clip::bmp(d).and_then(|b| self.g.decode(&c, &b, Some((480, 480))).ok()); } } }
+    fn no_mode(&mut self) { self.m.buds_mode = None; self.m.ear_held = false; if self.opened == Some(View::Buds) { self.opened = Some(View::Home); } self.moving = true; }
+    fn buds_picture(&mut self) { if self.m.buds.is_none() { self.m.buds = self.g.ctx().ok().and_then(|c| self.g.load(&c, &data_dir().join("buds.png"), Some((160, 160))).ok()); } }
+    fn note(&mut self, n: Note, s: f64) {
+        // the switches of the Settings app
+        let k = match &n { Note::Volume(..) | Note::Brightness(_) | Note::Silent(_) | Note::Mic(_) => "volume", Note::Buds(..) | Note::Hear(..) | Note::Text(0xE702, ..) | Note::MouseLow(_) => "devices", Note::Battery(..) | Note::Mode(_) | Note::Refresh(..) => "battery", Note::Net(..) | Note::Online(_) => "network", Note::Copied(_) => "clipboard", Note::Toast(..) => "notifications", Note::Done(_) => "agents", Note::Text(..) => "notch", _ => "keyboard" };
+        if let Note::Buds(n, b, on) = &n { let since = self.m.buds_on.as_ref().filter(|o| o.0 == *n).map_or(self.m.now, |o| o.2); self.m.buds_on = (*on && self.on("devices", true)).then(|| (n.clone(), self.m.buds_power.as_ref().filter(|o| o.0 == *n).and_then(|o| crate::ears::low(&o.1)).or(*b), since)); if *on { self.buds_picture(); } else { self.m.buds_power.take_if(|o| o.0 == *n); if self.m.buds_mode.as_ref().map_or(false, |o| o.0 == *n) { self.no_mode(); } } }
+        // Quick Share changes the Wi-Fi by itself; its progress matters more
+        if matches!(n, Note::Net(..) | Note::Online(_)) && self.m.progs.iter().any(|p| p.id == "qs") { return; }
+        if !self.on("notch", true) || !self.on(k, true) { return; } self.dirty = true; let now = self.m.now;
+        match &mut self.m.note { Some(o) if o.n.same(&n) => o.update(n, now, s), _ => self.m.note = Some(Shown::new(n, now, s)) }
+    }
+    fn event(&mut self, e: Ev) {
+        let now = self.m.now; self.dirty = true;
+        match e {
+            Ev::Media(x, new) => { let was = self.m.media.as_ref().map_or(false, |k| k.playing); if was && !x.as_ref().map_or(false, |k| k.playing) { self.paused_at = now; }
+                if new { self.m.lines.clear(); if let Some(k) = x.clone() { small_thread("lyrics", move || { let l = crate::lyrics::find(&k.title, &k.artist, &k.album, k.end); send(Ev::Lines(format!("{}|{}", k.title, k.artist), l)); }); } } if x.is_none() { self.m.art = None; self.art = None; self.l.set_art(None); } self.m.media = x;
+                if new { let t = self.m.media.as_ref().map_or(String::new(), |k| k.title.clone()); match self.goal.take() { Some((g, n, _)) if g != t && n > 0 => { self.goal = Some((g, n - 1, now + 10.0)); media::cmd(media::Cmd::Next) } _ => self.find_queue() } } }
+            Ev::Video => self.dirty = true,
+            Ev::Glass => { self.engine = crate::glass::take(); if self.locked { self.make_glass(self.m.now); } }
+            Ev::Queue(t, v) => if self.locked && self.m.media.as_ref().map_or(false, |k| k.title == t) { let c = self.g.ctx().ok(); let old = std::mem::take(&mut self.m.queue);
+                let new: Vec<Next> = v.into_iter().map(|(k, b)| { let art = b.and_then(|b| self.g.decode(c.as_ref()?, &b, Some((128, 128))).ok()).or_else(|| old.iter().find(|o| o.title == k.title && o.artist == k.artist)?.art.clone()); Next { title: k.title, artist: k.artist, art } }).collect(); self.l.set_queue(old, &new); self.m.queue = new; self.moving = true; }
+            Ev::Art(b) => { self.art = b; let Ok(c) = self.g.ctx() else { return }; self.m.old_art = self.m.art.take(); self.m.art = self.art.as_ref().and_then(|b| self.g.cover(&c, b, (256, 256)).ok()); self.m.flip_at = now; self.m.accent = self.m.art.as_ref().map_or(WHITE, |b| accent(&self.g, b)); self.moving = true; if self.locked { self.lock_art(); } }
+            Ev::Lines(k, l) => if self.m.media.as_ref().map_or(false, |m| format!("{}|{}", m.title, m.artist) == k) { self.m.lines = l; },
+            Ev::Agents(mut a) => { let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()); for x in &mut a { x.since = now - (unix - x.since).max(0.0); } let find = |v: &[Agent], id: &str| v.iter().find(|x| x.id == id).map(|x| x.work); for n in &a { let old = find(&self.m.agents, &n.id); if old.is_some() && old != Some(n.work) { match n.work { Work::Done => { self.note(Note::Done(n.id.clone()), 10.0); sound("chime.wav"); } Work::Approval | Work::Input => sound("chime.wav"), _ => {} } } } self.m.agents = a; }
+            Ev::Hear(n, h) => {
+                use crate::buds::Heard; let ours = self.m.buds_mode.as_ref().map_or(false, |b| b.0 == n); if !self.on("devices", true) { if ours { self.no_mode(); } return; }
+                let (k, first) = match h {
+                    Heard::Mode(k, first) => (k, first), Heard::Gone => { if ours { self.no_mode(); } return; } Heard::No => { if ours { let (_, k, ..) = self.m.buds_mode.clone().unwrap(); self.m.ear.go(crate::ears::slot(&n, k)); self.m.ear_no = now; self.moving = true; } return; }
+                    Heard::Power(mut p) => {
+                        // buds out of their case no longer know its battery: keep what they said last
+                        if let Some((_, old)) = self.m.buds_power.as_ref().filter(|o| o.0 == n) { p[2] = p[2].or(old[2]); }
+                        // connected before the app started: no news, so no card on the lock screen (it shows for 300 s)
+                        if let Some(b) = crate::ears::low(&p) { match &mut self.m.buds_on { Some(o) if o.0 == n => o.1 = Some(b), None => self.m.buds_on = Some((n.clone(), Some(b), now - 300.0)), _ => {} } }
+                        self.m.buds_power = Some((n, p)); self.dirty = true; return;
+                    }
+                };
+                let to = crate::ears::slot(&n, k); let old = self.m.buds_mode.take().filter(|o| o.0 == n);
+                if old.is_none() { self.m.ear = crate::drop::Knob::at(to); self.buds_picture(); } else if !self.m.ear_held { self.m.ear.go(to); } self.moving = true;
+                let was = old.as_ref().map(|o| o.1); if was == Some(k) { self.m.buds_mode = old; return; }
+                self.m.buds_mode = Some((n.clone(), k, was, now)); if first || self.opened == Some(View::Buds) { return; }
+                let b = self.m.buds_on.as_ref().filter(|o| o.0 == n).and_then(|o| o.1); self.note(Note::Hear(n, k, b), 3.0);
+            }
+            Ev::Mouse(b) => { let b = b.filter(|_| self.on("devices", true)); let old = std::mem::replace(&mut self.m.mouse, b.map(|b| b.0)); if let Some((b, c)) = b { if crate::mouse::runs_low(old, b, c) { self.note(Note::MouseLow(b), 3.5); } } }
+            Ev::Clip(w) => if self.on("clipboard", true) { crate::clip::push(&mut self.m.clips, w); if self.opened == Some(View::Clips) { self.small_clips(); } }
+            Ev::Hung(h) => { self.m.hung = h.filter(|_| self.on("frozen", true)); self.m.hung_sure = false; if self.opened == Some(View::Hung) { self.opened = None; } self.dirty = true; }
+            Ev::Weather(w) => self.m.weather = Some(w), Ev::Events(v) => { self.m.events = v; self.m.cal_on = true; }
+            Ev::Note(n, s) => { if matches!(&n, Note::Text(_, _, a, _) if a.starts_with("Claude ·")) { return; } if let Note::Net(true, up, _) = &n { self.m.vpn = *up; } self.note(n, s) }
+            Ev::Toast(app, title, text, icon, pic) => { let c = self.g.ctx().ok(); let pic = c.as_ref().filter(|_| pic != 0).and_then(|c| self.g.from_hbitmap(c, pic).ok()); if self.locked || app.is_empty() || app == "Claude" { return; } if let Some(c) = crate::needs::code(&format!("{title}\n{text}")).filter(|_| self.on("codes", true)) { self.m.code = Some((c, now + crate::needs::CODE)); self.dirty = true; return; } self.m.toast_icon = pic.or_else(|| self.g.decode(c.as_ref()?, &icon?, Some((96, 96))).ok());
+                self.m.toast_app = app.clone(); let hues = [0x30D158, 0x0A84FF, 0xFF9F0A, 0xFF375F, 0xBF5AF2, 0x64D2FF]; self.m.toast_c = self.m.toast_icon.as_ref().map_or_else(|| C::rgb(hues[app.bytes().map(|b| b as usize).sum::<usize>() % 6]), |b| accent(&self.g, b)); if self.m.toast_icon.is_some() { self.moving = true; }
+                // something else is on: only its icon, as a ball beside it
+                if self.i.cur.live().is_some() && self.opened.is_none() && self.on("notifications", true) { self.m.toast = Some(now + 3.0); } else { self.note(Note::Toast(app, title, text), 3.0) } }
+            Ev::Behind(b) => { self.clear = 0.56 - 0.16 * b; self.dirty = true; }
+            Ev::Mute(m, v) => { let mine = self.locked && self.l.grab == Some(Grab::Volume); if !mine { self.l.volume = v; } // our own slider answers late
+                let was = self.muted.replace(m); if was.is_some_and(|w| w != m) { self.note(Note::Silent(m), 3.0) } else if self.m.seek.is_none() && !mine { self.note(Note::Volume(v, m), 3.0); } }
+            Ev::Privacy { cam, mic, screen, place, call } => { self.m.cam = cam; self.m.mic = mic; let c = if cam { Some(C::rgb(0x30D158)) } else if mic { Some(C::rgb(0xFF9F0A)) } else if screen { Some(C::rgb(0xFF453A)) } else if place { Some(C::rgb(0x0A84FF)) } else { None }; if c != self.m.private.map(|p| p.0) { self.m.private = c.map(|c| (c, now)); } self.call_state(call); }
+            Ev::RingEnd => if self.m.call.as_ref().map_or(false, |c| c.phase == Phase::Ringing) { log("call: stopped ringing"); if let Some(c) = &mut self.m.call { c.phase = Phase::Ended; c.since = now; } if self.opened == Some(View::CallCard) { self.opened = None; } self.dirty = true; },
+            Ev::Ring(app, who) => if self.m.call.as_ref().map_or(true, |c| c.phase == Phase::Ended || c.phase == Phase::Ringing && !who.ends_with(" call")) { log("call: incoming"); self.m.call = Some(Call { app, who, phase: Phase::Ringing, since: now, muted: false, can_mute: false, can_end: false, can_answer: false, quiet: false }); },
+            Ev::Call(i) => if let Some(c) = &mut self.m.call { if let Some(w) = i.who { c.who = w; } c.muted = i.muted; c.can_mute = true; c.can_end = true; },
+            Ev::Record => if self.rec.is_none() { self.record() },
+            Ev::Prog(mut p) => { p.at = now; p.from = self.m.progs.iter().find(|x| x.id == p.id).and_then(|x| x.shown(now)).unwrap_or(0.0); let ex = self.m.progs.iter().position(|x| x.id == p.id); match ex { Some(i) => self.m.progs[i] = p, None => self.m.progs.push(p) } }
+            Ev::ProgGone(id) => self.m.progs.retain(|p| p.id != id),
+            Ev::Key(Key::Lock) => if self.on("lockScreen", true) { self.lock("Win+L") } else { self.real_lock() }, Ev::Key(Key::Record) => self.record(),
+            Ev::Key(Key::Remind) => self.write(),
+            Ev::Key(Key::Saved) => { self.settings(); }
+            Ev::Key(Key::Usage) => { let v = if self.opened == Some(View::Agents) { None } else { Some(View::Agents) }; match v { Some(v) => { self.open(v); self.leave = Some(now + 6.0) } None => self.opened = None } }
+            Ev::Face(_) if !self.locked || self.l.unlocking => {}
+            Ev::Enroll(s, dirs, center, b) => if let Some(e) = self.m.enroll.as_mut().filter(|e| e.end.is_none()) {
+                e.center = center; for (i, t) in e.dirs.iter_mut().enumerate() { if dirs >> i & 1 == 1 && t.is_none() { *t = Some(now); } } let side = auth::SIDE as u32;
+                if !b.is_empty() { e.pic = self.g.ctx().ok().and_then(|c| self.g.raw(&c, &b, side, side).ok()); }
+                if s == 5 { e.soft = e.pic.as_ref().and_then(|p| blurred_copy(&self.g, p, side, side, 16.0).ok()); log("Face ID set up"); e.end = Some((true, now)); } else if s == 9 { log("Face ID setup failed"); e.end = Some((false, now)); } if e.end.is_some() { self.face = None; } self.moving = true;
+            },
+            Ev::Ask(a) => if self.locked && !self.l.unlocking && self.on("agents", true) { log("Claude asks for a permission"); self.m.asks.push(a) } else { crate::agents::answer(a.id, None) },
+            Ev::AskGone(id) => { self.m.asks.retain(|a| a.id != id); if self.m.asks.is_empty() { self.review = false; } }
+            Ev::Face(s) => match s { 1 => self.m.scan(Scan::Wait), 2 => self.m.scan(Scan::Seen), 3 => { log("Face ID: matched"); if (self.on("faceAuto", true) && !std::mem::take(&mut self.review)) || self.l.big.scanning() { self.start_unlock("face") } else { self.face = None; self.m.ready = true; self.l.pw.clear(); self.l.say = Say::Open; self.m.scan(Scan::Yes); self.moving = true; log("waiting for a key"); } } 4 => { self.m.scan(Scan::No); if let Some(f) = &mut self.face { f.1 = now + 60.0; } self.l.say = Say::FaceNo; self.miss = true; if let Big::In(_) = self.l.big { self.l.big = Big::Fail(now); self.moving = true; } } 9 => { self.face = None; self.m.scan(Scan::Rest); self.l.say = Say::Hint; self.l.close_big(now, true); } _ => {} },
+            Ev::Password(ok) => if self.locked && !self.l.unlocking { if ok { if std::mem::take(&mut self.miss) { if let Some((f, _)) = &mut self.face { f.learn(); } } self.start_unlock("password") } else { log("wrong password"); self.l.wrong(); } }, Ev::Quit => {}
+        }
+    }
+    /// request.txt from the Settings app, or a changed style.json. False = neither (it was the key)
+    fn settings(&mut self) -> bool {
+        let f = data_dir().join("request.txt"); if let Ok(t) = std::fs::read_to_string(&f) { let _ = std::fs::remove_file(&f); match self.request(t.trim()) { Some(a) => match a.as_str() { "lock" => self.lock("settings"), "timerSet" => if self.opened == Some(View::TimerSet) { self.opened = None } else { self.ruler(); self.leave = Some(self.m.now + 8.0) }, "faceSetup" if self.on("notch", true) => self.enroll(), "faceSetup" => { let _ = hidden(std::process::Command::new(data_dir().join("FaceHelper.exe")).arg(data_dir()).arg(&auth::camera(&self.style)).arg("setup")).spawn(); } "faceTest" => self.lock("face test"), "faceReset" => { let _ = std::fs::remove_file(data_dir().join("face.dat")); } a => if let Some(s) = a.strip_prefix("timer ").and_then(|s| s.parse().ok()) { self.act(Act::TimerSet(s), 0.0) } }, None => log("settings request rejected") } return true; }
+        let s = read_json(&data_dir().join("style.json")).unwrap_or_default(); if s != self.style && s.is_object() { if online::place(&s) != online::place(&self.style) { self.m.weather = None; online::ask_again(); } self.style = s; if !self.on("clipboard", true) { self.m.clips.retain(|c| c.pin); } self.m.rem_on = self.on("reminders", true); sys::REMIND.store(self.m.rem_on, Relaxed); if !self.on("codes", true) { self.m.code = None; } if !self.on("frozen", true) { self.m.hung = None; } self.m.cal_on = online::calendar_on(); if !self.m.cal_on { self.m.events.clear(); } online::calendar_again(); self.geo = geometry(&self.style); self.place(); return true; } false
+    }
+    fn ruler(&mut self) { let n = self.m.ruler.minute() as f64; self.m.ruler = Ruler { p: n, to: n, shown: n as i32, ..Default::default() }; self.open(View::TimerSet) }
+    fn request(&mut self, t: &str) -> Option<String> { let ok = |a: &str| matches!(a, "faceSetup" | "faceTest" | "faceReset" | "lock" | "timerSet") || a.strip_prefix("timer ").map_or(false, |n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())); if !auth::has_password() { return ok(t).then(|| t.to_string()); } let now = self.m.now; self.nonces.retain(|_, x| now - *x < 300.0); let a = auth::signed(t)?; if !ok(&a.0) || self.nonces.insert(a.1, now).is_some() { return None; } Some(a.0) }
+    /// microphone use by Discord or WhatsApp = a running call
+    fn call_state(&mut self, app: Option<String>) {
+        let now = self.m.now; match (&mut self.m.call, app) {
+            (Some(c), Some(_)) if c.phase != Phase::Active => { c.phase = Phase::Active; c.since = now; self.opened = None; log("call: active"); }
+            (Some(c), None) if c.phase == Phase::Active => { c.phase = Phase::Ended; c.since = now; self.opened = None; log("call: ended"); }
+            (None, Some(a)) => { log("call: active"); if a == "Discord" { crate::discord::start(); } self.m.call = Some(Call { who: format!("{a} call"), app: a, phase: Phase::Active, since: now, muted: false, can_mute: false, can_end: false, can_answer: false, quiet: false }); } _ => {}
+        }
+    }
+    fn power(&mut self, g: GUID, v: u32) {
+        if g == GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS { if std::mem::replace(&mut self.power0.0, true) && self.quiet.is_none() { self.note(Note::Brightness(v as f32 / 100.0), 3.0); } return; }
+        let (b, ac) = self.m.battery.unwrap_or((100, false)); let n = if g == GUID_ACDC_POWER_SOURCE { (b, v == 0) } else { (v.min(100) as u8, ac) }; self.m.battery = Some(n); self.dirty = true;
+        if g == GUID_ACDC_POWER_SOURCE && std::mem::replace(&mut self.power0.1, true) { self.quiet = Some(self.m.now + 3.0); self.note(Note::Battery(n.0, if n.1 { Power::Charging } else { Power::Unplugged }), 2.2); gpu(n.1); } if n.1 { self.low = 0; } else { for l in [20u8, 10] { if n.0 <= l && (self.low == 0 || self.low > l) { self.low = l; self.note(Note::Battery(n.0, Power::Low), 3.5); } } }
+    }
+
+    // ---- island window ----
+    fn place(&mut self) { unsafe { let (u, m) = (self.geo.u, self.geo.mon); let w = (19.0 * u).ceil() as i32; let h = (self.geo.top + if self.m.enroll.is_some() { 15.4 } else { 10.4 } * u).ceil() as i32; let r = RECT { left: (m.left + m.right - w) / 2, top: m.top, right: (m.left + m.right + w) / 2, bottom: m.top + h }; if r != self.rect { self.isurf = None; self.rect = r; } let _ = SetWindowPos(self.vis, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE); self.dirty = true; } }
+    fn show_island(&mut self, on: bool) { unsafe { let on = on && self.on("notch", true); let _ = ShowWindow(self.vis, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); let _ = ShowWindow(self.inp, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); if !on { self.isurf = None; } else { let _ = SetWindowPos(self.vis, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); let _ = SetWindowPos(self.inp, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } self.dirty = true; } }
+    fn draw_island(&mut self) {
+        let r = self.rect; let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32); if self.isurf.is_none() { self.isurf = Surface::new(&self.g, self.vis, w, h).map_err(|e| log(&format!("island surface: {e}"))).ok(); } let Some(s) = &self.isurf else { return };
+        let top = self.top(); let (i, m, u) = (&mut self.i, &self.m, self.geo.u); if let Err(e) = s.frame(&self.g, |p| i.draw(p, m, w as f32 / 2.0, top, u)) { self.lost(e); }
+        if let Some(Some(b)) = &mut self.blur { for (n, (q, rad, a)) in self.i.glass.into_iter().enumerate() { b.set(n, q, rad, a); } }
+    }
+    /// driver update or GPU switch: make everything again
+    fn lost(&mut self, e: Error) { log(&format!("graphics device lost: {e}")); self.isurf = None; self.lsurf = None; self.glass = None; self.engine = None; if let Ok(g) = Gfx::new() { self.g = g; if self.on("glass", true) { crate::glass::load(&self.g); } self.m.old_art = None; self.m.art = None; self.l.wall = None; self.l.blur = None; self.l.art = None; self.l.old = None; self.l.avatar = None; for c in &mut self.m.clips { c.small = None; } if let Some(b) = self.art.clone() { self.event(Ev::Art(Some(b))); } if self.locked { self.lock_images(); } } self.dirty = true; }
+    fn input_rect(&mut self) { unsafe {
+        if self.locked || self.full { return; } let u = self.geo.u; let q = self.i.rect((self.rect.right - self.rect.left) as f32 / 2.0, self.top(), u); let mut b = q.y + q.h; let (mut x, mut w) = (q.x, q.w); if self.i.cur.tabs() { b += 1.5 * u; let k = 4.4 * u; if w < k { x -= (k - w) / 2.0; w = k; } }
+        let c = q.x + q.w / 2.0; let (l, k) = self.i.reach(); let (l, k) = ((c - l * u).min(x), (c + k * u).max(x + w)); x = l; w = k - l;
+        let n = RECT { left: self.rect.left + x as i32, top: self.rect.top, right: self.rect.left + (x + w) as i32, bottom: self.rect.top + b as i32 }; // away: only the top 2 lines feel the mouse, and not while it is there: a click on a tab goes through
+        let n = if self.tuck.up.to == 1.0 { let c = (self.rect.left + self.rect.right) / 2; let k = (u * 2.5) as i32; RECT { left: c - k, right: c + k, top: if self.tuck.peek.is_some() { self.rect.top - 9 } else { self.rect.top }, bottom: if self.tuck.peek.is_some() { self.rect.top - 7 } else { self.rect.top + 2 } } } else { n }; let mut o = RECT::default(); let _ = GetWindowRect(self.inp, &mut o); if o != n { let _ = SetWindowPos(self.inp, HWND_TOPMOST, n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOACTIVATE); }
+    } }
+    fn check_full(&mut self) { unsafe {
+        let h = GetForegroundWindow(); let mut r = RECT::default(); let m = self.geo.mon; let (mut c, _) = ([0u16; 64], 0); let n = GetClassNameW(h, &mut c); let c = String::from_utf16_lossy(&c[..n as usize]);
+        let f = !h.0.is_null() && GetWindowRect(h, &mut r).is_ok() && r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom && !matches!(c.as_str(), "Progman" | "WorkerW") && !c.starts_with("Shell") && !c.starts_with("FakeLock") && IsWindowVisible(h).as_bool() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0 && !sys::is_desktop(&sys::exe_of(h));
+        if f != self.full { self.full = f; log(if f { "fullscreen app: island paused" } else { "island back" }); if !self.locked { self.show_island(!f); } if f { self.trim = Some(self.m.now + 1.0); } }
+    } }
+
+    // ---- lock ----
+    fn wallpaper(&self) -> Option<PathBuf> { let own = data_dir().join("wallpaper.jpg"); let film = data_dir().join("wallpaper.mp4"); if film.exists() { if let Some(f) = crate::video::still(&film) { return Some(f); } } if own.exists() { return Some(own); } let mut b = [0u16; 512]; unsafe { let _ = SystemParametersInfoW(SPI_GETDESKWALLPAPER, 512, Some(b.as_mut_ptr() as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); } let p = PathBuf::from(String::from_utf16_lossy(&b[..b.iter().position(|x| *x == 0).unwrap_or(0)])); if p.is_file() { return Some(p); } let t = PathBuf::from(std::env::var("APPDATA").ok()?).join("Microsoft\\Windows\\Themes\\TranscodedWallpaper"); t.exists().then_some(t) }
+    /// The screen-sized copy on disk. Its name carries the wallpaper's path, date and size, so an old picture is never used.
+    fn wall_file(&self) -> Option<(PathBuf, PathBuf, String)> { let p = self.wallpaper()?; let m = std::fs::metadata(&p).ok()?; let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis(); let s = format!("{}|{t}|{}|{}x{}", p.display(), m.len(), self.geo.mon.right, self.geo.mon.bottom); Some((p, data_dir().join("cache"), s)) }
+    fn lock_images(&mut self) {
+        let Ok(c) = self.g.ctx() else { return }; let (w, h) = (self.geo.mon.right as u32, self.geo.mon.bottom as u32); let Some((src, dir, stamp)) = self.wall_file() else { return };
+        if self.l.wall.is_none() || self.wall_stamp != stamp {
+            let ok = std::fs::read_to_string(dir.join("wall.txt")).map_or(false, |s| s == stamp); let hit = ok.then(|| self.g.load(&c, &dir.join("wall.bmp"), None).ok()).flatten(); let fresh = hit.is_none(); self.l.wall = hit.or_else(|| self.g.load(&c, &src, Some((w, h))).map_err(|e| log(&format!("wallpaper: {e}"))).ok());
+            if fresh { if let Some(b) = &self.l.wall { log("wallpaper copy made"); if let Ok(t) = self.g.target(&c, w, h) { unsafe { c.SetTarget(&t); c.BeginDraw(); Pen::new(&self.g, &c).image(b, r(0.0, 0.0, w as f32, h as f32), 0.0, 1.0); let _ = c.EndDraw(None, None); c.SetTarget(None); } let _ = std::fs::create_dir_all(&dir); let _ = std::fs::remove_file(dir.join("wall.txt")); if self.g.save(&c, &t, &dir.join("wall.bmp"), true).is_ok() { let _ = std::fs::write(dir.join("wall.txt"), &stamp); if std::env::var_os("FAKELOCK_DATA").is_none() { sys::sign_in_picture(src.clone()); } } self.l.wall = Some(t); } } }
+            self.l.blur = self.l.wall.as_ref().and_then(|b| blurred_copy(&self.g, b, w / 4, h / 4, 14.0).ok()); self.wall_stamp = stamp;
+        }
+        if self.l.avatar.is_none() { self.l.avatar = self.g.load(&c, &data_dir().join("avatar.jpg"), Some((160, 160))).ok(); }
+        self.l.name = std::fs::read_to_string(data_dir().join("name.txt")).ok().map(|s| s.trim_start_matches('\u{feff}').trim().to_string()).filter(|s| !s.is_empty()).or_else(|| std::env::var("USERNAME").ok()).unwrap_or_default();
+        self.l.font = (match self.style["font"].as_str() { Some("Display") => Fam::Display, Some("Serif") => Fam::Serif, Some("Mono") => Fam::Mono, _ => Fam::Round }, match self.style["weight"].as_str().unwrap_or("SemiBold").to_lowercase().as_str() { "bold" => 700, "medium" => 500, "regular" => 400, "light" => 300, "thin" => 200, _ => 600 });
+        self.l.color = match self.style["color"].as_str() { Some("White") => Some(0xFFFFFF), Some("Pink") => Some(0xFF7AB8), Some("Orange") => Some(0xFFA24D), Some("Yellow") => Some(0xFFD95A), Some("Green") => Some(0x63E68C), Some("Blue") => Some(0x64BCFF), Some("Purple") => Some(0xBC94FF), _ => None }.map(C::rgb); self.l.flat = self.style["color"] == "Glass"; self.l.boxed = match self.style["box"].as_str() { Some("Clear") => Boxed::Clear, Some("Dark") => Boxed::Dark, Some("Frosted") => Boxed::Frosted, _ => Boxed::Glass };
+    }
+    fn lock_art(&mut self) { let (w, h) = (self.geo.mon.right as u32, self.geo.mon.bottom as u32); let b = self.g.ctx().ok().and_then(|c| self.g.cover(&c, self.art.as_ref()?, (h, h)).ok()).and_then(|a| artwork(&self.g, &a, w, h).ok()); self.l.set_art(b); }
+    fn lock(&mut self, why: &str) { unsafe {
+        if why != "start" { self.demo = None; } // the timer of --lock-demo must never open a lock the user made
+        // locked again (wake from sleep) while it stood open: closed, and Face ID starts over
+        if self.locked && !self.l.unlocking && std::mem::take(&mut self.m.ready) { self.l.say = Say::Hint; self.m.scan(Scan::Rest); self.moving = true; log(&format!("closed again ({why})")); return self.look(false); }
+        if self.locked { if self.l.unlocking { self.end_lock() } else { return } } let t = Instant::now(); self.geo.mon.right = GetSystemMetrics(SM_CXSCREEN); self.geo.mon.bottom = GetSystemMetrics(SM_CYSCREEN); self.l.reset(); self.lock_images(); if self.art.is_some() { self.lock_art(); self.l.swap = Fade::at(1.0); self.l.old = None; }
+        // locked in the middle of Face ID setup: setup ends first, and the scan waits until it let go of the camera
+        if self.m.enroll.take().map_or(false, |e| e.end.is_none()) { log("Face ID setup: cancelled"); self.face = None; self.relook = Some(self.m.now + 2.0); self.place(); }
+        self.miss = false; self.m.ready = false; self.locked = true; COVER.store(true, Relaxed); self.m.scan = (Scan::Rest, self.m.now, Scan::Rest, self.m.now); self.opened = None; self.rest = None; self.m.fold = None; self.leave = None; self.trim = None; sys::LOCKED.store(true, Relaxed); if let Some((v, _)) = sys::get_volume() { self.l.volume = v; }
+        let m = self.geo.mon; let _ = SetWindowPos(self.lockw, HWND_TOPMOST, 0, 0, m.right, m.bottom, SWP_NOACTIVATE); if self.lsurf.is_none() { self.lsurf = Surface::new(&self.g, self.lockw, m.right as u32, m.bottom as u32).map_err(|e| log(&format!("lock surface: {e}"))).ok(); }
+        // never lock with a window that cannot draw
+        if self.lsurf.is_none() { self.locked = false; sys::LOCKED.store(false, Relaxed); COVER.store(false, Relaxed); return; }
+        if self.glass.is_none() { self.make_glass(self.m.now - 1.0); } self.l.step(0.0, &self.m); self.draw_lock(); let _ = ShowWindow(self.lockw, SW_SHOW); self.show_island(false); self.cover_others();
+        let film = data_dir().join("wallpaper.mp4"); if self.on("liveWallpaper", true) && film.exists() { if let Some(s) = &mut self.lsurf { s.play(&film, (m.right as u32, m.bottom as u32)); } }
+        keybd_event(0x12, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0); let _ = SetForegroundWindow(self.lockw); let _ = SetFocus(self.lockw); self.dirty = true; sys::release_win(); log(&format!("locked ({why}) in {} ms", t.elapsed().as_millis()));
+        self.l.face = auth::Face::enrolled(); self.then_music = false; self.goal = None; self.find_queue(); if self.relook.is_none() { self.look(false); } self.grab = Some(self.m.now + 0.2);
+    } }
+    /// the lock window must have the keyboard, or no password can be typed: asks again until it has
+    fn focus_lock(&mut self) { unsafe { if !self.locked || self.l.unlocking || (GetForegroundWindow() == self.lockw && GetFocus() == self.lockw) { return; } keybd_event(0x12, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0); let _ = SetForegroundWindow(self.lockw); let _ = SetFocus(self.lockw); self.grab = Some(self.m.now + 0.4); } }
+    /// what plays next, only while the lock shows it
+    fn find_queue(&mut self) { if self.locked { if let Some(k) = &self.m.media { crate::queue::look(&k.app, &k.title); } } }
+    /// brings the music app to the front, or starts it
+    fn open_music(&self) { let Some(k) = &self.m.media else { return }; match sys::player_window(&k.app, &k.title) { Some(h) => unsafe { let h = HWND(h as _); let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW }); let _ = SetForegroundWindow(h); } None => open(&format!("shell:AppsFolder\\{}", k.app)) } }
+    /// matched, and the setting says to wait: the lock stands open until a key or a click
+    fn open_ready(&mut self) -> bool { if self.m.ready { self.start_unlock("face"); } self.m.ready }
+    /// starts Face ID, if there is a saved face. `asked` = by a click or Space, also when it does not start by itself
+    fn look(&mut self, asked: bool) { if auth::Face::enrolled() && (asked || self.on("faceId", true)) { if let Some(f) = auth::Face::start(&auth::camera(&self.style)) { self.face = Some((f, self.m.now + 12.0)); self.l.say = Say::Face; self.m.scan(Scan::Wait); } } }
+    /// other screens go black
+    fn cover_others(&mut self) { unsafe {
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, l: LPARAM) -> BOOL { let mut i = MONITORINFO { cbSize: 40, ..Default::default() }; if GetMonitorInfoW(m, &mut i).as_bool() && i.dwFlags & 1 == 0 { (*(l.0 as *mut Vec<RECT>)).push(*r); } TRUE }
+        let mut v: Vec<RECT> = vec![]; let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize)); for h in self.blanks.drain(..) { let _ = DestroyWindow(h); }
+        for r in v { if let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP | WS_VISIBLE | WINDOW_STYLE(4), r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, None, None) { self.blanks.push(h); } }
+    } }
+    /// `since`: when it starts to cover the black cards
+    fn make_glass(&mut self, since: f64) { let Some(e) = &self.engine else { return }; match crate::glass::Glass::new(&self.g, e, self.geo.mon.right as u32, self.geo.mon.bottom as u32) { Ok(x) => { self.glass = Some((x.on(&self.g, self.l.wall.as_ref()), since)); self.dirty = true; } Err(e) => { log(&format!("glass off: {e}")); self.engine = None; } } }
+    fn draw_lock(&mut self) {
+        // another resolution: new glass
+        if self.glass.as_ref().map_or(false, |x| x.0.size != (self.geo.mon.right as u32, self.geo.mon.bottom as u32)) { self.glass = None; self.make_glass(self.m.now - 1.0); }
+        if self.glass.is_some() && self.broken.map_or(false, |t| self.m.now > t) { self.broken = None; if let Some(x) = &self.glass { x.0.break_it(); } }
+        let Some(s) = &mut self.lsurf else { return }; let (l, i, m, geo) = (&mut self.l, &mut self.i, &self.m, &self.geo); let (w, h) = (geo.mon.right as f32, geo.mon.bottom as f32);
+        // while the artwork page rests, the graphics card moves the picture and nothing has to be drawn for it
+        l.live = s.video(l.out.x as f32, l.settled()); let live = l.live; l.still = m.battery.map_or(false, |b| !b.1); l.under = if l.settled() { let d = l.sway(m, w).0; let a = l.art.clone().unwrap(); let up = s.put_under(&self.g, &a, ((1.545 * w) as u32, (1.03 * h) as u32, -0.015 * h), d).unwrap_or(false); if !up { self.dirty = true; } up } else { s.cover_under(); false }; 
+        let mut page = |p: &Pen| { l.draw(p, m, w, h); l.draw_big(p, m, w / 2.0, geo.top, geo.u); i.draw(p, m, w / 2.0, geo.top, geo.u); l.back(m, w, h) };
+        // no glass over a video: it could only show the first frame
+        let e = match &mut self.glass { Some((x, t)) if !live => { x.sheet.a = ((m.now - *t) / 0.3).clamp(0.0, 1.0) as f32; if x.sheet.a < 1.0 { self.dirty = true; } s.frame_glass(&self.g, x, &mut page) } _ => s.frame(&self.g, |p| { page(p); }).map(|_| true) };
+        match e { Ok(true) => {} Ok(false) => { self.glass = None; self.engine = None; self.dirty = true; } Err(e) => self.lost(e) }
+    }
+    fn start_unlock(&mut self, how: &str) { if !self.locked || self.l.unlocking { return; } log(&format!("unlock ({how})")); self.face = None; self.m.scan(Scan::Yes); // a password plays the same as Face ID
+        self.l.close_big(self.m.now, false); self.l.unlock(if self.m.ready { 0.0 } else { 700.0 }); for h in self.blanks.drain(..) { unsafe { let _ = DestroyWindow(h); } } sys::LOCKED.store(false, Relaxed); self.dirty = true; self.moving = true; self.last = Instant::now(); }
+    fn end_lock(&mut self) {
+        // the island window shows the same island before the lock window goes, so it never blinks
+        // a slider still in your hand must not keep the mouse
+        if self.l.grab.take().is_some() { self.l.seek = None; unsafe { let _ = ReleaseCapture(); } }
+        self.locked = false; self.m.ready = false; self.m.scan(Scan::Open); self.full = false; self.show_island(true); self.place(); if self.on("notch", true) { self.draw_island(); } unsafe { let _ = ShowWindow(self.lockw, SW_HIDE); } sys::LOCKED.store(false, Relaxed); COVER.store(false, Relaxed);
+        if let Some((x, _)) = self.glass.take() { log(&format!("glass drawn {} times", x.drawn)); } self.lsurf = None; self.l.art = None; self.l.old = None; self.l.wall = None; self.l.blur = None; self.l.reset(); self.m.queue.clear(); self.m.asks.clear(); self.review = false; self.check_full(); self.trim = Some(self.m.now + 1.5); if std::mem::take(&mut self.then_music) { self.open_music(); } }
+    /// if this thread ever hangs while locked, the process ends, and the fake lock with it
+    fn watchdog(&self) { let h = self.vis.0 as isize; small_thread("watchdog", move || { let mut bad = 0; loop { std::thread::sleep(Duration::from_secs(2)); // a PC that signs in slowly can stop us for many seconds. In the first minute nothing would start the app again, so the lock stays
+        if !COVER.load(Relaxed) || !restarts() { bad = 0; std::thread::sleep(Duration::from_secs(3)); continue; } let mut o = 0usize; let ok = unsafe { SendMessageTimeoutW(HWND(h as _), WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1500, Some(&mut o)) }.0 != 0; bad = if ok { 0 } else { bad + 1 }; if bad >= 3 { log("watchdog: the app stopped answering while locked; closing it"); come_back(); unsafe { let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 3); } } } }); }
+    /// the real Windows lock: allowed for a moment, put back after sign-in
+    fn real_lock(&mut self) { unsafe {
+        use windows::Win32::System::Registry::*; let k = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"); let (mut v, mut z) = (0u32, 4u32); let had = RegGetValueW(HKEY_CURRENT_USER, k, w!("DisableLockWorkstation"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut z)).is_ok() && v == 1;
+        if had { let n = 0u32; let _ = RegSetKeyValueW(HKEY_CURRENT_USER, k, w!("DisableLockWorkstation"), REG_DWORD.0, Some(&n as *const u32 as _), 4); self.real = Some(1); } sys::REAL_LOCK.store(true, Relaxed); if let Err(e) = windows::Win32::System::Shutdown::LockWorkStation() { log(&format!("Windows lock: {e}")); self.real_done(); }
+    } }
+    fn real_done(&mut self) { sys::REAL_LOCK.store(false, Relaxed); if self.real.take().is_some() { unsafe { let n = 1u32; let _ = windows::Win32::System::Registry::RegSetKeyValueW(windows::Win32::System::Registry::HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"), w!("DisableLockWorkstation"), windows::Win32::System::Registry::REG_DWORD.0, Some(&n as *const u32 as _), 4); } } }
+
+    // ---- input ----
+    fn message(&mut self, h: HWND, msg: u32, w: WPARAM, l: LPARAM) {
+        self.m.now = self.t0.elapsed().as_secs_f64(); let now = self.m.now;
+        match msg {
+            WM_CLIPBOARDUPDATE => if now > 3.0 && !self.locked && self.on("clipboard", true) { self.copied() },
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE => { let was = (self.geo.mon, self.geo.u); self.geo = geometry(&self.style); if msg == WM_DISPLAYCHANGE || was.1 != self.geo.u { self.place(); } if self.locked && was.0 != self.geo.mon { self.lsurf = None; let m = self.geo.mon; unsafe { let _ = SetWindowPos(self.lockw, HWND_TOPMOST, 0, 0, m.right, m.bottom, SWP_NOACTIVATE); } self.lsurf = Surface::new(&self.g, self.lockw, m.right as u32, m.bottom as u32).ok(); self.lock_images(); self.cover_others(); } else if !self.locked && self.wall_file().map_or(false, |f| f.2 != self.wall_stamp) { self.lock_images(); self.l.wall = None; self.l.blur = None; self.trim = Some(now + 1.0); } self.dirty = true; }
+            WM_POWERBROADCAST => if w.0 as u32 == PBT_APMRESUMEAUTOMATIC { log("wake from sleep"); if self.on("lockScreen", true) { self.lock("wake"); } },
+            WM_WTSSESSION_CHANGE => if w.0 as u32 == WTS_SESSION_UNLOCK { self.real_done(); self.check_full(); self.show_island(!self.full && !self.locked); },
+            WM_ENDSESSION => if w.0 != 0 { self.stop_rec(true); self.real_done(); },
+            _ if h == self.lockw => self.lock_input(msg, w, l),
+            WM_CHAR if h == self.inp => self.typed(w.0 as u16),
+            // you clicked somewhere else
+            WM_ACTIVATE if h == self.inp => if w.0 & 0xffff == 0 && self.opened == Some(View::Remind) { self.back = None; self.opened = None; self.dirty = true; },
+            WM_MOUSEWHEEL if h == self.inp => {
+                let d = (w.0 >> 16) as i16; if self.i.cur == View::TimerSet { let r = &mut self.m.ruler; r.go(r.to - (d as f64 / 120.0).round()); self.moving = true; return; }
+                // the wheel over an open page: the next tab
+                if self.i.cur.tabs() { let n = tab_of(self.i.cur) as i32 + if d < 0 { 1 } else { -1 }; if turn(d, now, &mut self.wheel) && (0..self.i.n as i32).contains(&n) { self.i.tab.let_go(n as f64); self.moving = true; self.act(Act::Tab(TABS[n as usize]), 0.0); } return; }
+                // the wheel over a pill: the next activity takes the middle
+                self.rest = self.rest.map(|_| now + 1.0); if now < self.wheel + 0.28 || self.i.cur.live().is_none() { return; } self.wheel = now; let up = d < 0; let v: Vec<Live> = self.m.live.iter().filter(|l| l.1.is_none()).map(|l| l.0).collect(); if v.len() < 2 { return; }
+                let i = v.iter().position(|k| Some(*k) == self.m.order().first().copied()).unwrap_or(0); self.m.pinned = Some(v[(i + if up { 1 } else { v.len() - 1 }) % v.len()]); self.i.slide = if up { 1.0 } else { -1.0 }; self.dirty = true;
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSELEAVE if h == self.inp => {
+                let mut o = RECT::default(); unsafe { let _ = GetWindowRect(self.inp, &mut o); } let (x, y) = lp(l); let (x, y) = (x + (o.left - self.rect.left) as f32, y + (o.top - self.rect.top) as f32); let u = self.geo.u;
+                let pill = self.i.rect((self.rect.right - self.rect.left) as f32 / 2.0, self.top(), u); let inside = (x >= pill.x && x < pill.x + pill.w) || self.i.cur.tabs();
+                let holds = self.i.held || self.m.ear_held || self.m.seek.is_some();
+                // the button went up somewhere we could not see
+                let msg = if msg == WM_MOUSEMOVE && w.0 & 1 == 0 && holds { WM_LBUTTONUP } else { msg };
+                // a slider keeps the mouse until the button is up; outside the window the page then closes as usual
+                if msg == WM_LBUTTONUP && holds { unsafe { let _ = ReleaseCapture(); let mut o = RECT::default(); let _ = GetClientRect(self.inp, &mut o); let q = lp(l); if q.0 < 0.0 || q.1 < 0.0 || q.0 >= o.right as f32 || q.1 >= o.bottom as f32 { let _ = PostMessageW(self.inp, WM_MOUSELEAVE, WPARAM(0), LPARAM(0)); } } }
+                match msg {
+                    WM_MOUSELEAVE if holds => self.track = false,
+                    WM_MOUSELEAVE => { self.track = false; self.i.set_over(false); self.i.hover = None; self.down = None; self.rest = None; self.m.let_go(); if self.m.seek.take().is_some() { self.m.knob.let_go(0.0); } if std::mem::take(&mut self.i.held) { self.i.tab.let_go(tab_of(self.i.cur) as f64); } if std::mem::take(&mut self.m.ear_held) { let k = self.m.buds_mode.as_ref().map_or(0.0, |b| crate::ears::slot(&b.0, b.1)); self.m.ear.let_go(k); } self.let_go(now); if self.opened.is_some() && self.opened != Some(View::Remind) { self.leave = Some(now + if self.opened == Some(View::Qr) { 20.0 } else { 0.45 }); } self.moving = true; }
+                    _ if self.tuck.up.to == 1.0 => { if self.tuck.peek.is_none() && msg != WM_MOUSELEAVE { self.tuck.peek = Some(now + 0.3); self.dirty = true; } self.track = false; }
+                    WM_MOUSEMOVE => {
+                        if !self.track { self.track = true; unsafe { let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: 24, dwFlags: TME_LEAVE, hwndTrack: self.inp, dwHoverTime: 0 }); } } if inside != self.i.over { self.i.set_over(inside); self.rest = inside.then_some(now + 1.0); self.moving = true; }
+                        if self.i.held { let t = self.i.tab_at(x, u) as f64; if (t - self.i.tab.pos.to).abs() > 0.12 { self.i.tab.drag(t); } self.moving = true; }
+                        if self.m.ear_held { if let Some(t) = self.ear_at(x) { if (t - self.m.ear.pos.to).abs() > 0.03 { self.m.ear.drag(t); } } self.moving = true; }
+                        self.leave = None; let hv = self.i.at(x, y).map(|h| h.act); if hv != self.i.hover { self.i.hover = hv; self.dirty = true; }
+                        if let Some((x0, p0)) = self.m.ruler.drag { let r = &mut self.m.ruler; r.p = p0 - (x as f64 - x0) / (crate::live::RULER * u / 32.0) as f64; r.path.retain(|k| now - k.0 < 0.1); r.path.push((now, r.p)); self.dirty = true; return; }
+                        if let (Some(_), Some(h)) = (self.m.seek, self.i.hits.iter().find(|h| matches!(h.act, Act::Seek(_) | Act::KbLight(_)))) { let t = ((x - h.q.x) / h.q.w).clamp(0.0, 1.0); let live = matches!(h.act, Act::KbLight(_)); self.m.seek = Some(t); self.dirty = true; if live { self.act(Act::KbLight(t), 0.0); } }
+                    }
+                    WM_LBUTTONDOWN => { self.down = Some((x, y)); self.m.press = Some(Press::new(x, y, now)); self.dirty = true; if self.i.cur.tabs() && self.i.bar.has(x, y) { let t = self.i.tab_at(x, u).round() as f64; self.i.held = true; self.i.tab.press(); self.i.tab.drag(t); self.moving = true; } if let Some(h) = self.i.at(x, y) { let t = (x - h.q.x) / h.q.w; if matches!(h.act, Act::Seek(_) | Act::KbLight(_)) { self.m.knob = crate::drop::Knob::at(t as f64); self.m.knob.press(); self.moving = true; } match h.act { Act::Seek(_) => self.m.seek = Some(t), Act::KbLight(_) => { self.m.seek = Some(t); self.act(Act::KbLight(t), 0.0) } Act::Ear(_) => { self.m.ear_held = true; self.m.ear.press(); if let Some(t) = self.ear_at(x) { self.m.ear.drag(t); } self.moving = true; } Act::Ruler => { let r = &mut self.m.ruler; r.v = 0.0; r.drag = Some((x as f64, r.p)); r.path = vec![(now, r.p)]; } _ => {} } } if self.i.held || self.m.ear_held || self.m.seek.is_some() { unsafe { SetCapture(self.inp); } } }
+                    // right button: an agent shows its page, everything else the timer
+                    WM_RBUTTONUP => if inside && !self.locked { if self.i.cur == View::Agent { self.open(View::Agents) } else if self.i.cur == View::Need { self.put_away() } else if self.i.cur == View::CallCard { if let Some(c) = &mut self.m.call { c.quiet = true; } self.opened = None; self.dirty = true; } else { self.act(Act::Tab(View::TimerSet), 0.0) } },
+                    _ => {
+                        self.m.let_go(); if self.down.take().is_none() { return; } if self.m.ruler.drag.is_some() { self.let_go(now); return; } if std::mem::take(&mut self.i.held) { let n = self.i.tab_at(x, u).round(); self.i.tab.let_go(n as f64); self.moving = true; self.act(Act::Tab(TABS[n as usize]), 0.0); return; } if std::mem::take(&mut self.m.ear_held) { let n = self.ear_at(x).unwrap_or(self.m.ear.pos.to).round(); self.m.ear.let_go(n); self.moving = true; self.act(Act::Ear(n as f32), 0.0); return; } if let Some(t) = self.m.seek.take() { self.m.knob.let_go(0.0); self.moving = true; if self.i.cur != View::Keys { self.act(Act::Seek(t), 0.0); } return; }
+                        match self.i.at(x, y).map(|h| h.act) { Some(a) => self.act(a, 0.0), None if self.i.cur == View::Enroll => if self.m.enroll_end().is_none() { self.opened = None; }, None => if inside && !self.i.cur.big() && !self.i.cur.page() { self.click_pill() } }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    /// the ruler runs on with the speed of the hand and lands on a whole minute
+    fn let_go(&mut self, now: f64) { let r = &mut self.m.ruler; if r.drag.take().is_none() { return; } r.path.retain(|k| now - k.0 < 0.1); r.v = match (r.path.first(), r.path.last()) { (Some(a), Some(b)) if b.0 - a.0 > 0.005 => (b.1 - a.1) / (b.0 - a.0), _ => 0.0 }; r.go(r.p + r.v * 0.2); self.moving = true; }
+    /// a tray file grabbed with the mouse can be dragged out
+    fn drag_out(&mut self) -> Option<PathBuf> { let (x, y) = self.down?; let Act::TrayItem(i) = self.i.at(x, y)?.act else { return None }; let mut p = POINT { x: x as i32 + self.rect.left, y: y as i32 + self.rect.top }; let f = self.m.tray.iter().rev().nth(i).cloned()?; unsafe { let _ = GetCursorPos(&mut p); if DragDetect(self.inp, p).as_bool() { self.down = None; Some(f) } else { self.act(Act::TrayItem(i), 0.0); self.down = None; None } } }
+    /// files, a picture from a screenshot tool, or text
+    fn copied(&mut self) { use windows::Win32::System::DataExchange::*; let has = |f: u32| unsafe { IsClipboardFormatAvailable(f).is_ok() }; let k = if has(15) { Copied::File } else if has(2) || has(8) {
+        let who = unsafe { GetClipboardOwner().map(sys::exe_of).unwrap_or_default() }.to_lowercase(); if ["wacosscreenshot", "screenclipping", "snippingtool", "sharex", "greenshot", "explorer"].iter().any(|k| who.contains(k)) { Copied::Screenshot } else { Copied::Text } } else if has(13) || has(1) { Copied::Text } else { return }; if k != Copied::File { crate::clip::fetch(); } self.note(Note::Copied(k), 3.0) }
+    /// the place on the mode slider under `x`: 0 to 3
+    fn ear_at(&self, x: f32) -> Option<f64> { let h = self.i.hits.iter().find(|h| matches!(h.act, Act::Ear(_)))?; let n = crate::ears::order(&self.m.buds_mode.as_ref()?.0).len() as f32; Some((((x - h.q.x) / h.q.w * n - 0.5) as f64).clamp(0.0, n as f64 - 1.0)) }
+    /// the right button on what waits: a code or a meeting is not wanted
+    fn put_away(&mut self) { self.dirty = true; match self.m.need() { Some(Need::Code) => self.m.code = None, Some(Need::Meet) => self.joined.extend(self.m.meet.take()), Some(Need::Remind) => self.open(View::Due), Some(Need::Hung) => self.open(View::Hung), None => {} } }
+    fn need(&mut self) { match self.m.need() {
+        Some(Need::Code) => if let Some(c) = self.m.code.as_ref().map(|c| crate::clip::What::Text(c.0.clone())) { if crate::clip::put(&c, self.inp, true) { self.m.code = None; } else { log("clipboard: another program holds it"); } },
+        Some(Need::Meet) => if let Some(j) = self.m.meet.take() { open(&j.1); self.joined.push(j); }, _ => self.put_away(),
+    } self.dirty = true; }
+    fn click_pill(&mut self) {
+        if self.pick() == View::Need { return self.need(); }
+        let note = if self.pick() == View::Note { self.m.note.take().map(|n| n.n) } else { None };
+        let v = match (&note, self.pick()) { (Some(Note::Light(_)), _) => match crate::lenovo::light() { Some(l) => { self.m.light = Some(l); View::Keys } None => return }, (Some(Note::Text(_, _, a, _)), _) if a.starts_with("Claude") || a.starts_with("Copilot") => View::Agents, (Some(Note::Hear(..) | Note::Buds(_, _, true)), _) if self.m.buds_mode.is_some() => View::Buds, (None, View::Lock) => return, (None, View::Call | View::CallCard) => View::CallCard, (None, View::Agent) => View::Agents, (None, View::Timer | View::TimerX) => { if self.m.timer_done.is_some() { return self.act(Act::TimerStop, 0.0); } View::TimerX } (None, View::Prog) => View::ProgX, (None, View::Glance) if matches!(self.m.glance, Some((crate::glance::Glance::Date | crate::glance::Glance::Next, ..))) => View::Calendar, (None, View::Rec) => return self.record(), _ => self.home() }; self.open(v);
+    }
+    fn act(&mut self, a: Act, _: f32) {
+        self.dirty = true; let now = self.m.now;
+        match a {
+            Act::Prev => media::cmd(media::Cmd::Prev), Act::Next => media::cmd(media::Cmd::Next), Act::Toggle => media::cmd(media::Cmd::Toggle),
+            Act::Shuffle => if let Some(on) = self.m.media.as_ref().and_then(|k| k.shuffle) { media::cmd(media::Cmd::Shuffle(!on)) }, Act::Repeat => if let Some(n) = self.m.media.as_ref().and_then(|k| k.repeat) { media::cmd(media::Cmd::Repeat([2, 0, 1][n as usize % 3])) },
+            Act::Seek(t) => if let Some(k) = &mut self.m.media { if k.end > 0.0 { let p = t.clamp(0.0, 1.0) as f64 * k.end; k.pos = p; k.at = now; media::cmd(media::Cmd::Seek(p)); } },
+            Act::Tab(View::Home) => { let v = self.home(); self.open(v) } Act::Tab(View::TimerSet) => if self.m.timing() { self.open(View::TimerX) } else { self.ruler() }, Act::Tab(v) => self.open(v), Act::Lyrics => self.open(View::Lyrics), Act::Output => open("ms-settings:sound"), Act::Close => self.opened = None,
+            Act::OpenAgent => { let id = self.m.agent().map(|a| a.id.clone()); if let Some(id) = id { focus(match id.as_str() { "claude" => &["claude.exe", "windowsterminal.exe", "code.exe"], "copilot" => &["copilot.exe", "windowsterminal.exe", "code.exe"], _ => &["antigravity.exe"] }); } self.opened = None }
+            Act::OpenCall => { let w = self.m.call.as_ref().map_or(false, |c| c.app.contains("WhatsApp")); focus(if w { &["whatsapp.root.exe", "whatsapp.exe"] } else { &["discord.exe"] }); if let Some(c) = &mut self.m.call { c.quiet = true; } self.opened = None }
+            Act::Mute => crate::discord::mute(!self.m.call.as_ref().map_or(false, |c| c.muted)), Act::Hang => crate::discord::leave(), Act::Answer | Act::Decline => {}
+            Act::NewEvent => { open("https://calendar.google.com/calendar/r/eventedit"); self.opened = None } Act::Month(n) => { self.m.month = (self.m.month + n).clamp(-1, 11); self.m.day = None; } Act::Day(d) => self.m.day = if self.m.day == Some(d) || d == self.m.today() { None } else { Some(d) }, Act::Volume => {}
+            Act::TimerSet(s) => { let s = if s == 0 { self.m.ruler.minute() as u32 * 60 } else { s } as f64; self.m.timer = Some((now + s, s)); self.m.timer_total = s; self.m.timer_paused = None; self.m.timer_done = None; self.m.live.retain(|l| l.0 != Live::Timer); self.opened = if self.i.over { Some(View::TimerX) } else { None }; }
+            Act::TimerPause => match (self.m.timer.take(), self.m.timer_paused.take()) { (Some(t), _) => self.m.timer_paused = Some((t.0 - now).max(0.0)), (_, Some(l)) => self.m.timer = Some((now + l, l)), _ => {} }, Act::TimerStop => { self.m.timer = None; self.m.timer_paused = None; self.m.timer_done = None; if self.opened == Some(View::TimerX) { self.opened = None; } }
+            Act::Pin(i) => if crate::clip::pin(&mut self.m.clips, i) { crate::needs::save(&self.m); }
+            Act::ClipOpen(i) | Act::ClipQr(i) => if let Some(crate::clip::What::Text(s)) = self.m.clips.get(i).map(|c| c.what.clone()) { if let Some(l) = crate::needs::link(&s) { if a == Act::ClipOpen(i) { open(l); self.opened = None; } else if let Some(q) = crate::needs::qr(l) { self.m.qr = Some(q); self.open(View::Qr); } } }
+            Act::Done | Act::Later => if self.m.due().is_some() { let mut r = self.m.reminders.remove(0); if a == Act::Later { r.at = self.m.unix + 600; self.m.reminders.push(r); self.m.reminders.sort_by_key(|r| r.at); } crate::needs::save(&self.m); if self.m.due().is_none() { self.opened = None; } }
+            Act::Forget(i) => if i < self.m.reminders.len() { self.m.reminders.remove(i); crate::needs::save(&self.m); }
+            Act::Wait => { if !std::mem::take(&mut self.m.hung_sure) { self.m.hung = None; } self.opened = None; }
+            Act::End => if !self.m.hung_sure { self.m.hung_sure = true; } else { self.m.hung_sure = false; self.opened = None; if let Some(h) = self.m.hung.take() { if crate::needs::end(&h) { log("a program that hung was closed"); } else { log("the program that hung was not closed: it answers again, or Windows said no"); self.note(Note::Text(0xE7BA, ORANGE, "Couldn't close".into(), String::new()), 3.0); } } }
+            Act::Ruler => {} Act::Ball(k) => { self.m.pinned = Some(k); self.i.slide = -1.0; self.m.fold = Some(now + 0.26); self.opened = None; }
+            Act::Awake => { self.m.awake = if self.m.awake.is_some() { None } else { Some(now) }; unsafe { SetThreadExecutionState(if self.m.awake.is_some() { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS }); } }
+            Act::Record => self.record(), Act::Lock => { self.opened = None; self.lock("button") } Act::Settings => open(&data_dir().join("FakeLock.exe").to_string_lossy()),
+            Act::Ear(n) => if let Some(b) = &self.m.buds_mode { if let Some(k) = crate::ears::order(&b.0).get(n as usize).filter(|k| **k != b.1) { crate::buds::set(&b.0, *k); } }
+            Act::KbLight(t) => if let Some(l) = &mut self.m.light { let b = (t.clamp(0.0, 1.0) * 9.0).round() as u8; if b != l.1 { l.1 = b; crate::lenovo::set_light(b); } }
+            Act::TrayItem(i) => if let Some(f) = self.m.tray.iter().rev().nth(i) { open(&f.to_string_lossy()) }, Act::TrayShare => { let q = quick_share_exe(); if q.exists() { let _ = std::process::Command::new(q).args(&self.m.tray).spawn(); } self.opened = None } Act::TrayClear => self.m.tray.clear(), Act::ClipClear => self.m.clips.retain(|c| c.pin), Act::Clip(i) => if let Some(w) = self.m.clips.get(i).map(|c| c.what.clone()) { if crate::clip::put(&w, self.inp, false) { crate::clip::push(&mut self.m.clips, w); } else { log("clipboard: another program holds it"); } self.opened = None },
+        }
+    }
+    fn lock_input(&mut self, msg: u32, w: WPARAM, l: LPARAM) {
+        // the button went up somewhere we could not see
+        let msg = if msg == WM_MOUSEMOVE && w.0 & 1 == 0 && self.l.grab.is_some() { WM_LBUTTONUP } else { msg };
+        if msg == WM_LBUTTONUP { self.m.let_go(); } if self.l.unlocking || (msg == WM_MOUSEMOVE && self.l.grab.is_none()) { return; } self.dirty = true;
+        match msg {
+            WM_MOUSEWHEEL => { self.l.wheel((w.0 >> 16) as i16 as f64 / 120.0, self.m.now); self.moving = true; }
+            // a slider in your hand
+            WM_MOUSEMOVE => { let t = self.l.along(lp(l).0); self.moving = true; match self.l.grab { Some(Grab::Volume) => { self.l.volume = t; sys::set_volume(t); } Some(Grab::Seek) => self.l.seek = Some(t), Some(Grab::Tabs(was, moved)) => if moved || (t as f64 - self.l.spot.pos.to).abs() > 0.12 { self.l.grab = Some(Grab::Tabs(was, true)); self.l.spot.drag(t as f64); } None => {} } }
+            WM_LBUTTONUP => { let Some(g) = self.l.grab else { return }; let t = self.l.along(lp(l).0); unsafe { let _ = ReleaseCapture(); } self.l.grab = None; self.moving = true;
+                match g { Grab::Volume => self.l.knob.let_go(0.0), Grab::Seek => { self.l.knob.let_go(0.0); if let Some(t) = self.l.seek.take() { self.act(Act::Seek(t), 0.0); } }
+                    // a click on the open page closes it; after a drag the nearest page opens
+                    Grab::Tabs(was, moved) => { let tab = self.l.tab; let to = if moved { t.round() as u8 } else { tab }; self.l.spot.let_go(to as f64); if moved { self.l.side(to) } else if was == tab { self.l.side(0) } } } }
+            WM_ACTIVATE => if w.0 & 0xffff == 0 && self.locked { self.grab = Some(self.m.now + 0.05); },
+            WM_KEYDOWN | WM_CHAR if !matches!(VIRTUAL_KEY(w.0 as u16), VK_SHIFT | VK_CONTROL | VK_MENU | VK_CAPITAL | VK_NUMLOCK) && self.open_ready() => {}
+            WM_KEYDOWN => if w.0 as u16 == VK_ESCAPE.0 { self.l.close_big(self.m.now, true); self.l.pw.clear(); if self.l.full.to > 0.0 { self.l.show_art(false) } else { self.l.say = Say::Hint } },
+            WM_CHAR => { if self.l.say == Say::Checking { return; } let c = char::from_u32(w.0 as u32).unwrap_or('\0'); if c == '\u{1b}' { return; } if self.l.full.to > 0.0 { self.l.show_art(false); }
+                // Space on an empty password box: the big Face ID. Space again, or any other key, brings the password back
+                if self.l.big.scanning() { self.l.close_big(self.m.now, true); self.moving = true; if c == ' ' { self.face = None; self.m.scan(Scan::Rest); self.l.say = Say::Hint; return; } }
+                else if c == ' ' && self.l.pw.is_empty() { if !auth::has_password() { self.start_unlock("no password set"); return; } if self.face.is_none() || self.l.say == Say::FaceNo { self.face = None; self.look(true); } if self.face.is_some() { self.l.big = Big::In(self.m.now); self.moving = true; } return; }
+                match c { '\r' => { if !auth::has_password() { self.start_unlock("no password set") } else if !self.l.pw.is_empty() { self.l.say = Say::Checking; auth::check(std::mem::take(&mut self.l.pw)) } else { self.l.say = Say::Entry } } '\u{8}' => { self.l.pw.pop(); } '\u{7f}' => self.l.pw.clear(), c if !c.is_control() && self.l.pw.len() < 256 => { self.l.say = Say::Entry; self.l.pw.push(c) } _ => {} } }
+            WM_LBUTTONDOWN => { self.focus_lock(); let (x, y) = lp(l); let hit = self.l.at(x, y); self.m.press = Some(Press::new(x, y, self.m.now)); self.dirty = true; if hit.map_or(true, |h| h.1 == LAct::Entry) && self.open_ready() { return; }
+                // the island: scan (again)
+                let q = self.i.rect(self.geo.mon.right as f32 / 2.0, self.geo.top, self.geo.u); if q.has(x, y) && (self.face.is_none() || self.l.say == Say::FaceNo) { self.face = None; self.look(true); return; }
+                let Some((q, a)) = hit else { return }; let t = ((x - q.x) / q.w).clamp(0.0, 1.0);
+                if self.l.full.to >= 0.5 { let g = match a { LAct::V(Act::Seek(_)) => Some(Grab::Seek), LAct::Volume => Some(Grab::Volume), LAct::Lyrics | LAct::Queue => Some(Grab::Tabs(self.l.tab, false)), _ => None }; if let Some(g) = g { unsafe { SetCapture(self.lockw); } self.moving = true; match a { LAct::Lyrics => self.l.side(1), LAct::Queue => { self.find_queue(); self.l.side(2) } LAct::Volume => { self.l.volume = t; sys::set_volume(t) } _ => {} } self.l.take(g, t); return; } }
+                match a { LAct::V(Act::Seek(_)) => self.act(Act::Seek(t), 0.0), LAct::V(a) => self.act(a, 0.0),
+                    // a request shows itself only to a face that matched; without Face ID the password opens the PC and Claude asks there
+                    LAct::Ask => { if self.l.face { self.review = true; if self.face.is_none() || self.l.say == Say::FaceNo { self.face = None; self.look(true); } } log(if self.face.is_some() { "request: looking for your face" } else { "request: no camera, password" }); if self.face.is_none() { self.review = false; self.l.say = Say::Entry; } }
+                    LAct::Answer(id, ok) => if self.m.ready && self.l.read(id, self.m.now) && self.m.asks.iter().any(|a| a.id == id) { log(if ok { "Claude: allowed" } else { "Claude: denied" }); crate::agents::answer(id, Some(ok)); self.m.asks.retain(|a| a.id != id); }
+                    LAct::Artwork => self.l.show_art(true), LAct::Home => self.l.show_art(false), LAct::Lyrics => { self.l.show_art(true); self.l.toggle(1) } LAct::Queue => { self.find_queue(); self.l.toggle(2) }
+                    LAct::Pick(i) => if let (None, Some(k)) = (&self.goal, self.m.queue.get(i)) { self.goal = Some((k.title.clone(), i, self.m.now + 10.0)); self.l.picked = Some(i); media::cmd(media::Cmd::Next) },
+                    LAct::Out => { self.l.show_art(true); if self.l.full.to > 0.0 { self.l.outs = sys::speakers(); self.l.menu.go(1.0, 130.0, 216.0); } }
+                    LAct::More => if self.l.menu.to > 0.0 { self.l.menu.go(0.0, 100.0, 0.0) } else { self.l.outs = sys::speakers(); self.l.menu.go(1.0, 130.0, 0.0) },
+                    LAct::Speaker(i) => { if let Some(k) = self.l.outs.get(i) { sys::use_speaker(&k.1); } self.l.menu.go(0.0, 100.0, 250.0); for (n, k) in self.l.outs.iter_mut().enumerate() { k.2 = n == i; } }
+                    // needs an open lock: the app comes to the front right after
+                    LAct::OpenApp => { self.then_music = true; self.l.menu.go(0.0, 100.0, 0.0); if !self.open_ready() { self.l.show_art(false); if self.face.is_none() { self.look(false); } } } LAct::Volume => { self.l.volume = t; sys::set_volume(t) } LAct::AwakeOff => self.act(Act::Awake, 0.0),
+                    LAct::Entry => { self.l.say = Say::Entry; self.l.close_big(self.m.now, true); if self.face.is_none() { self.look(false); } } } self.moving = true; }
+            _ => {}
+        }
+    }
+
+    // ---- recorder ----
+    fn record(&mut self) {
+        if self.rec.is_some() { self.stop_rec(false); return; } if ENC.lock().unwrap().is_none() { return find_encoder(); } let t = self.m.clock; let dir = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Videos\\Recordings"); let _ = std::fs::create_dir_all(&dir); let f = dir.join(format!("Screen Recording {:04}-{:02}-{:02} at {:02}.{:02}.{:02}.mp4", t.y, t.mo, t.d, t.h, t.mi, t.s));
+        let Some(e) = *ENC.lock().unwrap() else { return };
+        let s = if self.on("recSound", true) { crate::sound::start() } else { None }; let r = grab(e, s.as_ref(), &f); let s = s.map(|s| s.0);
+        match r { Ok(c) => { self.rec = Some((c, f, s)); self.m.rec = Some(self.m.now); self.opened = None; } Err(_) => self.note(Note::Text(0xE783, RED, "Recording needs ffmpeg".into(), String::new()), 3.0) } self.dirty = true;
+    }
+    /// ffmpeg finishes the file itself when it reads "q"; a killed one would be unplayable
+    fn stop_rec(&mut self, wait: bool) { let Some((mut c, f, s)) = self.rec.take() else { return }; self.m.rec = None; if !wait { self.note(Note::Saved, 0.9); } if let Some(mut i) = c.stdin.take() { let _ = i.write_all(b"q"); } let mut end = move || { for _ in 0..60 { if matches!(c.try_wait(), Ok(Some(_))) { break; } std::thread::sleep(Duration::from_millis(100)); } let _ = c.kill(); if let Some(s) = &s { crate::sound::release(s); } if f.exists() { log(&format!("recording saved: {}", f.display())); } else { *ENC.lock().unwrap() = None; send(Ev::Note(Note::Text(0xE783, RED, "Recording failed".into(), String::new()), 3.0)); } }; if wait { end() } else { small_thread("rec-end", end) } }
+}
+/// starts ffmpeg on the whole screen, with the sound from this pipe. ffmpeg drops pictures while the sound is 0.1 s behind them, and live sound always is: it counts 0.3 s ahead until it is written
+fn grab(e: &str, sound: Option<&(String, u128)>, f: &std::path::Path) -> std::io::Result<std::process::Child> {
+    let mut c = std::process::Command::new("ffmpeg"); c.args("-loglevel error -nostats -y -f lavfi -i".split(' '));
+    // both on one clock: the first picture stands from the start of the sound, the next ones come at their own time
+    let place = sound.map_or(String::new(), |s| format!(",setpts='if(eq(N,0),0*st(0,RTCTIME),PTS-STARTPTS+(ld(0)-{})/1000000/TB)'", s.1)); c.arg(format!("ddagrab=framerate=60,hwdownload,format=bgra{place}"));
+    if let Some((s, _)) = sound { c.args("-itsoffset 0.3 -thread_queue_size 1024 -probesize 32 -analyzeduration 0 -f wav -ignore_length 1 -max_size 1024 -i".split(' ')).arg(s).args("-c:a aac -b:a 192k -bsf:a setts=ts=TS-0.3/TB".split(' ')); }
+    c.arg("-c:v").args(e.split(' ')).args("-movflags +frag_keyframe+empty_moov -frag_duration 1000000".split(' ')).arg(f);
+    let r = hidden(&mut c).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); if let (Err(_), Some((s, _))) = (&r, sound) { crate::sound::release(s); } r
+}
+/// Video encoders, the best first: NVIDIA, AMD, Intel, then the processor
+const ENCODERS: [&str; 4] = ["h264_nvenc -preset p4 -cq 21 -pix_fmt yuv420p -rc-lookahead 0 -bf 0 -surfaces 4 -delay 0", "h264_amf -quality speed -rc cqp -qp_i 21 -qp_p 21 -pix_fmt yuv420p", "h264_qsv -preset veryfast -global_quality 21 -pix_fmt nv12", "libx264 -preset ultrafast -crf 21 -pix_fmt yuv420p"];
+static ENC: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+fn works(e: &str) -> bool { hidden(std::process::Command::new("ffmpeg").args("-loglevel error -f lavfi -i color=black:s=640x360:r=30 -frames:v 3 -c:v".split(' ')).args(e.split(' ')).args(["-f", "null", "-"])).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map_or(false, |s| s.success()) }
+/// tries them once, at the first recording, and starts it with the first that works
+fn find_encoder() { small_thread("encoder", || match ENCODERS.iter().find(|e| works(e)) { Some(e) => { log(&format!("recording with {}", e.split(' ').next().unwrap_or(""))); *ENC.lock().unwrap() = Some(e); send(Ev::Record) } None => send(Ev::Note(Note::Text(0xE783, RED, "Recording needs ffmpeg".into(), String::new()), 3.0)) }); }
+#[cfg(test)]
+/// which encoders work on this PC: cargo test --release encoders -- --ignored --nocapture
+#[test] #[ignore] fn encoders() { for e in ENCODERS { println!("{}: {}", e.split(' ').next().unwrap(), works(e)); } assert!(works(ENCODERS[3])); }
+#[cfg(test)]
+/// records the screen for 8 seconds into %TEMP%\rec-on.mp4 and rec-off.mp4: cargo test --release grabs -- --ignored --nocapture
+#[test] #[ignore] fn grabs() {
+    let e = ENCODERS.iter().find(|e| works(e)).unwrap();
+    for on in [true, false] {
+        let f = std::env::temp_dir().join(if on { "rec-on.mp4" } else { "rec-off.mp4" }); let s = if on { crate::sound::start() } else { None }; let mut c = grab(e, s.as_ref(), &f).unwrap();
+        std::thread::sleep(Duration::from_secs(8)); c.stdin.take().unwrap().write_all(b"q").unwrap(); let t = std::time::Instant::now(); assert!(c.wait().unwrap().success()); println!("{}: closed in {:?}", f.display(), t.elapsed()); assert!(t.elapsed().as_secs() < 5);
+    }
+}
+/// end now: a normal exit waits for DLLs and other threads, and can hang with the lock still on screen
+pub fn die() -> ! { unsafe { let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 2); } std::process::abort() }
+/// start again after a crash, unlocked; not when it failed right after its start, so it can never loop
+pub fn come_back() { if restarts() { if let Ok(e) = std::env::current_exe() { let _ = std::process::Command::new(e).arg("--restarted").env_remove("FAKELOCK_HANG").spawn(); } } }
+fn restarts() -> bool { std::env::var_os("FAKELOCK_HANG").is_some() || START.get().map_or(false, |t| t.elapsed().as_secs() > 60) }
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+pub fn quick_share_exe() -> PathBuf { PathBuf::from(std::env::var("ProgramFiles").unwrap_or_default()).join("Google\\NearbyShare\\nearby_share.exe") }
+fn sound(f: &str) { use windows::Win32::Media::Audio::*; unsafe { let _ = PlaySoundW(&HSTRING::from(data_dir().join("agents").join(f).as_path()), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT); } }
+fn focus(names: &[&str]) { unsafe {
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL { if IsWindowVisible(h).as_bool() && GetWindowTextLengthW(h) > 0 { (*(l.0 as *mut Vec<HWND>)).push(h); } TRUE }
+    let mut v: Vec<HWND> = vec![]; let _ = EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize)); let all: Vec<_> = v.iter().map(|h| (*h, sys::exe_of(*h).to_lowercase())).collect();
+    for n in names { if let Some((h, _)) = all.iter().find(|x| x.1 == *n) { if IsIconic(*h).as_bool() { let _ = ShowWindow(*h, SW_RESTORE); } keybd_event(0x12, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0); let _ = SetForegroundWindow(*h); return; } }
+} }
+/// plugged in: WacOS and Wallpaper Engine prefer the NVIDIA GPU, on battery the AMD one (applies when they next start)
+fn gpu(ac: bool) { small_thread("gpu", move || unsafe {
+    use windows::Win32::System::Registry::*; let v = wide(if ac { "GpuPreference=2;" } else { "GpuPreference=1;" }); let dir = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Programs\\WacOS\\bin");
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().map_or(false, |x| x == "exe")) { let _ = RegSetKeyValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\DirectX\\UserGpuPreferences"), &HSTRING::from(e.path().as_path()), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2); }
+}); }

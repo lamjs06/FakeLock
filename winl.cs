@@ -47,6 +47,44 @@ public static class WinHook {
   [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
   [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint msg; public IntPtr w, l; public uint t; public int x, y; }
 }
+// OsdHide.Start(): Lenovo Utility (utility.exe) shows its own Fn-key pop-ups (camera key, keyboard light 1-6...)
+// under our pills. They're caption-less popups it keeps hidden and shows on each key: hide them the moment they show.
+public static class OsdHide {
+  delegate void Proc(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time);
+  [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, Proc fn, uint pid, uint tid, uint flags);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+  [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint msg; public IntPtr w, l; public uint t; public int x, y; }
+  static Proc keep; static IntPtr hook;
+  static readonly System.Collections.Generic.Dictionary<uint, bool> Lenovo = new System.Collections.Generic.Dictionary<uint, bool>();
+  public static volatile int Hidden;
+  public static bool Start() {
+    var ready = new System.Threading.ManualResetEvent(false);
+    var t = new System.Threading.Thread(() => {
+      keep = On;
+      hook = SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, keep, 0, 0, 0x0002);   // EVENT_OBJECT_SHOW, out of context, skip own process
+      ready.Set();
+      MSG m; while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+    });
+    t.IsBackground = true; t.Start();
+    ready.WaitOne(3000);
+    return hook != IntPtr.Zero;
+  }
+  static void On(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint thread, uint time) {
+    if (obj != 0 || h == IntPtr.Zero) return;   // OBJID_WINDOW only
+    int st = GetWindowLong(h, -16);
+    if ((st & unchecked((int)0x80000000)) == 0 || (st & 0x00C00000) == 0x00C00000) return;   // popups without a caption: the app's own window stays
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    bool len;
+    if (!Lenovo.TryGetValue(pid, out len)) {
+      try { len = Process.GetProcessById((int)pid).ProcessName.Equals("utility", StringComparison.OrdinalIgnoreCase); } catch { len = false; }
+      Lenovo[pid] = len;
+    }
+    if (len) { ShowWindow(h, 0); Hidden++; }
+  }
+}
 public static class WinWindow {
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -55,9 +93,17 @@ public static class WinWindow {
   public static IntPtr Fg() { return GetForegroundWindow(); }
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   // name of the app that owns the foreground window ("" if unknown)
+  static IntPtr lastFgHwnd; static int lastFgTick; static string lastFgName = "";
   public static string FgProcess() {
-    uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid);
-    try { return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; }
+    IntPtr h = GetForegroundWindow();
+    if (h == IntPtr.Zero) return "";
+    int now = Environment.TickCount;
+    if (h == lastFgHwnd && unchecked(now - lastFgTick) < 250) return lastFgName;
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    string name = "";
+    try { using (var p = Process.GetProcessById((int)pid)) name = p.ProcessName; } catch { }
+    lastFgHwnd = h; lastFgTick = now; lastFgName = name;
+    return name;
   }
   [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr h);
   public static void Trim() { EmptyWorkingSet(Process.GetCurrentProcess().Handle); }
@@ -85,8 +131,9 @@ public static class WinWindow {
   [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
   public static bool ClipListen(IntPtr h) { return AddClipboardFormatListener(h); }
   [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int s);
-  // 2 busy (fullscreen app), 3 fullscreen Direct3D game, 4 presentation mode
-  public static bool FullScreen() { int st; if (SHQueryUserNotificationState(out st) == 0 && (st == 2 || st == 3 || st == 4)) return true; return FgCoversMonitor(); }
+  // 3 fullscreen Direct3D game, 4 presentation mode. Not 2 (busy): Windows can report it nonstop with no fullscreen app
+  // in front (seen under WacOS), which hid the island all day; real fullscreen apps are caught by FgCoversMonitor
+  public static bool FullScreen() { int st; if (SHQueryUserNotificationState(out st) == 0 && (st == 3 || st == 4)) return true; return FgCoversMonitor(); }
   // borderless-window games and F11 browsers report "accepts notifications": also count a foreground window that covers its whole monitor
   [StructLayout(LayoutKind.Sequential)] struct FsRect { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] struct FsMon { public int cb; public FsRect rc, work; public int flags; }
@@ -160,8 +207,33 @@ public static class WinWindow {
   // WacOS menu bar height as a fraction of the screen height (0 if WacOS is not running); same pixel space for both
   public static double MenuBarRatio() { var h = FindWindow("ShellBarraDeMenus", null); WRECT r; if (h == IntPtr.Zero || !GetWindowRect(h, out r)) return 0; int cy = GetSystemMetrics(1); return cy > 0 ? (r.B - r.T) / (double)cy : 0; }
 }
+// PinTop.Attach(hwnd): the lock window always starts at the screen's top edge. Something outside FakeLock pushed it
+// down by the WacOS menu bar's height (38 px) as it opened, so any move off the top edge is corrected before it happens.
+public static class PinTop {
+  [StructLayout(LayoutKind.Sequential)] struct WPOS { public IntPtr h, after; public int x, y, cx, cy; public uint flags; }
+  public static string Blocked;   // last push that was stopped, for the log (null = none)
+  public static void Attach(IntPtr h) { System.Windows.Interop.HwndSource.FromHwnd(h).AddHook(Hook); }
+  static IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) {
+    if (msg != 0x46) return IntPtr.Zero;   // WM_WINDOWPOSCHANGING
+    var p = (WPOS)Marshal.PtrToStructure(l, typeof(WPOS));
+    if ((p.flags & 2) != 0 || p.y == 0) return IntPtr.Zero;   // SWP_NOMOVE
+    Blocked = p.x + "," + p.y + " " + p.cx + "x" + p.cy + " flags " + p.flags.ToString("x");
+    p.y = 0; Marshal.StructureToPtr(p, l, false);
+    return IntPtr.Zero;
+  }
+}
 static class WinDiagnostics {
   public static void Note(string what, Exception e) { Trace.WriteLine("FakeLock Win32 " + what + ": " + e.Message); }
+}
+// NetworkAddressChanged fires on a thread-pool thread: a PowerShell scriptblock there has no runspace and kills
+// the process (VPN, Quick Share, phone tethering, wake). This C# handler only raises a flag the UI timer reads.
+public static class NetWatch {
+  public static volatile bool Dirty = true;
+  static bool started;
+  public static void Start() {
+    if (started) return; started = true;
+    System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (s, e) => { Dirty = true; };
+  }
 }
 public enum QuickShareState { Idle, InProgress, Completed, Failed }
 public sealed class QuickShareUpdate {
@@ -259,35 +331,53 @@ public static class WinProgress {
   }
 }
 public static class WinAudio {
-  public static volatile bool VolChanged, VolMuted; public static volatile float VolLevel;
-  static object volKeep, volCb;
+  public static volatile bool VolChanged, VolMuted, MicChanged; public static volatile float VolLevel;
+  static object volKeep, volCb, micKeep, micCb;
   public static bool WatchVolume() {
     try {
       var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
       var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
       var cb = new VolCallback(); ((IAudioEndpointVolume)o).RegisterControlChangeNotify(cb);
-      volKeep = o; volCb = cb; return true;
+      volKeep = o; volCb = cb;
+      Marshal.ReleaseComObject(dev); Marshal.ReleaseComObject(en);
+      return true;
     } catch { return false; }
   }
-  public static bool SetVolume(float v) { var o = VolEp(); if (o == null) return false; o.SetMute(false, IntPtr.Zero); return o.SetMasterVolumeLevelScalar(Math.Max(0f, Math.Min(1f, v)), IntPtr.Zero) >= 0; }
-  public static bool SetMuted(bool m) { var o = VolEp(); return o != null && o.SetMute(m, IntPtr.Zero) >= 0; }
+  public static bool WatchMic() {
+    try {
+      var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(1, 1, out dev);
+      var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+      var cb = new MicCallback(); ((IAudioEndpointVolume)o).RegisterControlChangeNotify(cb);
+      micKeep = o; micCb = cb;
+      Marshal.ReleaseComObject(dev); Marshal.ReleaseComObject(en);
+      return true;
+    } catch { return false; }
+  }
+  public static bool SetVolume(float v) { var o = VolEp(); if (o == null) return false; try { o.SetMute(false, IntPtr.Zero); return o.SetMasterVolumeLevelScalar(Math.Max(0f, Math.Min(1f, v)), IntPtr.Zero) >= 0; } finally { Marshal.ReleaseComObject(o); } }
+  public static bool SetMuted(bool m) { var o = VolEp(); if (o == null) return false; try { return o.SetMute(m, IntPtr.Zero) >= 0; } finally { Marshal.ReleaseComObject(o); } }
   static IAudioEndpointVolume VolEp() {
     try { var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
-      var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o); return (IAudioEndpointVolume)o; } catch { return null; }
+      var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+      Marshal.ReleaseComObject(dev); Marshal.ReleaseComObject(en);
+      return (IAudioEndpointVolume)o; } catch { return null; }
   }
   public static bool TryGetVolume(out float level, out bool mute) {
     level = 0; mute = false;
     try {
       var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
       var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
-      var v = (IAudioEndpointVolume)o; v.GetMasterVolumeLevelScalar(out level); v.GetMute(out mute); return true;
+      var v = (IAudioEndpointVolume)o; v.GetMasterVolumeLevelScalar(out level); v.GetMute(out mute);
+      Marshal.ReleaseComObject(o); Marshal.ReleaseComObject(dev); Marshal.ReleaseComObject(en);
+      return true;
     } catch { return false; }
   }
   public static bool? MicMuted() {
     try {
       var en = (IMMDeviceEnumerator)new MMDeviceEnumerator(); IMMDevice dev; en.GetDefaultAudioEndpoint(1, 1, out dev);
       var iid = typeof(IAudioEndpointVolume).GUID; object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
-      bool m; ((IAudioEndpointVolume)o).GetMute(out m); return m;
+      bool m; ((IAudioEndpointVolume)o).GetMute(out m);
+      Marshal.ReleaseComObject(o); Marshal.ReleaseComObject(dev); Marshal.ReleaseComObject(en);
+      return m;
     } catch { return null; }
   }
 }
@@ -316,6 +406,11 @@ class VolCallback : IAudioEndpointVolumeCallback {
     WinAudio.VolMuted = Marshal.ReadInt32(data, 16) != 0;
     WinAudio.VolLevel = BitConverter.ToSingle(BitConverter.GetBytes(Marshal.ReadInt32(data, 20)), 0);
     WinAudio.VolChanged = true; return 0;
+  }
+}
+class MicCallback : IAudioEndpointVolumeCallback {
+  public int OnNotify(IntPtr data) {
+    WinAudio.MicChanged = true; return 0;
   }
 }
 [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -504,6 +599,7 @@ public class GlassFx : ShaderEffect {
 sampler2D s0 : register(s0);
 float4 geo : register(c0);   // layer width, layer height, pad, corner radius (DIPs)
 float4 opt : register(c1);   // edge band, bend strength, rim strength, colour fringe
+float dim : register(c2);    // how dark the middle gets so text reads (0 = not at all); the bent edge stays clear
 float4 main(float2 uv : TEXCOORD) : COLOR {
   float2 sz = geo.xy; float2 p = uv * sz; float2 c = sz * 0.5;
   float2 hs = c - geo.z; float r = min(geo.w, min(hs.x, hs.y));
@@ -514,13 +610,13 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
   float t = saturate(1 + d / opt.x);                                   // 0 in the middle, 1 at the edge
   float b = 1 - sqrt(1 - t * t);                                       // round lens profile: steep right at the edge
   float2 off = n * b * opt.y / sz;
-  float4 col;
-  col.r = tex2D(s0, uv + off * (1 + opt.w)).r;
-  col.g = tex2D(s0, uv + off).g;
-  col.b = tex2D(s0, uv + off * (1 - opt.w)).b;
-  col.a = tex2D(s0, uv + off).a;
-  float lt = saturate(dot(n, float2(-0.7071, -0.7071))); float lb = saturate(dot(n, float2(0.7071, 0.7071)));
-  float lit = lt * lt + 0.6 * lb * lb;                             // diagonal light: glints gather on the corners
+  float2 at = uv + off; float2 fr = off * opt.w;                       // red bends a little more, blue a little less
+  float4 col = tex2D(s0, at);
+  col.r = tex2D(s0, at + fr).r;
+  col.b = tex2D(s0, at - fr).b;
+  col.rgb *= 1 - dim * col.g * saturate(d * -0.1);                     // tames bright parts (green = brightness), full from 10 DIPs in
+  float l = dot(n, float2(-0.7071, -0.7071)); 
+  float lit = l * (0.8 * l + 0.2 * abs(l));                        // diagonal light: full on the top left, 0.6 on the bottom right
   col.rgb = col.rgb + pow(t, 8) * lit * opt.z * col.a;
   return col;
 }";
@@ -537,7 +633,9 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
   public static readonly DependencyProperty InputProperty = RegisterPixelShaderSamplerProperty("Input", typeof(GlassFx), 0);
   public static readonly DependencyProperty GeoProperty = DependencyProperty.Register("Geo", typeof(Point4D), typeof(GlassFx), new UIPropertyMetadata(new Point4D(100, 100, 0, 20), PixelShaderConstantCallback(0)));
   public static readonly DependencyProperty OptProperty = DependencyProperty.Register("Opt", typeof(Point4D), typeof(GlassFx), new UIPropertyMetadata(new Point4D(28, 34, 0.9, 0.25), PixelShaderConstantCallback(1)));
-  public GlassFx() { PixelShader = Load(); UpdateShaderValue(InputProperty); UpdateShaderValue(GeoProperty); UpdateShaderValue(OptProperty); }
+  public static readonly DependencyProperty DimProperty = DependencyProperty.Register("Dim", typeof(double), typeof(GlassFx), new UIPropertyMetadata(0.0, PixelShaderConstantCallback(2)));
+  public GlassFx() { PixelShader = Load(); UpdateShaderValue(InputProperty); UpdateShaderValue(GeoProperty); UpdateShaderValue(OptProperty); UpdateShaderValue(DimProperty); }
+  public double Dim { get { return (double)GetValue(DimProperty); } set { SetValue(DimProperty, value); } }
   public Brush Input { get { return (Brush)GetValue(InputProperty); } set { SetValue(InputProperty, value); } }
   public Point4D Geo { get { return (Point4D)GetValue(GeoProperty); } set { SetValue(GeoProperty, value); } }
   public Point4D Opt { get { return (Point4D)GetValue(OptProperty); } set { SetValue(OptProperty, value); } }
@@ -545,6 +643,57 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
   public void SetGeo(double w, double h, double pad, double r) { Geo = new Point4D(w, h, pad, r); }
 }
 
+// Liquid Glass clock: the light on the bevelled digit edges, as a see-through picture laid over the frosted digits.
+// Worked out from each pixel's distance to the outline, on the CPU: it only changes with the time, font or size.
+public static class ClockBevel {
+  public static ImageSource Render(Geometry geo, double w, double h, double scale, double bevel) {
+    int W = (int)Math.Ceiling(w * scale), H = (int)Math.Ceiling(h * scale);
+    var dv = new DrawingVisual(); using (var dc = dv.RenderOpen()) dc.DrawGeometry(Brushes.White, null, geo);
+    var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(W, H, 96 * scale, 96 * scale, PixelFormats.Pbgra32); rtb.Render(dv);
+    var px = new byte[W * H * 4]; rtb.CopyPixels(px, W * 4, 0);
+    var d = new float[W * H]; for (int i = 0; i < d.Length; i++) d[i] = px[i * 4 + 3] > 127 ? 1e9f : 0;
+    Distance(d, W, H); for (int k = 0; k < 2; k++) Smooth(d, W, H);
+    float bw = (float)(bevel * scale), rim = (float)(0.9 * scale);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+      int i = y * W + x; float cov = px[i * 4 + 3] / 255f, white = 0, dark = 0;
+      if (cov > 0) {
+        float gx = d[y * W + Math.Min(x + 1, W - 1)] - d[y * W + Math.Max(x - 1, 0)], gy = d[Math.Min(y + 1, H - 1) * W + x] - d[Math.Max(y - 1, 0) * W + x];
+        float len = (float)Math.Sqrt(gx * gx + gy * gy), lit = len < 1e-4 ? 0 : (gx * 0.5f + gy * 0.866f) / len;   // 1 = edge faces the light (top left)
+        float t = Math.Max(0, 1 - d[i] / bw), line = (float)Math.Exp(-Math.Pow(d[i] / rim, 2));
+        white = t * t * 0.8f * Math.Max(0, lit) + line * (0.6f + 0.4f * Math.Abs(lit));
+        dark = t * t * 0.30f * Math.Max(0, -lit) + t * 0.05f;
+      }
+      white = Math.Min(1, white) * cov; dark = Math.Min(1, dark) * cov;
+      byte v = (byte)(white * 255), a = (byte)((white + dark * (1 - white)) * 255);   // white over dark, premultiplied
+      px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = v; px[i * 4 + 3] = a;
+    }
+    var bmp = System.Windows.Media.Imaging.BitmapSource.Create(W, H, 96 * scale, 96 * scale, PixelFormats.Pbgra32, null, px, W * 4); bmp.Freeze(); return bmp;
+  }
+  // exact distance to the nearest 0 (Felzenszwalb and Huttenlocher), columns then rows
+  static void Distance(float[] f, int W, int H) {
+    for (int x = 0; x < W; x++) Line(f, x, W, H);
+    for (int y = 0; y < H; y++) Line(f, y * W, 1, W);
+    for (int i = 0; i < f.Length; i++) f[i] = (float)Math.Sqrt(f[i]);
+  }
+  static void Line(float[] f, int start, int step, int n) {
+    var g = new double[n]; var v = new int[n]; var z = new double[n + 1]; int k = 0;
+    for (int q = 0; q < n; q++) g[q] = f[start + q * step];
+    z[0] = double.NegativeInfinity; z[1] = double.PositiveInfinity;
+    for (int q = 1; q < n; q++) {
+      double s; while ((s = (g[q] + (double)q * q - g[v[k]] - (double)v[k] * v[k]) / (2.0 * (q - v[k]))) <= z[k]) k--;
+      v[++k] = q; z[k] = s; z[k + 1] = double.PositiveInfinity;
+    }
+    k = 0; for (int q = 0; q < n; q++) { while (z[k + 1] < q) k++; f[start + q * step] = (float)((double)(q - v[k]) * (q - v[k]) + g[v[k]]); }
+  }
+  static void Smooth(float[] f, int W, int H) {
+    var s = (float[])f.Clone();
+    for (int y = 1; y < H - 1; y++) for (int x = 1; x < W - 1; x++) { int i = y * W + x;
+      f[i] = (s[i - W - 1] + s[i - W] + s[i - W + 1] + s[i - 1] + s[i] + s[i + 1] + s[i + W - 1] + s[i + W] + s[i + W + 1]) / 9; }
+  }
+}
+}
+
+// global namespace: lock.ps1 calls it as [PasswordKdf]
 public static class PasswordKdf {
   const int Iterations = 150000;
   public sealed class CheckResult {
@@ -600,6 +749,4 @@ public static class PasswordKdf {
   public static System.Threading.Tasks.Task<CheckResult> CheckAsync(string password, string stored) {
     return System.Threading.Tasks.Task.Run(() => Check(password, stored));
   }
-}
-
 }

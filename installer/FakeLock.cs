@@ -13,8 +13,8 @@ using System.Reflection;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("FakeLock")]
-[assembly: AssemblyProduct("FakeLock")]
+[assembly: AssemblyTitle("PlayIsland")]
+[assembly: AssemblyProduct("PlayIsland")]
 [assembly: AssemblyDescription("Mac-style lock screen and Dynamic Island for Windows")]
 [assembly: AssemblyVersion("1.0.0.0")]
 
@@ -47,9 +47,9 @@ static class Program
             if (!uninstall && installed != ver)
             {
                 if (installed == null && !quiet && MessageBox.Show(
-                        "Install FakeLock for this user?\n\nIt goes to " + Dir + " and needs no admin rights.\n\n" +
-                        "FakeLock is a cosmetic lock screen, not real security.",
-                        "FakeLock", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
+                        "Install PlayIsland for this user?\n\nIt goes to " + Dir + " and needs no admin rights.\n\n" +
+                        "PlayIsland is a cosmetic lock screen, not real security.",
+                        "PlayIsland", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
                     return 1;
                 bool wasRunning = StopLock();
                 Directory.CreateDirectory(Dir);
@@ -57,7 +57,8 @@ static class Program
                 string exe = Path.Combine(Dir, "FakeLock.exe");
                 if (!inDir) CopyRetry(self, exe);
                 File.WriteAllText(verFile, ver);
-                Sys.Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"), exe, "", Dir, "FakeLock settings");
+                Sys.Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PlayIsland.lnk"), exe, "", Dir, "PlayIsland settings");
+                File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FakeLock.lnk"));   // its name before 2.0
                 Register(exe, ver);
                 if (wasRunning) StartLock();   // update: bring the lock back on the new files
             }
@@ -66,12 +67,13 @@ static class Program
             if (!inDir && !uninstall) { Process.Start(Path.Combine(Dir, "FakeLock.exe")); return 0; }
             if (uninstall) { Sys.Root = Dir; Sys.Uninstall(); return 0; }
             Sys.Root = Dir;
+            try { Sys.MoveStartupToTask(); } catch (Exception e) { Sys.Log("moving Start with Windows to a logon task", e); }
             SettingsUi.Run(ver);
             return 0;
         }
         catch (Exception e)
         {
-            MessageBox.Show("FakeLock could not start:\n\n" + e.Message, "FakeLock", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("PlayIsland could not start:\n\n" + e.Message, "PlayIsland", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 2;
         }
     }
@@ -120,30 +122,34 @@ static class Program
                 if (cl.IndexOf(Dir, StringComparison.OrdinalIgnoreCase) < 0 || cl.IndexOf("lock.ps1", StringComparison.OrdinalIgnoreCase) < 0) continue;
                 try { Process.GetProcessById(Convert.ToInt32(p["ProcessId"])).Kill(); any = true; } catch (Exception e) { Sys.Log("stopping lock.ps1 before the update", e); }
             }
+        // a running program cannot be replaced
+        foreach (string n in new[] { "FakeLockR", "FaceHelper" }) foreach (var p in Process.GetProcessesByName(n)) using (p) try { p.Kill(); p.WaitForExit(3000); if (n == "FakeLockR") any = true; } catch (Exception e) { Sys.Log("stopping " + n + " before the update", e); }
         if (any) System.Threading.Thread.Sleep(500);
         return any;
     }
 
     static void StartLock()
     {
-        Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wscript.exe"),
-            "\"" + Path.Combine(Dir, "launcher.vbs") + "\"");
+        Process.Start(Path.Combine(Dir, "FakeLockR.exe"));
     }
 
     // Start with Windows. Starting the lock (wscript > PowerShell > WPF) takes seconds, so with
-    // "Show FakeLock at logon" on, the wallpaper covers the desktop at once until lock.ps1 signals it is drawn.
+    // "Show PlayIsland at logon" on, the wallpaper covers the desktop at once until lock.ps1 signals it is drawn.
     static void Logon()
     {
         string root = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         Func<string, string> p = n => Path.Combine(root, n);
+        if (File.Exists(p("FakeLockR.exe"))) { Process.Start(p("FakeLockR.exe"), "--logon"); return; }   // the Rust app draws the lock itself, at once
         Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wscript.exe"), "\"" + p("launcher.vbs") + "\"");
+        try { Sys.MoveStartupToTask(); } catch (Exception e) { Sys.Log("moving Start with Windows to a logon task", e); }   // once: then the task starts us
         string st = File.Exists(p("style.json")) ? File.ReadAllText(p("style.json")) : "";
         if (!System.Text.RegularExpressions.Regex.IsMatch(st, "\"logonLock\"\\s*:\\s*true") ||
             System.Text.RegularExpressions.Regex.IsMatch(st, "\"lockScreen\"\\s*:\\s*false")) return;   // same rule as lock.ps1
         using (var ready = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.ManualReset, @"Local\FakeLockCover"))
         {
-            // same pick as Get-WallpaperPath in lock.ps1
-            string img = new[] { p("wallpaper.jpg"), p("wallpaper-frame.jpg"),
+            // same pick as Resolve-WallpaperStill in lock.ps1: the video's frame only while the video is there
+            // (a frame left from an old video flashed up before the lock showed the desktop wallpaper)
+            string img = new[] { p("wallpaper.jpg"), File.Exists(p("wallpaper.mp4")) ? p("wallpaper-frame.jpg") : null,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper") }
                 .FirstOrDefault(File.Exists);
             var f = new CoverForm();
@@ -176,9 +182,9 @@ static class Program
     {
         using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FakeLock"))
         {
-            k.SetValue("DisplayName", "FakeLock");
+            k.SetValue("DisplayName", "PlayIsland");
             k.SetValue("DisplayVersion", ver);
-            k.SetValue("Publisher", "FakeLock");
+            k.SetValue("Publisher", "PlayIsland");
             k.SetValue("DisplayIcon", exe);
             k.SetValue("InstallLocation", Dir);
             k.SetValue("UninstallString", "\"" + exe + "\" /uninstall");

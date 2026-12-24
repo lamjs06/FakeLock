@@ -20,7 +20,7 @@ Run in Claude Code (this app):
 ```
 /vibe-security
 ```
-or just: `audit C:\Users\sonjl\FakeLock for security issues`
+or just: `audit %USERPROFILE%\FakeLock for security issues`
 
 No install step to run — it's a skill, loads on demand. Results for FakeLock are in the **Audit findings** section below.
 
@@ -36,7 +36,7 @@ MCP server that lets Claude drive a real Chromium: click, type, screenshot, read
 
 Use it on the promo site:
 ```
-cd C:\Users\sonjl\FakeLock\promo\app && npx remotion studio
+cd %USERPROFILE%\FakeLock\promo\app && npx remotion studio
 ```
 then ask Claude: `open the promo studio in playwright and screenshot it`.
 
@@ -50,7 +50,7 @@ Multi-agent black-box pentest skill. Needs a **web URL** and your authorization.
 
 Python deps were installed (`python-docx matplotlib requests httpx playwright pyyaml mmh3` …) plus Chromium. One extra, only needed when you first run it:
 ```powershell
-cd C:\Users\sonjl\.claude\skills\vibe-pentest
+cd %USERPROFILE%\.claude\skills\vibe-pentest
 python scripts/run_gospider.py --download-only
 ```
 

@@ -1,0 +1,17 @@
+[package]
+name = "glasstest"
+version = "0.1.0"
+edition = "2021"
+[workspace]
+[dependencies]
+liquid-rust = "=0.2.6"
+wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl", "std"] }
+pollster = "0.4"
+glam = "0.34"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# FakeLock's version for D3D11 and D2D, wgpu's version for D3D12: only handles go between them
+w11 = { package = "windows", version = "0.58", features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_ProcessStatus", "Win32_System_Threading", "Foundation_Numerics", "Win32_Media"] }
+w12 = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+[profile.release]
+opt-level = 3
+strip = true
