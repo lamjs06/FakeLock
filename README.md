@@ -7,7 +7,7 @@ Free. Open source.
 
 [![PlayIsland film: the island turns into the player, lyrics, files, an AI agent, earbuds, a timer and a login code, then the album cover becomes the glass lock screen](assets/film.webp)](https://github.com/lamjs06/FakeLock/releases/download/v2.0.0/PlayIsland-film.mp4)
 
-[**Download for Windows 11**](https://github.com/lamjs06/FakeLock/releases/latest) &nbsp;·&nbsp; [Watch with sound](https://github.com/lamjs06/FakeLock/releases/download/v2.0.0/PlayIsland-film.mp4) &nbsp;·&nbsp; [What is new](WHATS_NEW.md)
+[**Download for Windows 11**](https://github.com/lamjs06/FakeLock/releases/latest) &nbsp;·&nbsp; [Film with sound (mp4)](https://github.com/lamjs06/FakeLock/releases/download/v2.0.0/PlayIsland-film.mp4) &nbsp;·&nbsp; [What is new](https://github.com/lamjs06/FakeLock/releases/tag/v2.0.0)
 
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D6?logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-B7410E?logo=rust&logoColor=white)
@@ -120,6 +120,7 @@ PlayIsland goes online for these things only:
 - **Lyrics:** the title and artist of the song go to Better Lyrics, NetEase and LRCLIB.
 - **Weather and air quality:** the place you chose goes to Open-Meteo.
 - **Updates:** it asks GitHub for the latest release.
+- **Copilot limits:** if you use the GitHub command line tool `gh`, it asks GitHub for them when you open the AI agent page.
 - **Google Calendar and Discord controls:** only if you set them up.
 
 Something went wrong? Look in `log-rust.txt` in the same folder.
@@ -148,6 +149,9 @@ powershell -ExecutionPolicy Bypass -File .\installer\build.ps1
 ```
 
 The app is in `rust` (Direct2D for the island, wgpu for the glass), Settings and the installer are in `installer` (C#), and the face models are in `models`. Run the tests with `cargo test` in `rust`. The old PowerShell version 1.8 (`lock.ps1`) is still here as the way back.
+
+> [!WARNING]
+> Two old setup scripts of 1.8, `fix.ps1` and `autologon.ps1`, turn **off** the lock and the sign-in password of Windows itself. Version 2.0 does not need them.
 
 <details>
 <summary><b>Make the film</b></summary>
