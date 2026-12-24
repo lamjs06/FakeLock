@@ -1030,7 +1030,7 @@ partial class SettingsUi
                 using (var wc = new System.Net.WebClient())
                 {
                     wc.Headers.Add("User-Agent", "FakeLock-Updater"); wc.Encoding = Encoding.UTF8;
-                    var rel = json.Deserialize<Dictionary<string, object>>(wc.DownloadString("https://api.github.com/repos/lamjs06/FakeLock/releases/latest"));
+                    var rel = json.Deserialize<Dictionary<string, object>>(wc.DownloadString("https://api.github.com/repos/lamjs06/PlayIsland/releases/latest"));
                     tag = rel["tag_name"] as string; notes = rel.ContainsKey("body") ? rel["body"] as string ?? "" : "";
                     foreach (Dictionary<string, object> a in (System.Collections.ArrayList)rel["assets"])
                         if (string.Equals(a["name"] as string, "PlayIsland.exe", StringComparison.OrdinalIgnoreCase)) { url = a["browser_download_url"] as string; sha = a.ContainsKey("digest") ? a["digest"] as string : null; }
@@ -1087,7 +1087,7 @@ partial class SettingsUi
 
     void BuildAbout()
     {
-        const string repo = "https://github.com/lamjs06/FakeLock";
+        const string repo = "https://github.com/lamjs06/PlayIsland";
         var p = Page("about", 0xE946, "About", "About", "PlayIsland " + version);
         var c = Card(p, null);
         AddRow(c, "PlayIsland folder", Sys.Root, Btn("Open", () => Process.Start("explorer.exe", Sys.Root)), Icon(0xE8B7, "#0A84FF"));

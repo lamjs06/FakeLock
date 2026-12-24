@@ -65,7 +65,7 @@ const Film: React.FC<{ cut: Cut }> = ({ cut }) => {
     </AbsoluteFill>
   );
 };
-const Link: React.FC<{ y: number; size: number }> = ({ y, size }) => { const t = interpolate(useCurrentFrame(), [0, 36], [0, 1], { ...c, easing: OUT }); return <div style={{ position: "absolute", width: "100%", top: y, textAlign: "center", fontFamily: FONT, fontSize: size, fontWeight: 500, color: "#0066CC", opacity: t, translate: `0 ${(1 - t) * 14}px` }}>github.com/lamjs06/FakeLock</div>; };
+const Link: React.FC<{ y: number; size: number }> = ({ y, size }) => { const t = interpolate(useCurrentFrame(), [0, 36], [0, 1], { ...c, easing: OUT }); return <div style={{ position: "absolute", width: "100%", top: y, textAlign: "center", fontFamily: FONT, fontSize: size, fontWeight: 500, color: "#0066CC", opacity: t, translate: `0 ${(1 - t) * 14}px` }}>github.com/lamjs06/PlayIsland</div>; };
 
 // times inside `keys` are seconds of the lock take, all others are seconds of the film
 const D = { w: 1440, h: 810, r: 34 }, T = { w: 940, h: 900, r: 56 }, S = { w: 1000, h: 562.5, r: 28 }, PILL = { w: 331, h: 170, r: 85, x: 1920, y: 1080, v: 3840 };

@@ -64,7 +64,7 @@ const EndCardD: React.FC = () => {
           Install FakeLock
         </div>
         <div style={{ display: "flex", flexDirection: L.P ? "column" : "row", alignItems: "center", gap: L.P ? 26 : 50, marginTop: 10 }}>
-          {step("1", <span style={{ display: "flex", alignItems: "center", gap: 12 }}><svg width="36" height="36" viewBox="0 0 16 16"><path fill="#111" d={GH} /></svg><b>github.com/lamjs06/FakeLock</b></span>, 32)}
+          {step("1", <span style={{ display: "flex", alignItems: "center", gap: 12 }}><svg width="36" height="36" viewBox="0 0 16 16"><path fill="#111" d={GH} /></svg><b>github.com/lamjs06/PlayIsland</b></span>, 32)}
           {step("2", <span>Releases → <b>FakeLock.exe</b></span>, 40)}
           {step("3", <span>Run it. <b>Win + L.</b></span>, 48)}
         </div>
