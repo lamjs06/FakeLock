@@ -1,241 +1,178 @@
-# FakeLock
+<div align="center">
 
-**A Mac / iPhone-style lock screen and Dynamic-Island notch for Windows, written in PowerShell + WPF.**
+# PlayIsland
 
-![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
-![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white)
-![C#](https://img.shields.io/badge/C%23-.NET%20Framework-512BD4?logo=dotnet&logoColor=white)
-![WPF](https://img.shields.io/badge/UI-WPF%20%2F%20XAML-68217A)
-![ffmpeg](https://img.shields.io/badge/ffmpeg-required-007808?logo=ffmpeg&logoColor=white)
-![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+**A Dynamic Island and a liquid glass lock screen for Windows.**<br>
+Free. Open source.
 
+[![PlayIsland film: the island turns into the player, lyrics, files, an AI agent, earbuds, a timer and a login code, then the album cover becomes the glass lock screen](assets/film.webp)](https://github.com/lamjs06/FakeLock/releases/download/v2.0.0/PlayIsland-film.mp4)
 
-https://github.com/user-attachments/assets/de993089-9775-44c3-a72c-5a9eac85ed39
+[**Download for Windows 11**](https://github.com/lamjs06/FakeLock/releases/latest) &nbsp;·&nbsp; [Watch with sound](https://github.com/lamjs06/FakeLock/releases/download/v2.0.0/PlayIsland-film.mp4) &nbsp;·&nbsp; [What is new](WHATS_NEW.md)
 
+![Windows 11](https://img.shields.io/badge/Windows-11-0078D6?logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-B7410E?logo=rust&logoColor=white)
+![C#](https://img.shields.io/badge/C%23-512BD4?logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
 
-**Tech stack:** Windows PowerShell 5.1 · WPF / XAML · C# (compiled on first run with the built-in .NET Framework `csc.exe`) · YuNet + SFace face models (ONNX) on Windows ML · ffmpeg (webcam, screen recording, video wallpaper) · optional Remotion / React promo video in `promo/app`.
+</div>
 
 > [!WARNING]
-> FakeLock is a **cosmetic** lock screen, not real security. The password is stored as an unsalted SHA-256 hash in `password.txt`, Face ID is 2D with no liveness check (a photo can unlock it), and `Ctrl+Alt+Del` still works. The optional setup scripts (`fix.ps1`, `autologon.ps1`) turn **off** Windows' own lock and sign-in password. Only use them on a personal machine where that is acceptable.
+> **PlayIsland is for looks, not for security.** It does not replace the Windows sign-in. Face ID is a 2D check, so a photo of you may open it, and `Ctrl + Alt + Del` still works. Use it on your own PC, where that is fine.
 
-## 🍎 Built for WacOS
+PlayIsland was called FakeLock before version 2.0. The folder and some file names still say FakeLock, so an update keeps your password, face, pictures and settings.
 
-FakeLock was built on top of **[WacOS](https://github.com/renzyxx/WacOS)** by [@renzyxx](https://github.com/renzyxx), the macOS-style desktop for Windows (dock, menu bar, notch and more). WacOS gives you the Mac desktop; FakeLock adds the lock screen, Face ID and the live Dynamic-Island activities on top of WacOS's notch.
+## The island
 
-**If you like FakeLock, please go star and support [WacOS](https://github.com/renzyxx/WacOS) ⭐. It's the base this project grew from.**
+A small black pill at the top of your screen. It grows when something happens, shows the one thing that matters, and opens when you click it.
 
-FakeLock also runs without WacOS (it draws its own notch), but it was designed, tuned and tested alongside it. It's an independent, fan-made add-on, not an official WacOS project.
+### Your music
 
----
+Cover, controls and lyrics that follow the song. It works with the media players that Windows can control.
 
-## Overview
+![The music pill opens into the player, then the lyrics](assets/loop-island.webp)
 
-FakeLock replaces the look of the Windows lock screen with a macOS / iOS-style one: big clock, round avatar, frosted-glass password box and an animated "notch" at the top of the screen. It runs as one hidden PowerShell process that sleeps in the background and appears when you press **Win + L** or when the PC wakes from sleep.
+### Your AI, at work
 
-When unlocked, the same notch becomes a **Dynamic Island**: it springs open into small "live activity" pills for things happening on your PC — screen recording, music, volume, downloads, AI coding agents, earbuds and more. All motion uses tightly damped physics springs, and the app is tuned to keep CPU and RAM low.
+While Claude Code works, the pill shows its star and the tokens of the session. Open it to see the steps, the file it edits and the time. It says "Approve" or "Answer" when it needs you. Copilot works too. [Set it up](#connect-an-ai-agent).
 
-## Key Features
+![The AI agent page ticks off its steps](assets/loop-ai-agent.webp)
 
-### 1. Lock screen
-Full-screen lock with date and time, your name and avatar (or initials) and a frosted-glass password box. The wallpaper is your desktop wallpaper, `wallpaper.jpg`, or a live `wallpaper.mp4`.
+### Your time, your screen, your codes
 
-![Lock screen with clock, avatar and frosted password box](assets/lock-screen.png)
+Right-click the island for a timer. Press `Ctrl + Alt + R` to record the screen. When a notification brings a login code, one click copies it, and the island never shows the digits.
 
-### 2. Password unlock
-Type your password and it unlocks the moment it is correct — no Enter needed. The notch widens, a green tick draws and the padlock shackle springs open while the desktop fades in.
+![A timer is set and runs, a recording joins it, and a login code is copied](assets/loop-time.webp)
 
-![Password unlock animation with green tick and open padlock](assets/password-unlock.png)
+### Your buds
 
-### 3. Face ID (webcam)
-The notch opens into a card and scans with your webcam: a grey face turns into a spinning blue ball, then a green tick on a match. Press any key or click to open. A miss shakes a frowning face; typing the password after a miss teaches Face ID that look.
+Batteries and the sound mode of Galaxy Buds, on a glass slider. Tested with Buds4 Pro only. Redmi, Xiaomi and Soundcore buds are built in, but not tested yet.
 
-![Face ID scanning card in the notch](assets/face-id-scan.png)
+![The earbuds page with sound modes and batteries](assets/loop-buds.webp)
 
-### 4. Face ID setup
-An iPhone-style setup card with a mirrored live camera preview. Look straight ahead, then nod and turn your head (up, right, down, left); each direction lights one of the four blue arcs round your face. (The screenshot below shows the older tick ring.)
+### And the small things
 
-![Face ID setup card with live preview and progress ticks](assets/face-id-setup.png)
+- **Files:** keep files on the island for a moment, or send them with Quick Share.
+- **Clipboard:** your last six copies. Pin two of them, or turn a link into a QR code for your phone.
+- **Calls:** who is calling on WhatsApp or Discord, and how long you have talked.
+- **Meetings and reminders:** join a Meet, Zoom or Teams call in one click. Write `call mom 6pm` and it reminds you.
+- **System:** volume, brightness, battery, Wi-Fi, VPN, keyboard language, downloads and copies, apps that stopped responding, and dots for camera, microphone, screen and location use.
 
-### 5. Settings app
-Open **FakeLock** from the Start menu (or run `FakeLock.exe`) to change your name, profile picture, clock font, weight and colour, the password box style (Frosted / Clear / Dark) and your password; to set up, test or reset Face ID; and to switch each feature on or off (Face ID scan, live wallpaper, volume, now playing, earbuds, battery, Wi-Fi, progress, AI agents, notifications). Changes apply to the running FakeLock within a second. **Use FakeLock** switches it all off (Windows lock screen and Win + L come back) and on again, and **Updates** installs new releases from GitHub in one click.
+Several things at once? The newest is the pill, and the others wait beside it as small balls. You can turn features off in Settings.
 
-![FakeLock Settings app: Get started checklist](assets/settings-app.png)
+## The lock screen
 
-### 6. Screen recorder
-Press **Ctrl + Alt + R** to record the screen with ffmpeg (hardware NVENC encoding). The notch shows a red dot and timer; click it or press the shortcut again to stop. Videos are saved to `Videos\Recordings`.
+### Real liquid glass
 
-![Recording pill with red dot and timer in the notch](assets/screen-recording.png)
+The cards bend the wallpaper behind them, melt together when they come close, and fold into a stack. Use your desktop wallpaper, a picture of your own or a video.
 
-### 7. Now playing
-When music or video starts or changes track, the notch shows the cover art or player icon with animated bars.
+![Glass cards on the lock screen unfold and fold again](assets/loop-glass.webp)
 
-![Now playing pill in the notch](assets/now-playing.png)
+### It knows your face
 
-### 8. Volume and brightness
-Volume and brightness changes show an iOS-style bar that springs to the new level.
+Your webcam scans, a green tick draws, and the desktop opens. Or just type: the lock opens as soon as the password is right, without Enter.
 
-![Volume / brightness level pill](assets/volume-brightness.png)
+![Face ID: the face is scanned, a green tick, and the desktop opens](assets/loop-face-id.webp)
 
-### 9. File progress
-Copies, zips, extracts, browser downloads and Quick Share transfers show a green progress ring that fills as the job runs.
+## Install
 
-![Download / copy progress ring in the notch](assets/progress-ring.png)
+1. Download **PlayIsland.exe** from the [latest release](https://github.com/lamjs06/FakeLock/releases/latest).
+2. Open it. The file is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
+3. Follow the welcome tour. It sets up your password, Face ID and `Win + L`.
 
-### 10. AI agent status
-Shows when a CLI coding agent (e.g. Claude Code) is working, needs your approval, or is done — with a chime. **Ctrl + Alt + U** shows the latest usage (cost and context) reported by Claude Code's status line.
+No admin rights are needed. To update from 1.8, use **Updates** in Settings or run the new file. To remove it, use **Settings → Apps → Installed apps**.
 
-![AI agent working pill in the notch](assets/ai-agent-status.png)
+`FakeLock.exe` in the release is the same file. Version 1.8 looks for that name when it updates.
 
-### 11. Earbuds and devices
-Bluetooth earbuds show a turning earbuds image and a battery ring when they connect.
+### What you need
 
-![Earbuds connected with battery ring](assets/earbuds-battery.png)
+| | |
+|---|---|
+| **Windows 11** | Windows 10 was not tried |
+| **A graphics card** | For the glass. Without it the cards are plain, and everything else works |
+| **[ffmpeg](https://ffmpeg.org/)** | For Face ID, screen recording and video wallpapers. The tour can install it, or run `winget install Gyan.FFmpeg` |
+| **A webcam** | Only for Face ID |
 
-### 12. Notifications and more
-New notifications bud a small ball off the notch with the app's icon. Other pills: clipboard "Copied", keyboard language, Caps Lock, charging / low battery, Wi-Fi and VPN changes, Silent mode, power mode (Quiet / Balance / Performance), and a camera / microphone privacy dot.
+## Shortcuts
 
-> [!NOTE]
-> The **power mode** pill (Lenovo **Fn + Q**) and the automatic **charger GPU switching** (NVIDIA when plugged in, AMD on battery) have only been tested on a **Lenovo LOQ** laptop. They rely on Lenovo's own WMI events and on a laptop with both an AMD iGPU and an NVIDIA dGPU, so on other laptops they may not work, or may need changes.
+| Press | To |
+|---|---|
+| `Win + L` | Lock, after you let PlayIsland take it over |
+| `Ctrl + Alt + R` | Start and stop a screen recording, saved in `Videos\Recordings` |
+| `Ctrl + Alt + M` | Write a quick reminder |
+| `Ctrl + Alt + U` | See the AI agent page |
+| Right-click the island | Set a timer |
+| Scroll on the island | Change what the pill shows |
 
-![Notification ball beside the notch](assets/notification-ball.png)
+## Good to know
 
-![More notch activities: copied, language, battery, Wi-Fi](assets/notch-activities.png)
+- **Tested on one PC:** a Lenovo LOQ with Windows 11, 1920 × 1080 at 125 %. If something looks wrong on yours, please [open an issue](https://github.com/lamjs06/FakeLock/issues) with your Windows version, graphics card and screen scale.
+- **Lenovo only:** the power mode pill (`Fn + Q`) and the switch between the two graphics cards were made for the LOQ.
+- **Mouse battery:** tested with a Logitech G304 only.
+- **Glass on open pages** needs "Transparency effects" in Windows, and battery saver off. Without them the page is black, so text stays readable.
+- **Galaxy Buds app:** it uses the same Bluetooth channel, so only one of the two can control the buds at a time.
 
-### 13. Synced lyrics
-Turn on the lyrics button in the expanded player and the music pill shows the current line, rolling to the next one in time with the song. The pill grows to fit the line (up to a set width) and long lines scroll and fade under the visualizer. Lyrics come from Better Lyrics, NetEase and LRCLIB, in the song's own language, and are cached in `lyrics\`. The album cover replaces the app icon, and clicking it (or double-clicking the pill) opens the player app.
+## Your data
 
-![Lyrics rolling in the music pill](assets/lyrics-pill.png)
+Your password, face, clips and reminders stay on your PC, in `%LOCALAPPDATA%\FakeLock`. The password is a salted PBKDF2 hash. Pinned texts and reminders are encrypted for your Windows user. Other clips are never saved.
 
-### 14. Timer
-Right-click the notch to set a timer on an iPhone-style minute ruler (scroll or drag, with the picker's tick sound), then **Start Timer**. The pill shows a draining orange ring and the time left; hover for pause and cancel. When it ends, "Done" takes the centre and chimes until you stop it.
+PlayIsland goes online for these things only:
 
-![Timer setter: minute ruler, Start Timer and 15:00](assets/timer-setter.png)
+- **Lyrics:** the title and artist of the song go to Better Lyrics, NetEase and LRCLIB.
+- **Weather and air quality:** the place you chose goes to Open-Meteo.
+- **Updates:** it asks GitHub for the latest release.
+- **Google Calendar and Discord controls:** only if you set them up.
 
-![Running timer in the notch](assets/notch-timer.png)
+Something went wrong? Look in `log-rust.txt` in the same folder.
 
-![Expanded timer with pause and cancel](assets/timer-expanded.png)
+## Connect an AI agent
 
-### 15. Live activities on the lock screen
-Whatever is running (timer, music, Claude Code, downloads) shows as cards under the clock, newest first: a frosted player with cover, progress, controls and the current lyric, and solid cards for the timer and Claude. The buttons work without unlocking and typing still goes to the password box.
+Claude Code tells PlayIsland about each step through its hooks. Add this command to `~/.claude/settings.json` for `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification` and `Stop`:
 
-![Timer and Claude Code cards on the lock screen](assets/lock-live-activities.png)
+```text
+"C:/Users/YOU/AppData/Local/FakeLock/FakeLockR.exe" --hook claude
+```
 
-> Several activities at once: the newest one is the main pill and older ones ride beside it as balls; scroll on the notch to cycle through them.
+`YOU` is the name of your user folder.
 
----
+Set `statusLine` to the same program with `--statusline` to see your usage limits. For Copilot, use `--hook copilot <event>` in `~/.copilot/hooks/fakelock.json`.
 
-## Prerequisites
+## Build it yourself
 
-| Requirement | Why | Notes |
-|---|---|---|
-| Windows 10 or 11 | WPF, WinRT face detector | Tested on Windows 11, 1920x1080 at 125 % scaling, Lenovo LOQ only |
-| [WacOS](https://github.com/renzyxx/WacOS) | macOS-style desktop FakeLock is built for | Recommended; FakeLock still works without it |
-| Windows PowerShell 5.1 | Runs `lock.ps1` | Built into Windows. Not PowerShell 7 |
-| .NET Framework 4.x | Compiles the C# helpers on first run | Built into Windows |
-| [ffmpeg](https://ffmpeg.org/) on `PATH` | Face ID camera, screen recording, video wallpaper still | `winget install Gyan.FFmpeg` |
-| Webcam | Face ID | Optional |
-| NVIDIA GPU | Screen recorder uses `h264_nvenc` | Optional; only for recording |
-
-> **Tested hardware:** so far FakeLock has only been tested on one laptop, a **Lenovo LOQ** (AMD iGPU + NVIDIA dGPU). Other laptops should work for the core lock screen and notch, but the power-mode and GPU-switching features are Lenovo-specific. Reports from other machines are welcome in [Issues](https://github.com/lamjs06/FakeLock/issues).
-
-No `npm install` or `pip install` is needed for the app itself. (The optional promo video tools have their own dependencies — see [Promo video](#promo-video-optional).)
-
-## Installation
-
-### Easy way: FakeLock.exe
-
-1. Download **FakeLock.exe** from the [latest release](https://github.com/lamjs06/FakeLock/releases/latest).
-2. Double-click it. Windows SmartScreen may say *"Windows protected your PC"* because the exe is not signed: click **More info → Run anyway**.
-3. Click **OK** to install. It goes to `%LOCALAPPDATA%\FakeLock`, needs no admin rights, and adds **FakeLock** to the Start menu.
-4. The **Get started** page walks you through the rest: start FakeLock, set a password, install ffmpeg, set up Face ID, start with Windows and take over **Win + L**.
-
-Open **FakeLock** from the Start menu any time to change settings. Running a newer FakeLock.exe updates in place and keeps your password, Face ID and pictures. Remove it from **Settings → Apps → Installed apps**, or **About → Uninstall** in FakeLock.
-
-To build the exe yourself: `powershell -ExecutionPolicy Bypass -File .\installer\build.ps1` (writes `dist\FakeLock.exe`).
-
-### Manual way (from source)
-
-Run these in **PowerShell**:
+You need [Rust](https://rustup.rs/) with the MSVC build tools.
 
 ```powershell
-# 1. Clone the repo
 git clone https://github.com/lamjs06/FakeLock.git
 cd FakeLock
-
-# 2. Install ffmpeg (skip if `ffmpeg -version` already works)
-winget install --id Gyan.FFmpeg -e
-
-# 3. Copy the example config (reference only: FakeLock has no secrets and does not read .env)
-Copy-Item .env.example .env
-
-# 4. Set your lock password (stored as a hash in password.txt)
-powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\lock.ps1 -SetPassword
-
-# 5. Start FakeLock (it waits in the background; the first start compiles WinL.dll and FaceCam.dll)
-powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\lock.ps1
+powershell -ExecutionPolicy Bypass -File .\installer\build.ps1
+.\dist\PlayIsland.exe
 ```
 
-To start it hidden with no console window, double-click `launcher.vbs` instead of step 5.
+The app is in `rust` (Direct2D for the island, wgpu for the glass), Settings and the installer are in `installer` (C#), and the face models are in `models`. Run the tests with `cargo test` in `rust`. The old PowerShell version 1.8 (`lock.ps1`) is still here as the way back.
 
-### Optional: start at sign-in and take over Win + L
+<details>
+<summary><b>Make the film</b></summary>
 
-Windows reserves **Win + L** for its own lock. `fix.ps1` disables that (so FakeLock's keyboard hook gets the key) and adds a **FakeLock** scheduled task that runs `launcher.vbs` at sign-in. Run it in an **administrator** PowerShell:
+<br>
+
+The real island and lock code draws the film off screen, with a made-up song, name and numbers. Nothing is recorded from a screen. `promo/music3.py` makes the music, and [Remotion](https://www.remotion.dev/) puts it together. You also need ffmpeg and `pip install -r promo/requirements.txt`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\fix.ps1
+$env:PROMO_DIR = "$PWD\promo\out"; mkdir $env:PROMO_DIR
+python promo\wall.py $env:PROMO_DIR
+cd rust; cargo test --release promo_ -- --ignored --test-threads 1; cd ..
+python promo\music3.py $env:PROMO_DIR\wide.wav 72.5 8 44 52 60 66 "2.6 5.2 8.4 15.8 19 23.9 28.6 30.6 33 36.2 37.7 39.2 40.4 46.9 49.4 62.1"
+python promo\music3.py $env:PROMO_DIR\tall.wav 59 6 34 42 48 54 "2 4 6.4 12.6 15 18.8 22.4 24.4 26.2 27.7 29 30 36.6 38.8 50"
+cd promo\app; npm install
+npx remotion render Wide ..\final\PlayIsland-landscape.mp4 --public-dir $env:PROMO_DIR --color-space=bt709
+npx remotion render Tall ..\final\PlayIsland-portrait.mp4 --public-dir $env:PROMO_DIR --color-space=bt709
 ```
 
-`autologon.ps1` (also admin, optional) turns on automatic sign-in with a blank password: `.\autologon.ps1 -UserName 'Your Windows account name'`. Read the warning at the top before using either script.
+</details>
 
-## How It Works / Usage
+## Built for WacOS
 
-1. **Lock:** press **Win + L** (after turning on **Use Win + L for FakeLock** in Settings, or running `fix.ps1`) or wake the PC from sleep. FakeLock does not lock at sign-in.
-2. **Unlock with a password:** start typing. It unlocks as soon as the password matches.
-3. **Set up Face ID:** open FakeLock Settings → **Face ID → Set up**. Look straight at the camera, then slowly move your head up, right, down and left until the ring is full.
-   - Pick your webcam under **Face ID → Camera** in Settings.
-4. **Unlock with Face ID:** the scan starts when the lock appears. After the green tick, press any key or click. If it gives up, click the notch (or the hint) to scan again.
-5. **Settings:** open **FakeLock** from the Start menu. From source, build it with `installer\build.ps1` and run the `FakeLock.exe` it puts next to `lock.ps1`. Choices are saved to `style.json`. Put `avatar.jpg`, `wallpaper.jpg` or `wallpaper.mp4` next to `lock.ps1` to use your own pictures; `name.txt` holds the shown name.
-6. **Record the screen:** **Ctrl + Alt + R** to start and stop, or click the red pill to stop. A desktop shortcut to `record-toggle.vbs` also toggles recording.
-7. **Live activities:** nothing to do — pills appear on their own while unlocked. When several things run at once (e.g. music and a download), click the small side ball to swap which one sits in the notch. Click the pill itself to jump to the app behind it: an AI agent opens Claude (or its terminal), a download brings up its browser, Quick Share opens Quick Share.
-8. **AI agent status (optional):** FakeLock watches `agents\<name>.state` files containing `working`, `approval`, `input` or `done`. For Claude Code, add hooks to `~/.claude/settings.json` that write those words, replacing `C:/path/to/FakeLock` with your folder:
-
-   ```json
-   {
-     "hooks": {
-       "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "echo working > C:/path/to/FakeLock/agents/claude.state" }] }],
-       "Notification": [{ "matcher": "permission_prompt", "hooks": [{ "type": "command", "command": "echo approval > C:/path/to/FakeLock/agents/claude.state" }] }],
-       "Stop": [{ "hooks": [{ "type": "command", "command": "echo done > C:/path/to/FakeLock/agents/claude.state" }] }]
-     },
-     "statusLine": { "type": "command", "command": "bash C:/path/to/FakeLock/agents/claude-statusline.sh" }
-   }
-   ```
-
-   The status line script saves usage data for **Ctrl + Alt + U**.
-9. **Restart FakeLock:** end the `powershell.exe` process running `lock.ps1` (not while recording), then run `schtasks /run /tn FakeLock` or `launcher.vbs`.
-10. **Troubleshooting:** everything is logged to `log.txt` next to `lock.ps1`. Self-tests are listed in `.env.example`.
-
-### Files FakeLock creates (kept out of git)
-
-| File | Contents |
-|---|---|
-| `password.txt` | SHA-256 hash of your password |
-| `face.dat` | Your Face ID data |
-| `name.txt`, `style.json` | Shown name, Settings choices |
-| `log.txt` | Log |
-| `WinL.dll`, `FaceCam.dll` | Compiled helpers (rebuilt automatically when missing or when `winl.cs` / `facecam.cs` changes) |
-
-## Promo video (optional)
-
-`promo/app` is a [Remotion](https://www.remotion.dev/) project that builds the promo video from screen-recorded clips. The clips (`promo/app/public/*.mp4`) are not in the repo because of their size, so add your own recordings there first.
-
-```powershell
-cd promo/app
-npm install
-npm run dev
-```
-
-The Python helpers in `promo/` need `pip install -r promo/requirements.txt` and ffmpeg.
+PlayIsland was made on top of **[WacOS](https://github.com/renzyxreal/WacOS)** by [@renzyxreal](https://github.com/renzyxreal), the Mac-style desktop for Windows. It also runs without it. If you like PlayIsland, please give [WacOS](https://github.com/renzyxreal/WacOS) a star too: it is where this project began. PlayIsland is an independent fan project, not part of WacOS and not connected to Apple.
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)

@@ -29,6 +29,55 @@ if ($env:FAKELOCK_VIDEOTEST) {
   })
   $vtt.Start()
 }
+# self-test: FAKELOCK_PERFTEST=1 records locked-idle and unlock frame/CPU/memory baselines.
+if ($env:FAKELOCK_PERFTEST) {
+  Stop-Face; $faceOk = $false
+  $script:perfTick = 0
+  $script:perfGaps = New-Object System.Collections.Generic.List[double]
+  $script:perfLast = 0.0
+  $script:perfRender = [EventHandler]{
+    $now = $script:perfSw.Elapsed.TotalMilliseconds
+    if ($script:perfLast -gt 0) { $script:perfGaps.Add($now - $script:perfLast) }
+    $script:perfLast = $now
+  }
+  function Start-PerfSample([string]$phase) {
+    $script:perfPhase = $phase
+    $script:perfGaps.Clear(); $script:perfLast = 0.0
+    $script:perfSw = [Diagnostics.Stopwatch]::StartNew()
+    $script:perfCpuStart = (Get-Process -Id $PID).TotalProcessorTime
+  }
+  function Write-PerfSample {
+    $elapsed = [math]::Max(0.001, $script:perfSw.Elapsed.TotalSeconds)
+    $proc = Get-Process -Id $PID
+    $cpu = (($proc.TotalProcessorTime - $script:perfCpuStart).TotalSeconds / $elapsed) * 100
+    $gaps = @($script:perfGaps | Sort-Object)
+    $count = $gaps.Count
+    $fps = if ($count) { $count / $elapsed } else { 0.0 }
+    $p95 = if ($count) { [double]$gaps[[int][math]::Min($count - 1, [math]::Ceiling($count * 0.95) - 1)] } else { 0.0 }
+    $max = if ($count) { [double]$gaps[-1] } else { 0.0 }
+    $long = @($gaps | Where-Object { $_ -gt 33.3 }).Count
+    Write-Log ("perf-test: {0} intervals={1} seconds={2:N1} avg={3:N1}fps p95={4:N1}ms max={5:N1}ms gaps>33ms={6} cpu={7:N0}%of1core ram={8:N0}MB display={9}x{10} scale={11:N2}" -f `
+      $script:perfPhase, $count, $elapsed, $fps, $p95, $max, $long, $cpu, ($proc.WorkingSet64 / 1MB), $W, $H, $lkS)
+  }
+  Start-PerfSample 'locked-idle'
+  [Windows.Media.CompositionTarget]::add_Rendering($script:perfRender)
+  $script:perfTimer = New-Object Windows.Threading.DispatcherTimer
+  $script:perfTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+  $script:perfTimer.Add_Tick({
+    $script:perfTick++
+    if ($script:perfTick -eq 31) {
+      Write-PerfSample
+      Start-PerfSample 'unlock-transition'
+      Unlock
+    } elseif ($script:perfTick -eq 51) {
+      Write-PerfSample
+      [Windows.Media.CompositionTarget]::remove_Rendering($script:perfRender)
+      $script:perfTimer.Stop()
+      [Environment]::Exit(0)
+    }
+  })
+  $script:perfTimer.Start()
+}
 # self-test: FAKELOCK_TEST=1 plays the unlock once, logs the result and exits
 if ($env:FAKELOCK_TEST) {
   $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [TimeSpan]::FromSeconds(1.5)
@@ -897,6 +946,9 @@ if ($env:FAKELOCK_AIDONE) {
   @{ rate_limits = @{ five_hour = @{ used_percentage = 42; resets_at = [DateTimeOffset]::Now.AddHours(2).ToUnixTimeSeconds() }
                       seven_day = @{ used_percentage = 81; resets_at = [DateTimeOffset]::Now.AddDays(3).ToUnixTimeSeconds() } } } |
     ConvertTo-Json -Depth 4 | Set-Content (Join-Path $agentDir 'claude-usage.json')
+  # Copilot CLI and Antigravity snapshots, as agentsgent-usage.ps1 writes them (for the Ctrl+Alt+U all-agents pill)
+  Set-Content (Join-Path $agentDir 'copilot-usage.json') "{`"rows`":[{`"label`":`"Premium`",`"left`":51.9,`"resets_at`":$([DateTimeOffset]::Now.AddDays(23).ToUnixTimeSeconds())}]}"
+  Set-Content (Join-Path $agentDir 'antigravity-usage.json') '{"rows":[{"label":"Gemini 3 P…","left":80,"note":"Refreshes in 4h"},{"label":"Claude Son…","left":8,"note":"Refreshes in 2h"}]}'
   function Save-AD($name) {
     $rtb = New-Object Windows.Media.Imaging.RenderTargetBitmap ([int]$actWin.ActualWidth), ([int]$actWin.ActualHeight), 96, 96, 'Pbgra32'
     $dv = New-Object Windows.Media.DrawingVisual; $dc = $dv.RenderOpen(); $dc.DrawRectangle((New-Brush '#2A6F7A'), $null, (New-Object Windows.Rect 0, 0, $actWin.ActualWidth, $actWin.ActualHeight))
@@ -946,6 +998,8 @@ if ($env:FAKELOCK_AIDONE) {
         368 { Say 'usage closes, Done back' ($k -eq 'ai-done-claude') "kind=$k" }
         372 { Show-Media $null }
         382 { Save-AD '7-media-compact'; Say 'compact media is narrow' ([math]::Abs($actPill.ActualWidth - $cmpW) -lt 2) "w=$([int]$actPill.ActualWidth)" }
+        384 { Show-AgentUsage }   # Ctrl+Alt+U
+        392 { Save-AD '7b-usage-all'; Say 'usage shows every agent' ($k -eq 'ai-usage' -and $script:usSecs.Count -eq 3 -and $script:usRows.Count -eq 5) "kind=$k secs=$($script:usSecs.Count) rows=$($script:usRows.Count)" }
         395 { Show-AgentDone 'claude' }
         400 { Write-Log 'aidone: lock-start'; Show-Lock }
         520 { Write-Log 'aidone: lock-end'; Unlock }
@@ -965,7 +1019,7 @@ if ($env:FAKELOCK_MUSICTEST) {
   $dc.DrawRectangle($lg, $null, (New-Object Windows.Rect 0, 0, 256, 256))
   $dc.DrawEllipse((New-Brush '#EEFFFFFF'), $null, (New-Object Windows.Point 128, 128), 16, 16); $dc.Close()
   $script:mtCvr = New-Object Windows.Media.Imaging.RenderTargetBitmap 256, 256, 96, 96, ([Windows.Media.PixelFormats]::Pbgra32); $script:mtCvr.Render($dv); $script:mtCvr.Freeze()
-  $script:mtN = 0; $script:mtCap = $null; $script:mtShots = New-Object System.Collections.Generic.List[object]; $script:mtSw = [Diagnostics.Stopwatch]::StartNew()
+  $script:mtN = 0; $script:mtCap = $null; $script:mtShots = New-Object System.Collections.Generic.List[object]; $script:mtSw = [Diagnostics.Stopwatch]::StartNew(); $script:musicTestFailed = $false
   [Windows.Media.CompositionTarget]::add_Rendering([EventHandler]{ if ($script:mtCap) { $c = $win.Content; $s = 0.3
     $rtb = New-Object Windows.Media.Imaging.RenderTargetBitmap ([int]($c.ActualWidth * $s)), ([int]($c.ActualHeight * $s)), (96 * $s), (96 * $s), ([Windows.Media.PixelFormats]::Pbgra32)
     $rtb.Render($c); $rtb.Freeze(); $script:mtShots.Add(@($script:mtCap, ($script:mtSw.ElapsedMilliseconds - $script:mtAt), $rtb)) } })
@@ -974,8 +1028,8 @@ if ($env:FAKELOCK_MUSICTEST) {
     $cap = { param($s) $script:mtAt = $script:mtSw.ElapsedMilliseconds; $script:mtCap = $s }
     try {
       switch ($script:mtN) {
-        5 { $script:lyOn = $true; $script:mdCover = $script:mtCvr; $script:mdIcon = $script:mtCvr; $script:mdTitle = 'Midnight Drive'; $script:mdArtist = 'Neon Coast'
-            $script:mdEnd = 215; $script:mdPos = 41; $script:mdPosAt = Get-Date; $script:mdPlaying = $true
+        5 { $script:lyOn = $true; $script:media.Cover = $script:mtCvr; $script:media.Icon = $script:mtCvr; $script:media.Title = 'Midnight Drive'; $script:media.Artist = 'Neon Coast'
+            $script:media.End = 215; $script:media.Pos = 41; $script:media.PosAt = Get-Date; $script:media.Playing = $true
             $script:lyLines = ConvertFrom-Lrc "[00:00.50]First line here`n[00:40.00]Second line now`n[00:44.00]Third line`n[01:00.00]"; Refresh-Ongoing }
         25 { Write-Log "music-test: card=$([bool]$script:lkUi.media)"; & $cap 'a-open'; Set-MusicMode 1 }
         35 { & $cap 'b-lyrics'; Set-MusicMode 2 }
@@ -985,7 +1039,21 @@ if ($env:FAKELOCK_MUSICTEST) {
         75 { $script:mtCap = $null; Write-Log "music-test: cover thumb opacity=$($script:lkUi.media.CV.Opacity) music=$((& $f Music).Visibility) shots=$($script:mtShots.Count)"
              foreach ($x in $script:mtShots) { $enc = New-Object Windows.Media.Imaging.PngBitmapEncoder; $enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($x[2]))
                $fs = [IO.File]::Create((Join-Path $env:FAKELOCK_MUSICTEST ('{0}-{1:D4}.png' -f $x[0], [int]$x[1]))); $enc.Save($fs); $fs.Close() }
-             Write-Log 'music-test: end'; [Environment]::Exit(0) }
+             $restored = -not $script:muActOff -and [math]::Abs([double]$actWin.Opacity - 1) -lt 0.001
+             Write-Log $(if ($restored) { 'music-test: PASS activity restored after returning to lock screen' } else { 'music-test: FAIL activity opacity after returning to lock screen' })
+             if (-not $restored) { $script:musicTestFailed = $true } }
+        80 { $script:media.Title = 'Midnight Drive'; $script:media.Artist = 'Neon Coast'; $script:media.Playing = $true; $script:media.Icon = $script:mtCvr
+             Sync-LkCards -Intro; Set-MusicMode 1 }
+        84 { $script:media.Title = $null; $script:media.Playing = $false; Sync-LkCards -Intro }
+        92 { $restored = $script:muMode -eq 0 -and -not $script:muActOff -and [math]::Abs([double]$actWin.Opacity - 1) -lt 0.001
+             Write-Log $(if ($restored) { 'music-test: PASS activity restored after media stops' } else { "music-test: FAIL activity opacity after media stops (mode=$script:muMode off=$script:muActOff opacity=$($actWin.Opacity))" })
+             if (-not $restored) { $script:musicTestFailed = $true }
+             $script:media.Title = 'Midnight Drive'; $script:media.Artist = 'Neon Coast'; $script:media.Playing = $true; $script:media.Icon = $script:mtCvr
+             Sync-LkCards -Intro; Set-MusicMode 1; Unlock
+             $restored = -not $script:muActOff -and [math]::Abs([double]$actWin.Opacity - 1) -lt 0.001
+             Write-Log $(if ($restored) { 'music-test: PASS activity restored on unlock' } else { 'music-test: FAIL activity opacity on unlock' })
+             if (-not $restored) { $script:musicTestFailed = $true }
+             Write-Log 'music-test: end'; [Environment]::Exit([int]$script:musicTestFailed) }
       }
     } catch { Write-Log "music-test error at $($script:mtN): $_" }
   })

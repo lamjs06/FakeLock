@@ -4,10 +4,14 @@
 !.env.example
 
 # ---- Personal data FakeLock writes next to lock.ps1 (never publish) ----
-# password.txt = SHA256 of your lock password (unsalted, can be brute-forced)
+# password.txt = salted PBKDF2 hash (legacy SHA-256 is upgraded after successful login)
 # face.dat     = your saved Face ID data (biometric)
 password.txt
 face.dat
+# kept.dat     = your pinned texts and reminders
+kept.dat
+kept.bad
+kept.tmp
 name.txt
 avatar.jpg
 log.txt
@@ -89,3 +93,8 @@ installer/obj/
 FakeLock.exe
 log.old.txt
 .desloppify/
+
+# design references (large, third-party recordings)
+references/
+# Rust build output
+rust/target/

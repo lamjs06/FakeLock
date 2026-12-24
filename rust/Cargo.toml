@@ -1,0 +1,40 @@
+[package]
+name = "fakelock"
+version = "2.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# same version as WacOS, so a later private merge shares one copy
+windows = { version = "0.58", features = [
+  "implement", "Foundation", "Foundation_Collections", "Foundation_Numerics", "Media_Control", "Storage", "Storage_Streams", "System_UserProfile",
+  "UI_Composition", "UI_Composition_Desktop", "System", "Win32_System_WinRT", "Win32_System_WinRT_Composition", "UI_Notifications", "UI_Notifications_Management", "ApplicationModel", "Win32_Foundation",
+  "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading",
+  "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Performance",
+  "Win32_System_SystemInformation", "Win32_System_Shutdown", "Win32_Security", "Win32_Security_Cryptography", "Win32_Globalization", "Win32_System_Time", "Win32_System_Memory", "Win32_System_StationsAndDesktops", "Win32_System_DataExchange", "Win32_System_RemoteDesktop", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_Devices_Bluetooth", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi", "Win32_Networking_WinSock", "Win32_System_Recovery", "Win32_System_Wmi", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input_Ime", "Win32_System_Console", "Devices_Enumeration", "Networking_Connectivity", "Devices_Bluetooth", "Devices_Bluetooth_Rfcomm", "Foundation_Collections", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_IO",
+  "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Variant", "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.58"
+serde_json = { version = "1", features = ["preserve_order"] }
+ureq = "2"
+# the glass of the lock screen; w12 is the version of `windows` that wgpu uses.
+# Cargo.lock makes gpu-allocator use that one too; if an update moves it back to 0.58, wgpu-hal does not compile
+liquid-rust = "=0.2.6"
+wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl", "std"] }
+w12 = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi"] }
+pollster = "0.4"
+qrcodegen = "1.8.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 8
+strip = true
+
+# no debug info: much faster test builds
+[profile.dev]
+debug = 0
+incremental = true
