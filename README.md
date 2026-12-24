@@ -5,9 +5,9 @@
 **A Dynamic Island and a liquid glass lock screen for Windows.**<br>
 Free. Open source.
 
-[![PlayIsland film: the island turns into the player, lyrics, files, an AI agent, earbuds, a timer and a login code, then the album cover becomes the glass lock screen](assets/film.webp)](https://github.com/lamjs06/PlayIsland/releases/download/v2.0.0/PlayIsland-film.mp4)
+![PlayIsland film: the island turns into the player, lyrics, files, an AI agent, earbuds, a timer and a login code, then the album cover becomes the glass lock screen](assets/film.webp)
 
-[**Download for Windows 11**](https://github.com/lamjs06/PlayIsland/releases/latest) &nbsp;·&nbsp; [Film with sound (mp4)](https://github.com/lamjs06/PlayIsland/releases/download/v2.0.0/PlayIsland-film.mp4) &nbsp;·&nbsp; [What is new](https://github.com/lamjs06/PlayIsland/releases/tag/v2.0.0)
+[**Download for Windows 11**](https://github.com/lamjs06/PlayIsland/releases/latest) &nbsp;·&nbsp; [What is new](https://github.com/lamjs06/PlayIsland/releases/tag/v2.0.0)
 
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D6?logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-B7410E?logo=rust&logoColor=white)
