@@ -5,9 +5,9 @@
 **A Dynamic Island and a liquid glass lock screen for Windows.**<br>
 Free. Open source.
 
-[![PlayIsland film: the island turns into the player, lyrics, files, an AI agent, earbuds, a timer and a login code, then the album cover becomes the glass lock screen](assets/film.webp)](https://github.com/lamjs06/FakeLock/releases/download/v2.0.0/PlayIsland-film.mp4)
+[![PlayIsland film: the island turns into the player, lyrics, files, an AI agent, earbuds, a timer and a login code, then the album cover becomes the glass lock screen](assets/film.webp)](https://github.com/lamjs06/PlayIsland/releases/download/v2.0.0/PlayIsland-film.mp4)
 
-[**Download for Windows 11**](https://github.com/lamjs06/FakeLock/releases/latest) &nbsp;·&nbsp; [Film with sound (mp4)](https://github.com/lamjs06/FakeLock/releases/download/v2.0.0/PlayIsland-film.mp4) &nbsp;·&nbsp; [What is new](https://github.com/lamjs06/FakeLock/releases/tag/v2.0.0)
+[**Download for Windows 11**](https://github.com/lamjs06/PlayIsland/releases/latest) &nbsp;·&nbsp; [Film with sound (mp4)](https://github.com/lamjs06/PlayIsland/releases/download/v2.0.0/PlayIsland-film.mp4) &nbsp;·&nbsp; [What is new](https://github.com/lamjs06/PlayIsland/releases/tag/v2.0.0)
 
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D6?logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-B7410E?logo=rust&logoColor=white)
@@ -75,7 +75,7 @@ Your webcam scans, a green tick draws, and the desktop opens. Or just type: the 
 
 ## Install
 
-1. Download **PlayIsland.exe** from the [latest release](https://github.com/lamjs06/FakeLock/releases/latest).
+1. Download **PlayIsland.exe** from the [latest release](https://github.com/lamjs06/PlayIsland/releases/latest).
 2. Open it. The file is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 3. Follow the welcome tour. It sets up your password, Face ID and `Win + L`.
 
@@ -105,7 +105,7 @@ No admin rights are needed. To update from 1.8, use **Updates** in Settings or r
 
 ## Good to know
 
-- **Tested on one PC:** a Lenovo LOQ with Windows 11, 1920 × 1080 at 125 %. If something looks wrong on yours, please [open an issue](https://github.com/lamjs06/FakeLock/issues) with your Windows version, graphics card and screen scale.
+- **Tested on one PC:** a Lenovo LOQ with Windows 11, 1920 × 1080 at 125 %. If something looks wrong on yours, please [open an issue](https://github.com/lamjs06/PlayIsland/issues) with your Windows version, graphics card and screen scale.
 - **Lenovo only:** the power mode pill (`Fn + Q`) and the switch between the two graphics cards were made for the LOQ.
 - **Mouse battery:** tested with a Logitech G304 only.
 - **Glass on open pages** needs "Transparency effects" in Windows, and battery saver off. Without them the page is black, so text stays readable.
@@ -142,8 +142,8 @@ Set `statusLine` to the same program with `--statusline` to see your usage limit
 You need [Rust](https://rustup.rs/) with the MSVC build tools.
 
 ```powershell
-git clone https://github.com/lamjs06/FakeLock.git
-cd FakeLock
+git clone https://github.com/lamjs06/PlayIsland.git
+cd PlayIsland
 powershell -ExecutionPolicy Bypass -File .\installer\build.ps1
 .\dist\PlayIsland.exe
 ```

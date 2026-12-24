@@ -16,7 +16,7 @@ Everything is drawn off screen by the real app code with a made-up song, name an
 ## Post on TikTok
 1. Upload `PlayIsland-portrait.mp4`. Pick the first frame as the cover: it says "This is Windows."
 2. Caption: I built a Dynamic Island and a liquid glass lock screen for Windows. Free on GitHub: PlayIsland. Made alongside WacOS by @renzyxreal. #windows11 #dynamicisland #desksetup #opensource
-3. Pinned comment: Free download: github.com/lamjs06/FakeLock. It is a lock screen for looks, not for security. Which feature should I show next?
+3. Pinned comment: Free download: github.com/lamjs06/PlayIsland. It is a lock screen for looks, not for security. Which feature should I show next?
 4. Post after the 2.0 release is public, because the link must lead to the new version.
 
 Other first lines to test later (change the first of the `lines` in `promo/app/src/Promo2.tsx`): "My Windows PC thinks it is a Mac." or "I gave Windows a Dynamic Island."
