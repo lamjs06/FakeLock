@@ -113,7 +113,8 @@ fn walk(p: &Path, most: usize) -> (u64, Vec<PathBuf>) {
 }
 /// the programs that run from `p` or hold one of its files. Services, Explorer and parts of Windows are left out: nobody may end those here
 fn running(p: &Path, files: &[PathBuf]) -> Vec<Run> { unsafe {
-    let me = GetCurrentProcessId(); let mut out: Vec<Run> = vec![]; let mut add = |pid: u32, when: u64, any: bool| { if pid == me || pid < 8 || out.iter().any(|r| r.pid == pid) { return; } let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return }; let b = born(h); if let Some(f) = image(h) { if (when == 0 || when == b) && (any || norm(&f).map_or(false, |f| f.starts_with(p))) { out.push(Run { pid, born: b, name: crate::needs::program(&f.to_string_lossy()) }); } } let _ = CloseHandle(h); };
+    // services run in a session of their own, or do not say which. Windows starts them again when they are ended
+    let me = GetCurrentProcessId(); let session = |pid: u32| { let mut s = 0; windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s).ok().map(|_| s) }; let mine = session(me); let mut out: Vec<Run> = vec![]; let mut add = |pid: u32, when: u64, any: bool| { if pid == me || pid < 8 || session(pid) != mine || out.iter().any(|r| r.pid == pid) { return; } let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return }; let b = born(h); if let Some(f) = image(h) { if (when == 0 || when == b) && (any || norm(&f).map_or(false, |f| f.starts_with(p))) { out.push(Run { pid, born: b, name: crate::needs::program(&f.to_string_lossy()) }); } } let _ = CloseHandle(h); };
     for (pid, ..) in crate::sys::processes() { add(pid, 0, false); }
     let (mut s, mut key) = (0, [0u16; CCH_RM_SESSION_KEY as usize + 1]); if RmStartSession(&mut s, 0, PWSTR(key.as_mut_ptr())).is_ok() {
         let w: Vec<HSTRING> = files.iter().map(|f| HSTRING::from(f.as_path())).collect(); let w: Vec<PCWSTR> = w.iter().map(|f| PCWSTR(f.as_ptr())).collect(); let (mut need, mut n, mut why, mut v) = (0, 64, 0, vec![RM_PROCESS_INFO::default(); 64]);
@@ -278,6 +279,11 @@ mod tests {
         let (a, b) = (d.join("small.bin"), d.join("large.bin")); std::fs::write(&a, "x").unwrap(); let f = std::fs::File::create(&b).unwrap(); let sparse = hidden(std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&b)).output().map_or(false, |o| o.status.success()); let large = sparse && f.set_len(15 << 40).is_ok(); drop(f);
         let (one, two) = (find(&a), find(&b)); let room = bin_room(&d); std::fs::remove_dir_all(&d).unwrap(); assert!(large, "the large file could not be made"); assert!(one.is_ok(), "{one:?}"); assert_eq!(two, Err(NO_BIN)); assert!(room.map_or(false, |r| r > 1 << 30), "{room:?}"); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
     } }
+    /// svchost runs as a service and, since Windows 10, also for the user: none of the services may be offered
+    #[test] fn services_are_left_out() {
+        let sys = norm(&known(&FOLDERID_System).unwrap()).unwrap(); let all = crate::sys::processes(); let session = |pid: u32| unsafe { let mut s = 0; windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s).ok().map(|_| s) };
+        let mine = session(std::process::id()); let run = running(&sys, &[]); assert!(run.iter().all(|r| session(r.pid).map_or(true, |s| Some(s) == mine)), "{run:?}"); if mine.map_or(false, |m| m != 0) { assert!(all.iter().any(|p| p.2.eq_ignore_ascii_case("svchost.exe") && session(p.0) != mine && !run.iter().any(|r| r.pid == p.0))); }
+    }
     #[test] fn words() { let r = |n: &str| Run { name: n.into(), ..Default::default() }; assert_eq!(names(&[r("A"), r("A")]), "A"); assert_eq!(names(&[r("A"), r("B"), r("C"), r("D")]), "A, B and 2 more"); assert_eq!([size(10), size(5 << 20), size(1_310_000_000)], ["1 KB", "5 MB", "1.22 GB"]); }
     /// what this PC has: cargo test installed -- --ignored --nocapture
     #[test] #[ignore] fn installed() { let g = Guard::new(); let l = apps(); let ok = |p: &Path| !g.stays(p); for a in &l { let h = homes(a, &ok); println!("{:<44} homes {}", crate::needs::short(&a.name, 42), h.len()); } println!("{} apps", l.len()); }
