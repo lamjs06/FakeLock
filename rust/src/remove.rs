@@ -93,11 +93,11 @@ fn apps() -> Vec<App> { unsafe {
             let mut n = [0u16; 512]; let mut l = 512; if RegEnumKeyExW(k, i, PWSTR(n.as_mut_ptr()), &mut l, None, PWSTR::null(), None, None).is_err() { break; } let id = String::from_utf16_lossy(&n[..l as usize]); let sub = HSTRING::from(&id);
             let (mut hide, mut z) = (0u32, 4u32); let _ = RegGetValueW(k, &sub, w!("SystemComponent"), RRF_RT_REG_DWORD, None, Some(&mut hide as *mut u32 as _), Some(&mut z)); if hide == 1 || text(k, &sub, w!("ParentKeyName")).is_some() { continue; }
             let Some(name) = text(k, &sub, w!("DisplayName")) else { continue }; let path = |s: String| Some(s.trim_matches('"').trim_end_matches('\\').to_string()).filter(|s| s.len() > 3).map(PathBuf::from);
-            let icon = text(k, &sub, w!("DisplayIcon")).and_then(|s| path(s.rsplit_once(',').filter(|(_, n)| n.trim().trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())).map_or(s.clone(), |(a, _)| a.to_string()))); let dir = text(k, &sub, w!("InstallLocation")).and_then(path); let cmd = beside(text(k, &sub, w!("UninstallString")).unwrap_or_default(), dir.as_deref()); once(&mut out, App { name, dead: !works(&cmd), cmd, dir, icon, key: (user, view, id), also: vec![] });
+            let icon = text(k, &sub, w!("DisplayIcon")).and_then(|s| path(s.rsplit_once(',').filter(|(_, n)| n.trim().trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())).map_or(s.clone(), |(a, _)| a.to_string()))); let dir = text(k, &sub, w!("InstallLocation")).and_then(path); let v = [w!("UninstallString"), w!("QuietUninstallString")].map(|n| beside(text(k, &sub, n).unwrap_or_default(), dir.as_deref())); let cmd = v.iter().find(|c| works(c)).unwrap_or(&v[0]).clone(); /* some have only the quiet one */ once(&mut out, App { name, dead: !works(&cmd), cmd, dir, icon, key: (user, view, id), also: vec![] });
         } let _ = RegCloseKey(k);
     } out
 } }
-fn there(a: &App) -> bool { unsafe { let Some(k) = list(a.key.0, a.key.1) else { return false }; let on = text(k, &HSTRING::from(&a.key.2), w!("UninstallString")).is_some(); let _ = RegCloseKey(k); on } }
+fn there(a: &App) -> bool { unsafe { let Some(k) = list(a.key.0, a.key.1) else { return false }; let on = text(k, &HSTRING::from(&a.key.2), w!("DisplayName")).is_some(); let _ = RegCloseKey(k); on } }
 /// the folders an app lives in, by what it says itself. `ok`: a folder that can belong to one app
 fn homes(a: &App, ok: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let own = command(&a.cmd).map(|c| PathBuf::from(c.0)).filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().to_lowercase().contains("unins")));
@@ -120,8 +120,11 @@ fn owner<'a>(list: &'a [App], p: Option<&Path>, name: &str, link: bool, ok: &dyn
 fn beside(cmd: String, dir: Option<&Path>) -> String { if let (false, Some(d), Some((f, a))) = (works(&cmd), dir, command(&cmd)) { let p = d.join(&f); if !f.contains(['\\', '/', ':']) && p.is_file() { return format!("\"{}\" {a}", p.display()); } } cmd }
 /// its uninstaller is there. Some folders were deleted by hand and only their entry is left
 fn works(cmd: &str) -> bool { command(cmd).map_or(false, |c| program(&c.0).is_some()) }
-/// the file that runs. A bare name, such as MsiExec.exe or winget, counts only in the folders of Windows for programs: Windows itself would look in the current folder too
+/// an address such as steam://uninstall/1
+fn address(s: &str) -> Option<&str> { s.split_once("://").map(|(k, _)| k).filter(|k| k.len() > 1 && k.starts_with(|c: char| c.is_ascii_alphabetic()) && k.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))) }
+/// the file that runs, or an address that a program on this PC takes. A bare name, such as MsiExec.exe or winget, counts only in the folders of Windows for programs: Windows itself would look in the current folder too
 fn program(f: &str) -> Option<PathBuf> {
+    if let Some(k) = address(f) { return unsafe { RegGetValueW(HKEY_CLASSES_ROOT, &HSTRING::from(k), w!("URL Protocol"), RRF_RT_ANY, None, None, None) }.is_ok().then(|| f.into()); }
     // the entries in WindowsApps are links that `exists` cannot follow
     let there = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok(); let p = PathBuf::from(f); if p.is_absolute() { return Some(p).filter(there); } if f.contains(['\\', '/', ':']) { return None; } let name = if f.to_ascii_lowercase().ends_with(".exe") { f.to_string() } else { format!("{f}.exe") }; let sys = known(&FOLDERID_System)?;
     [Some(sys.clone()), known(&FOLDERID_Windows), Some(sys.join(r"WindowsPowerShell\v1.0")), known(&FOLDERID_LocalAppData).map(|p| p.join(r"Microsoft\WindowsApps"))].into_iter().flatten().map(|d| d.join(&name)).find(there)
@@ -135,7 +138,7 @@ fn once(out: &mut Vec<App>, a: App) {
     match out.iter_mut().find(|o| words(&o.name) == words(&a.name) && key(o) == key(&a)) { Some(o) => { match (&o.dir, a.dir) { (Some(d), Some(b)) => if *d != b { o.also.push(b) }, (None, b) => o.dir = b, _ => {} } o.icon = o.icon.take().or(a.icon); } None => out.push(a) } }
 /// the program and its arguments out of an uninstall command, also where the quotes are missing. MsiExec /I would ask what to change, /X removes
 fn command(s: &str) -> Option<(String, String)> {
-    let s = expand(s); let s = s.trim(); let (f, a) = if let Some(r) = s.strip_prefix('"') { r.split_once('"')? } else { let l = s.to_ascii_lowercase(); let ends: Vec<usize> = l.match_indices(".exe").map(|(i, _)| i + 4).filter(|i| s[*i..].is_empty() || s[*i..].starts_with(' ')).collect(); let i = ends.iter().find(|i| Path::new(&s[..**i]).is_file()).or(ends.first()).copied().or(s.find(' '))?; s.split_at(i) };
+    let s = expand(s); let s = s.trim(); let (f, a) = if let Some(r) = s.strip_prefix('"') { r.split_once('"')? } else if address(s).is_some() { (s, "") } else { let l = s.to_ascii_lowercase(); let mut ends: Vec<usize> = [".exe", ".bat", ".cmd"].iter().flat_map(|e| l.match_indices(e)).map(|(i, _)| i + 4).filter(|i| s[*i..].is_empty() || s[*i..].starts_with(' ')).collect(); ends.sort(); let i = ends.iter().find(|i| Path::new(&s[..**i]).is_file()).or(ends.first()).copied().or(s.find(' '))?; s.split_at(i) };
     let a = a.trim(); let msi = f.to_ascii_lowercase().ends_with("msiexec.exe"); Some((f.to_string(), if msi && a.get(..2).map_or(false, |x| x.eq_ignore_ascii_case("/i")) { format!("/X{}", &a[2..]) } else { a.to_string() }))
 }
 /// where a shortcut points to
@@ -258,7 +261,7 @@ fn wait(root: Option<(u32, u64)>, near: &[PathBuf], quiet: Duration, there: impl
 pub fn go(i: Item, n: u32) { job("uninstall: go", n, move || take(i)); }
 fn take(i: Item) -> (Step, Option<Item>) { match &i.app {
     None => match find(&i.path) { Err(s) => (Step::No(s), None), Ok(k) if !k.run.is_empty() || k.app.is_some() => (Step::Ready, Some(k)), Ok(k) => match recycle(&k.path) { Ok(b) => { log("uninstall: a folder or file went to the Recycle Bin"); (Step::Moved(b), Some(k)) } Err(s) => (Step::No(s), None) } },
-    Some(a) => { let run = again(&i); if !run.is_empty() { return (Step::Ready, Some(Item { run, ..i })); } let Some((f, args)) = command(&a.cmd).and_then(|(f, a)| Some((program(&f)?, a))) else { return (Step::No("Windows knows no uninstaller for it"), None) }; let url = args.contains("://"); let home = HSTRING::from(known(&FOLDERID_System).unwrap_or_default().as_path()); /* not our folder, where it would look for its DLLs too, and not its own, which it has to delete */ let own = f.parent().map(|p| p.to_path_buf()); let (f, args) = (HSTRING::from(f.as_path()), HSTRING::from(args));
+    Some(a) => { let run = again(&i); if !run.is_empty() { return (Step::Ready, Some(Item { run, ..i })); } let Some((f, args)) = command(&a.cmd).and_then(|(f, a)| Some((program(&f)?, a))) else { return (Step::No("Windows knows no uninstaller for it"), None) }; let url = args.contains("://") || address(&f.to_string_lossy()).is_some(); let home = HSTRING::from(known(&FOLDERID_System).unwrap_or_default().as_path()); /* not our folder, where it would look for its DLLs too, and not its own, which it has to delete */ let own = f.parent().map(|p| p.to_path_buf()); let (f, args) = (HSTRING::from(f.as_path()), HSTRING::from(args));
         let mut e = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, lpFile: PCWSTR(f.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), lpDirectory: PCWSTR(home.as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
         if unsafe { ShellExecuteExW(&mut e) }.is_err() { return (Step::No("Its uninstaller did not start"), None); } log("uninstall: the uninstaller of an app was started");
         // an address such as steam://uninstall/1 goes to a program that runs already
@@ -329,7 +332,9 @@ mod tests {
     }
     #[test] fn commands() {
         let c = |s: &str| command(s).unwrap(); let e = |a: &str, b: &str| (a.to_string(), b.to_string());
-        assert_eq!(c(r#""C:\A b\unins000.exe" /S"#), e(r"C:\A b\unins000.exe", "/S")); assert_eq!(c("MsiExec.exe /I{12-3}"), e("MsiExec.exe", "/X{12-3}")); assert_eq!(c("MsiExec.exe /X{12-3}"), e("MsiExec.exe", "/X{12-3}")); assert_eq!(c(r"C:\No such\un.exe --a b.exe"), e(r"C:\No such\un.exe", "--a b.exe")); assert_eq!(command("nothing"), None); assert_eq!(c("winget uninstall --id a"), e("winget", "uninstall --id a")); assert!(!works(r"C:\No such\un.exe /S") && !works(r"%WINDIR%\no-such-program.exe"));
+        assert_eq!(c(r#""C:\A b\unins000.exe" /S"#), e(r"C:\A b\unins000.exe", "/S")); assert_eq!(c("MsiExec.exe /I{12-3}"), e("MsiExec.exe", "/X{12-3}")); assert_eq!(c("MsiExec.exe /X{12-3}"), e("MsiExec.exe", "/X{12-3}")); assert_eq!(c(r"C:\No such\un.exe --a b.exe"), e(r"C:\No such\un.exe", "--a b.exe")); assert_eq!(command("nothing"), None);
+        // addresses and scripts. http is on every PC
+        assert_eq!(c("steam://uninstall/431960"), e("steam://uninstall/431960", "")); assert_eq!(c(r#""steam://uninstall/1""#), e("steam://uninstall/1", "")); assert!(works("http://localhost/a.exe b") && !works("no-such-kind-of-address://a") && !works(r"C:\No such\a://b")); assert_eq!(c(r"C:\No such\un it.bat /x"), e(r"C:\No such\un it.bat", "/x")); assert_eq!(c(r"C:\a.cmd"), e(r"C:\a.cmd", "")); assert_eq!(c("winget uninstall --id a"), e("winget", "uninstall --id a")); assert!(!works(r"C:\No such\un.exe /S") && !works(r"%WINDIR%\no-such-program.exe"));
         // names are looked up in the folders of Windows only, never in the current one
         let w = known(&FOLDERID_System).unwrap(); assert_eq!(program("MsiExec.exe"), Some(w.join("MsiExec.exe"))); assert_eq!(program("msiexec"), Some(w.join("msiexec.exe"))); assert!(Path::new("Cargo.toml").exists() && program("Cargo.toml").is_none()); assert_eq!((program(r".\msiexec.exe"), program(r"..\a.exe"), program("C:a.exe")), (None, None, None));
         assert!(works(r"%WINDIR%\explorer.exe /x") && works(r#""%windir%\explorer.exe" /x"#)); assert_eq!(expand("50% of %no-such-name% 100%"), "50% of %no-such-name% 100%"); assert_eq!(expand("a 5% b"), "a 5% b");
@@ -386,8 +391,8 @@ mod tests {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let d = std::env::temp_dir().join(format!("playisland-dead-test-{}", std::process::id())); std::fs::create_dir_all(d.join("App/sub")).unwrap(); std::fs::write(d.join("App/a.txt"), "x").unwrap(); let a = d.join("App");
         let sub = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PlayIslandTest{}", std::process::id())); let put = |n: PCWSTR, s: &str| { let v = wide(s); RegSetKeyValueW(HKEY_CURRENT_USER, &sub, n, REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().unwrap(); };
         put(w!("DisplayName"), "PlayIsland Test App"); put(w!("InstallLocation"), &a.to_string_lossy()); put(w!("UninstallString"), "unins000.exe /S"); let left = |p: &Path| find(p).map(|i| (i.left, i.app.is_some())); let name = Some("PlayIsland Test App".to_string());
-        let got = [left(&a), left(&a.join("sub")), left(&d)]; std::fs::write(a.join("unins000.exe"), "x").unwrap(); let now = find(&a); let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &sub); let plain = left(&a); std::fs::remove_dir_all(&d).unwrap();
-        assert_eq!(got, [Ok((name.clone(), false)), Ok((name.clone(), false)), Ok((name, false))]); let cmd = now.unwrap().app.unwrap().cmd; assert!(cmd.ends_with("unins000.exe\" /S") && cmd.starts_with('"'), "{cmd}"); assert_eq!(plain, Ok((None, false)));
+        let got = [left(&a), left(&a.join("sub")), left(&d)]; put(w!("QuietUninstallString"), "MsiExec.exe /X{0} /qn"); let quiet = find(&a).unwrap().app.map_or(false, |a| a.cmd.contains("/qn")); let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &sub, w!("QuietUninstallString")); std::fs::write(a.join("unins000.exe"), "x").unwrap(); let now = find(&a); let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &sub); let plain = left(&a); std::fs::remove_dir_all(&d).unwrap();
+        assert!(quiet, "the quiet one is enough"); assert_eq!(got, [Ok((name.clone(), false)), Ok((name.clone(), false)), Ok((name, false))]); let cmd = now.unwrap().app.unwrap().cmd; assert!(cmd.ends_with("unins000.exe\" /S") && cmd.starts_with('"'), "{cmd}"); assert_eq!(plain, Ok((None, false)));
     } }
     /// a folder in it that nobody may list: its size is a guess, so nothing goes
     #[test] fn what_cannot_be_read_stays() { unsafe {
