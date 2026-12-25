@@ -281,7 +281,8 @@ impl App {
         let j = match get("tools.json").and_then(|s| s.map_or(Ok(None), |s| serde_json::from_str(&s).map(Some).map_err(|e| e.to_string()))) { Ok(j) => j, Err(e) => { aside("tools.json", &e); None } }; if j.is_none() { self.m.x.care.on[1] = self.on("breaks", false); } let j = j.unwrap_or(serde_json::Value::Null); self.m.x.load(&j);
         // older versions kept the script readable in tools.json
         let old = j["script"].is_string(); if !old { match private("script.dat") { Ok(s) => self.m.x.prompt.text = s.unwrap_or_default(), Err(e) => self.no_script = !aside("script.dat", &e) } }
-        match get("notes.txt") { Ok(Some(s)) => self.m.x.notes.set(s.trim_start_matches('\u{feff}')), Ok(None) => {} Err(e) => self.no_notes = !aside("notes.txt", &e) } self.m.x.prompt.wpm = self.m.x.prompt.wpm.max(60); if old { self.save_tools(); } self.set_tools();
+        // the same for notes.txt
+        let mut old = old; match get("notes.txt") { Ok(Some(s)) => { self.m.x.notes.set(s.trim_start_matches('\u{feff}')); old = true; } Ok(None) => match private("notes.dat") { Ok(s) => if let Some(s) = s { self.m.x.notes.set(&s) }, Err(e) => self.no_notes = !aside("notes.dat", &e) }, Err(e) => self.no_notes = !aside("notes.txt", &e) } self.m.x.prompt.wpm = self.m.x.prompt.wpm.max(60); if old { self.save_tools(); } self.set_tools();
     }
     /// what style.json says about them
     fn set_tools(&mut self) {
@@ -292,7 +293,8 @@ impl App {
         self.keep = None; let put = |n: &str, s: String| { let (f, t) = (data_dir().join(n), data_dir().join(format!("{n}.tmp"))); if std::fs::write(&t, s).and_then(|_| std::fs::rename(&t, &f)).is_err() { log(&format!("{n} could not be saved")); } };
         let seal = |n: &str, s: &str| { let f = data_dir().join(n); s.is_empty() && !f.exists() || crate::needs::seal(&f, s.as_bytes()) && crate::needs::unseal(&f).as_deref() == Some(s.as_bytes()) };
         // if it cannot be encrypted it stays as it was before: readable is better than lost
-        let mut j = self.m.x.save(); if !self.no_script && !seal("script.dat", &self.m.x.prompt.text) { log("the script could not be encrypted"); j["script"] = self.m.x.prompt.text.as_str().into(); } put("tools.json", j.to_string()); if !self.no_notes && (data_dir().join("notes.txt").exists() || !self.m.x.notes.s.is_empty()) { put("notes.txt", self.m.x.notes.s.clone()); }
+        let mut j = self.m.x.save(); if !self.no_script && !seal("script.dat", &self.m.x.prompt.text) { log("the script could not be encrypted"); j["script"] = self.m.x.prompt.text.as_str().into(); } put("tools.json", j.to_string()); 
+        if !self.no_notes { let f = data_dir().join("notes.txt"); if seal("notes.dat", &self.m.x.notes.s) { let _ = std::fs::remove_file(f); } else { log("the notes could not be encrypted"); put("notes.txt", self.m.x.notes.s.clone()); } }
     }
     fn wipe_over(&mut self) { crate::work::wipe_end(); self.m.x.wipe.end = None; if let Some(h) = self.dark.take() { unsafe { let _ = DestroyWindow(h); } } if self.opened == Some(View::Wipe) { self.opened = None; } self.dirty = true; }
     fn typed(&mut self, c: u16) {
@@ -858,7 +860,7 @@ fn the_tools_work_together() { unsafe {
     // it goes by itself when nobody looks
     a.i.over = false; a.m.toast = None; a.m.now = 20.0; a.event(toast("Kim")); a.deadlines(24.0); assert!(a.m.note.is_some()); a.deadlines(25.1); assert!(a.m.note.is_none());
     // notes: lines, the arrows, and they are still there after a restart
-    a.opened = Some(View::Notes); a.m.x.typing = true; for c in "one\rtwo".encode_utf16() { a.typed(c); } a.arrow(0x26); a.typed(b'X' as u16); assert_eq!(a.m.x.notes.s, "oneX\ntwo"); a.save_tools(); let s = std::fs::read_to_string(d.join("notes.txt")).unwrap(); assert_eq!(s, "oneX\ntwo"); a.typed(27); assert_eq!(a.opened, None);
+    a.opened = Some(View::Notes); a.m.x.typing = true; for c in "one\rtwo".encode_utf16() { a.typed(c); } a.arrow(0x26); a.typed(b'X' as u16); assert_eq!(a.m.x.notes.s, "oneX\ntwo"); a.save_tools(); let notes = || String::from_utf8(crate::needs::unseal(&d.join("notes.dat")).unwrap()).unwrap(); assert!(notes() == "oneX\ntwo" && !d.join("notes.txt").exists()); std::fs::write(d.join("notes.txt"), "\u{feff}an old note").unwrap(); a.load_tools(); assert!(a.m.x.notes.s == "an old note" && notes() == "an old note" && !d.join("notes.txt").exists()); a.m.x.notes.set("oneX\ntwo"); a.save_tools(); a.m.x.notes = Default::default(); a.load_tools(); assert_eq!(a.m.x.notes.s, "oneX\ntwo"); a.typed(27); assert_eq!(a.opened, None);
     // the number of BitChord stays over other messages, and a click says yes
     a.opened = None; a.m.note = None; a.event(Ev::Pair(Some("034826".into()))); a.note(Note::Volume(0.5, false), 3.0); assert!(matches!(&a.m.note, Some(n) if matches!(&n.n, Note::Text(_, _, s, _) if s == "034 826"))); a.click_pill(); assert!(!a.pair && crate::connect::answered()); a.m.note = None;
     // the island was hidden under the pointer: nothing waits for the mouse any more
@@ -867,7 +869,7 @@ fn the_tools_work_together() { unsafe {
     { let (j, f) = (d.join("tools.json"), d.join("script.dat")); std::fs::write(&j, r#"{"wpm":150,"script":"my secret film"}"#).unwrap(); a.load_tools(); let clear = |f: &PathBuf| String::from_utf8_lossy(&std::fs::read(f).unwrap()).contains("secret"); assert!(a.m.x.prompt.text == "my secret film" && a.m.x.prompt.wpm == 150 && !clear(&j) && !clear(&f));
       a.m.x.prompt.text.clear(); a.load_tools(); assert_eq!(a.m.x.prompt.text, "my secret film"); a.m.x.prompt.text.clear(); a.save_tools(); a.load_tools(); assert_eq!(a.m.x.prompt.text, ""); std::fs::write(&f, "broken").unwrap(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("script.dat.bad")).unwrap(), b"broken"); }
     // a note that cannot be read is kept, not written over
-    std::fs::write(d.join("notes.txt"), [0xFF, 0xD8, 0x41]).unwrap(); a.m.x.notes = Default::default(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("notes.txt.bad")).unwrap(), [0xFF, 0xD8, 0x41]); assert!(!d.join("notes.txt").exists());
+    std::fs::write(d.join("notes.txt"), [0xFF, 0xD8, 0x41]).unwrap(); a.m.x.notes = Default::default(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("notes.txt.bad")).unwrap(), [0xFF, 0xD8, 0x41]); assert!(!d.join("notes.txt").exists()); std::fs::write(d.join("notes.dat"), "broken").unwrap(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("notes.dat.bad")).unwrap(), b"broken");
     // an old answer of the translator does not replace a newer one
     a.m.x.tr.n = 2; a.m.x.tr.busy = true; a.event(Ev::Translated(1, Some(("old".into(), "en".into(), "de".into())))); assert!(a.m.x.tr.busy); a.event(Ev::Translated(2, None)); assert!(a.m.x.tr.bad && !a.m.x.tr.busy);
     // Focus and Break keep their own length; after Focus comes Break
