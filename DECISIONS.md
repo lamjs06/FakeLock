@@ -161,8 +161,9 @@ If something fails, look at `%LOCALAPPDATA%\FakeLock\log-rust.txt`.
 ## KeyWipe when the app dies, tested on 26 December 2026
 
 - **Killed in the middle** (black screen, keys and mouse locked): during it a test key and the mouse did nothing. After the kill the black screen was gone in 3 ms, and key and mouse worked again. Windows takes hooks and windows away with their process.
-- **Hung behind the black screen:** keys and mouse look at the clock themselves and come back in time, but the black window would have stayed. The watchdog of the lock screen now looks after it too and ends the app: 11 s in the test. In the first minute after its start the app is not ended, so there it can take up to a minute longer.
-- Run it again with `cargo test keywipe_ -- --ignored --skip keywipe_child` in `rust`. The screen goes black for about 2 seconds.
+- **Hung behind the black screen:** the black window has a thread of its own and goes by the same clock as the locks. In the test the window thread of the app never answered again, and black screen, keys and mouse still came back when the 3 seconds were over. The app is not ended for this, so a slow moment (sleep, a new display, a reset of the graphics card) cannot end it, and it works from the first second. The first version of this fix used the watchdog of the lock screen and had both problems.
+- **After a crash** the new copy starts before the old one is gone. It waited 2 seconds and gave up if the old one still held the name; now it tries for 20 seconds.
+- Run it again with `cargo test keywipe_lets_go -- --ignored` in `rust`. The screen goes black for about 2 and 3 seconds.
 
 ## Uninstall and clipboard, 25 December 2026
 - An app in "Installed apps" is only ever removed by its own uninstaller. Its folder is never deleted instead. Exception: the uninstaller itself is missing (somebody deleted the app by hand). Then what is left is a plain folder.

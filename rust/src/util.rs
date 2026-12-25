@@ -17,6 +17,10 @@ pub fn log(s: &str) {
     if std::fs::metadata(&p).map_or(false, |m| m.len() > 1_000_000) { let _ = std::fs::rename(&p, data_dir().join("log-rust.old.txt")); }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) { /* one write for the whole line: threads do not mix */ let _ = f.write_all(format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {s}\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds).as_bytes()); }
 }
+/// one copy only: the name is ours, or None if another copy holds it. After a restart the stopped copy can hold it for some more seconds
+pub fn alone(name: PCWSTR, secs: u64) -> Option<HANDLE> { unsafe { let t = std::time::Instant::now(); loop { let m = CreateMutexW(None, true, name).ok(); if GetLastError() != ERROR_ALREADY_EXISTS { return Some(m.unwrap_or_default()); } if let Some(m) = m { let _ = CloseHandle(m); } if t.elapsed().as_secs() >= secs { return None; } std::thread::sleep(std::time::Duration::from_millis(200)); } } }
+#[cfg(test)]
+#[test] fn the_new_copy_waits_for_the_old_one() { let n = HSTRING::from(format!("Local\\PlayIslandTest{}", std::process::id())); let p = PCWSTR(n.as_ptr()); let a = alone(p, 0).unwrap(); assert!(alone(p, 0).is_none()); let h = a.0 as isize; std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(500)); unsafe { let _ = CloseHandle(HANDLE(h as _)); } }); let b = alone(p, 5); assert!(b.is_some()); unsafe { let _ = CloseHandle(b.unwrap()); } }
 pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 pub fn read_json(p: &std::path::Path) -> Option<serde_json::Value> { serde_json::from_str(std::fs::read_to_string(p).ok()?.trim_start_matches('\u{feff}')).ok() }
 /// a changed folder calls `f`; the thread sleeps in the kernel until then

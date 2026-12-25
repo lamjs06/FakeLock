@@ -15,7 +15,7 @@ struct Tuck { up: Spring, under: bool, out: f64, check: Option<f64>, peek: Optio
 struct App { /// a code of BitChord is on the island; the song whose cover was looked up
     pair: bool, asked: String, /// drawing time of each frame, for the benchmark
     slow: Vec<f32>, /// the tools are saved then; the reply on its way; the black window of KeyWipe; the numbers are read; our own copy, no message for it
-    keep: Option<f64>, sending: Option<String>, dark: Option<HWND>, look_on: bool, hush: f64, /// what was on the clipboard before we copied; the notes could not be read, so they are not written; a share that never starts is forgotten then
+    keep: Option<f64>, sending: Option<String>, look_on: bool, hush: f64, /// what was on the clipboard before we copied; the notes could not be read, so they are not written; a share that never starts is forgotten then
     held: Option<crate::clip::What>, no_script: bool, sent_at: Option<f64>,
     g: Gfx, rx: Receiver<Ev>, t0: Instant, m: Model, i: Island, l: Lock, style: serde_json::Value, geo: Geo,
     vis: HWND, inp: HWND, lockw: HWND, blanks: Vec<HWND>, isurf: Option<Surface>, see: Option<crate::behind::Behind>, /// no new try before this
@@ -37,8 +37,7 @@ struct App { /// a code of BitChord is on the island; the song whose cover was l
     hello: Option<f64>,
 }
 /// the lock window is on screen, also while it opens
-static COVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); /// the black screen of KeyWipe is up
-static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; static LATE: RefCell<Vec<(HWND, u32, WPARAM, LPARAM)>> = const { RefCell::new(vec![]) }; }
 /// a message that arrives while the app is busy (Windows calls back into us from SetWindowPos and similar) waits its turn
 fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> { APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f))) }
@@ -146,7 +145,7 @@ impl Bench { fn run(&mut self, a: &mut App) {
 } }
 impl App {
     fn new(g: Gfx, rx: std::sync::mpsc::Receiver<Ev>, t0: Instant, style: serde_json::Value, geo: Geo, (vis, inp, lockw): (HWND, HWND, HWND), demo: Option<f64>) -> App {
-        App { pair: false, asked: String::new(), slow: vec![], keep: None, sending: None, dark: None, look_on: false, hush: 0.0, held: None, no_script: false, sent_at: None, g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, see: None, see_at: 0.0, shot_at: 0.0, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![], hello: None }
+        App { pair: false, asked: String::new(), slow: vec![], keep: None, sending: None, look_on: false, hush: 0.0, held: None, no_script: false, sent_at: None, g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, see: None, see_at: 0.0, shot_at: 0.0, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![], hello: None }
     }
     fn on(&self, k: &str, d: bool) -> bool { self.style["enabled"].as_bool().unwrap_or(true) && self.style[k].as_bool().unwrap_or(d) }
     fn clock(&mut self) { let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; self.m.clock = Clock { y: t.wYear as i32, mo: t.wMonth as u32, d: t.wDay as u32, h: t.wHour as u32, mi: t.wMinute as u32, s: t.wSecond as u32, wd: (t.wDayOfWeek as u32 + 6) % 7 }; self.m.unix = unix() as i64; }
@@ -301,7 +300,7 @@ impl App {
         if self.no_script || self.m.x.shut { self.keep = Some(self.m.now + 30.0); }
         if !self.m.x.shut { let f = data_dir().join("notes.txt"); if seal("notes.dat", &self.m.x.notes.s) { let _ = std::fs::remove_file(f); } else { log("the notes could not be encrypted"); put("notes.txt", self.m.x.notes.s.clone()); } }
     }
-    fn wipe_over(&mut self) { crate::work::wipe_end(); self.m.x.wipe.end = None; if let Some(h) = self.dark.take() { DARK.store(false, Relaxed); unsafe { let _ = DestroyWindow(h); } } if self.opened == Some(View::Wipe) { self.opened = None; } self.dirty = true; }
+    fn wipe_over(&mut self) { crate::work::wipe_end(); self.m.x.wipe.end = None; if self.opened == Some(View::Wipe) { self.opened = None; } self.dirty = true; }
     fn typed(&mut self, c: u16) {
         if self.m.x.typing { return self.typed_in(c); } if self.opened != Some(View::Remind) { return; } self.dirty = true;
         match c {
@@ -725,8 +724,8 @@ impl App {
             Act::PPlay => { self.m.x.prompt.set = false; self.m.x.prompt.play(now); self.moving = true; } Act::PBack => { let p = &mut self.m.x.prompt; p.pos = 0.0; if p.run.is_some() { p.run = Some(now); } } Act::PStop => { let p = &mut self.m.x.prompt; p.pos = 0.0; p.run = None; p.set = false; } Act::PSet => self.m.x.prompt.set = !self.m.x.prompt.set, Act::PFile => crate::work::script(), Act::PSpeed(d) => { self.m.x.prompt.speed(d, now); self.keep = Some(now + 1.0); }
             Act::PPaste => if let Some(crate::clip::What::Text(s)) = crate::clip::read() { let p = &mut self.m.x.prompt; p.text = crate::work::text_of(s.as_bytes()); p.pos = 0.0; p.run = None; p.set = false; self.keep = Some(now); }
             Act::WipeKind(i) => { let w = &mut self.m.x.wipe; match i { 0 => w.keys = !w.keys, 1 => w.mouse = !w.mouse, _ => w.black = !w.black } }
-            Act::WipeGo => if self.m.x.wipe.end.is_some() { self.wipe_over() } else if self.m.x.wipe.keys || self.m.x.wipe.mouse || self.m.x.wipe.black { let w = self.m.x.wipe.clone(); self.m.x.wipe.end = Some(now + w.secs as f64); crate::work::wipe(w.keys, w.mouse, w.secs); self.leave = None;
-                if w.black { self.dark = black(); DARK.store(self.dark.is_some(), Relaxed); self.show_island(true); } self.moving = true; }
+            Act::WipeGo => if self.m.x.wipe.end.is_some() { self.wipe_over() } else if self.m.x.wipe.keys || self.m.x.wipe.mouse || self.m.x.wipe.black { let w = self.m.x.wipe.clone(); self.m.x.wipe.end = Some(now + w.secs as f64); crate::work::wipe(w.keys, w.mouse, w.black, w.secs); self.leave = None;
+                if w.black { self.show_island(true); } self.moving = true; }
             Act::TTo(i) => { self.m.x.tr.to = crate::tools::LANGS[i].0.into(); self.m.x.tr.pick = false; self.keep = Some(now); self.translate(); } Act::TPick => self.m.x.tr.pick = true,
             Act::TCopy | Act::NCopy | Act::OCopy => { let s = match a { Act::TCopy => self.m.x.tr.out.clone(), Act::NCopy => self.m.x.notes.s.clone(), _ => self.m.x.read() }; if crate::clip::put(&crate::clip::What::Text(s), self.inp, false) { self.m.x.typing = false; self.opened = None; } else { log("clipboard: another program holds it"); } }
             Act::TUse => { let s = self.m.x.tr.out.clone(); let (h, p) = (self.m.x.tr.win, self.m.x.tr.pid); self.hush = now + 0.6; if crate::clip::put(&crate::clip::What::Text(s), self.inp, false) { self.m.x.typing = false; self.back = None; self.opened = None; crate::work::paste_into(h, p); } }
@@ -831,11 +830,9 @@ fn find_encoder() { small_thread("encoder", || match ENCODERS.iter().find(|e| wo
 pub fn die() -> ! { unsafe { let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 2); } std::process::abort() }
 /// start again after a crash, unlocked; not when it failed right after its start, so it can never loop
 pub fn come_back() { if restarts() { if let Ok(e) = std::env::current_exe() { let _ = std::process::Command::new(e).arg("--restarted").env_remove("FAKELOCK_HANG").spawn(); } } }
-/// the black screen of KeyWipe. It belongs to this process, so Windows takes it away with it
-fn black() -> Option<HWND> { unsafe { CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP | WS_VISIBLE | WINDOW_STYLE(4), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None).ok() } }
-/// if this thread ever hangs while locked or while KeyWipe shows its black screen, the process ends, and what covers the screen with it
+/// if this thread ever hangs while locked, the process ends, and the fake lock with it
 fn watchdog(h: isize) { small_thread("watchdog", move || { let mut bad = 0; loop { std::thread::sleep(Duration::from_secs(2)); // a PC that signs in slowly can stop us for many seconds. In the first minute nothing would start the app again, so the lock stays
-    if !(COVER.load(Relaxed) || DARK.load(Relaxed)) || !restarts() { bad = 0; std::thread::sleep(Duration::from_secs(3)); continue; } let mut o = 0usize; let ok = unsafe { SendMessageTimeoutW(HWND(h as _), WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1500, Some(&mut o)) }.0 != 0; bad = if ok { 0 } else { bad + 1 }; if bad >= 3 { log("watchdog: the app stopped answering with the screen covered; closing it"); come_back(); unsafe { let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 3); } } } }); }
+    if !COVER.load(Relaxed) || !restarts() { bad = 0; std::thread::sleep(Duration::from_secs(3)); continue; } let mut o = 0usize; let ok = unsafe { SendMessageTimeoutW(HWND(h as _), WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1500, Some(&mut o)) }.0 != 0; bad = if ok { 0 } else { bad + 1 }; if bad >= 3 { log("watchdog: the app stopped answering while locked; closing it"); come_back(); unsafe { let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 3); } } } }); }
 fn restarts() -> bool { std::env::var_os("FAKELOCK_HANG").is_some() || START.get().map_or(false, |t| t.elapsed().as_secs() > 60) }
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 pub fn quick_share_exe() -> PathBuf { PathBuf::from(std::env::var("ProgramFiles").unwrap_or_default()).join("Google\\NearbyShare\\nearby_share.exe") }
@@ -850,32 +847,28 @@ fn gpu(ac: bool) { small_thread("gpu", move || unsafe {
     use windows::Win32::System::Registry::*; let v = wide(if ac { "GpuPreference=2;" } else { "GpuPreference=1;" }); let dir = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Programs\\WacOS\\bin");
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().map_or(false, |x| x == "exe")) { let _ = RegSetKeyValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\DirectX\\UserGpuPreferences"), &HSTRING::from(e.path().as_path()), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2); }
 }); }
-/// what the two tests below start as another process. By itself it would end after 10 seconds
+/// what the test below starts as another process: "crash" waits to be killed, "hang" never answers again. By itself everything ends after 10 and 3 seconds
 #[test] #[ignore]
-fn keywipe_child() { unsafe {
-    let Ok(k) = std::env::var("FAKELOCK_WIPE") else { return }; let t = Instant::now();
-    if k == "hang" { let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap(); DARK.store(true, Relaxed); watchdog(h.0 as isize); std::thread::sleep(Duration::from_secs(40)); return; }
-    sys::keys(); let _h = black().unwrap(); crate::work::wipe(true, true, 10); let mut m = MSG::default(); while t.elapsed().as_secs() < 12 { while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { DispatchMessageW(&m); } std::thread::sleep(Duration::from_millis(10)); }
-} }
+fn keywipe_child() { let Ok(k) = std::env::var("FAKELOCK_WIPE") else { return }; sys::keys(); let hang = k == "hang"; crate::work::wipe(true, true, true, if hang { 3 } else { 10 }); std::thread::sleep(Duration::from_secs(if hang { 9 } else { 12 })); }
 #[cfg(test)]
-fn child(k: &str) -> std::process::Child { hidden(std::process::Command::new(std::env::current_exe().unwrap()).args(["app::keywipe_child", "--exact", "--ignored"])).env("FAKELOCK_WIPE", k).env("FAKELOCK_HANG", "1").env("FAKELOCK_DATA", std::env::temp_dir()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap() }
-/// KeyWipe is killed in the middle: black screen, keys and mouse come back. Your screen goes black for about 2 seconds:
-/// cargo test keywipe_lets_go -- --ignored
+fn child(k: &str) -> std::process::Child { hidden(std::process::Command::new(std::env::current_exe().unwrap()).args(["app::keywipe_child", "--exact", "--ignored"])).env("FAKELOCK_WIPE", k).env("FAKELOCK_DATA", std::env::temp_dir()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap() }
+/// KeyWipe is killed in the middle, and then the whole app hangs behind it: black screen, keys and mouse come back both times.
+/// Your screen goes black for about 2 and 3 seconds: cargo test keywipe_lets_go -- --ignored
 #[test] #[ignore]
-fn keywipe_lets_go_when_the_app_is_killed() { unsafe {
+fn keywipe_lets_go_when_the_app_dies_or_hangs() { unsafe {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL { let f = &mut *(l.0 as *mut (u32, bool)); let mut p = 0; GetWindowThreadProcessId(h, Some(&mut p)); let mut q = RECT::default(); let _ = GetWindowRect(h, &mut q); if p == f.0 && IsWindowVisible(h).as_bool() && q.right - q.left >= GetSystemMetrics(SM_CXSCREEN) { f.1 = true; } TRUE }
-    let black = |p: u32| { let mut f = (p, false); let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut _ as isize)); f.1 };
+    let black = |p: u32| { let mut f = (p, false); let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut _ as isize)); f.1 }; let until = |p: u32, on: bool, secs: u64| { let t = Instant::now(); while black(p) != on && t.elapsed().as_secs() < secs { std::thread::sleep(Duration::from_millis(5)); } t.elapsed() };
     // F24 does nothing in any program; a blocked press never counts as held
     let key = || { keybd_event(VK_F24.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0); std::thread::sleep(Duration::from_millis(60)); let on = GetAsyncKeyState(VK_F24.0 as i32) < 0; keybd_event(VK_F24.0 as u8, 0, KEYEVENTF_KEYUP, 0); on };
-    let mouse = || { let (mut a, mut b) = (POINT::default(), POINT::default()); let _ = GetCursorPos(&mut a); mouse_event(MOUSEEVENTF_MOVE, if a.x > 200 { -40 } else { 40 }, 0, 0, 0); std::thread::sleep(Duration::from_millis(60)); let _ = GetCursorPos(&mut b); a.x != b.x };
-    assert!(key() && mouse(), "both work before"); let mut c = child("crash"); let t = Instant::now(); while !black(c.id()) && t.elapsed().as_secs() < 8 { std::thread::sleep(Duration::from_millis(20)); } std::thread::sleep(Duration::from_millis(500));
-    let during = (black(c.id()), key(), mouse()); let _ = c.kill(); let _ = c.wait(); let t = Instant::now(); while black(c.id()) && t.elapsed().as_secs() < 3 { std::thread::sleep(Duration::from_millis(5)); } let took = t.elapsed(); std::thread::sleep(Duration::from_millis(100)); let after = (black(c.id()), key(), mouse()); println!("black, key, mouse: during {during:?}, after {after:?}, the screen was back in {took:?}");
-    assert_eq!((during, after), ((true, false, false), (false, true, true)));
+    let mouse = || { let (mut a, mut b) = (POINT::default(), POINT::default()); let _ = GetCursorPos(&mut a); mouse_event(MOUSEEVENTF_MOVE, if a.x > 200 { -40 } else { 40 }, 0, 0, 0); std::thread::sleep(Duration::from_millis(60)); let _ = GetCursorPos(&mut b); /* with a screen scale the place is rounded, so 1 is no move */ (a.x - b.x).abs() > 10 };
+    assert!(key() && mouse(), "both work before");
+    for k in ["crash", "hang"] {
+        let mut c = child(k); until(c.id(), true, 8); std::thread::sleep(Duration::from_millis(500)); let during = (black(c.id()), key(), mouse()); if k == "crash" { let _ = c.kill(); let _ = c.wait(); }
+        let took = until(c.id(), false, 8); std::thread::sleep(Duration::from_millis(150)); let after = (black(c.id()), key(), mouse()); let alive = c.try_wait().unwrap().is_none(); let _ = c.kill(); let _ = c.wait(); println!("{k}: black, key, mouse: during {during:?}, after {after:?}, the screen was back in {took:?}, the app still there: {alive}");
+        assert_eq!((during, after, alive), ((true, false, false), (false, true, true), k == "hang"));
+    }
 } }
-/// the window thread hangs behind the black screen: the watchdog ends the app. Nothing is shown
-#[test] #[ignore]
-fn keywipe_ends_when_the_app_hangs() { let t = Instant::now(); let mut c = child("hang"); let s = c.wait().unwrap(); println!("ended after {:?}", t.elapsed()); assert!(s.code() == Some(3) && t.elapsed().as_secs() < 30); }
 /// the tools as you use them, without a screen: what comes in, a click, letters. No window is shown and no other program is asked
 #[test]
 fn the_tools_work_together() { unsafe {

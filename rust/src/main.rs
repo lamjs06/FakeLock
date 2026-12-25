@@ -15,7 +15,7 @@ fn main() {
     }
     if arg("--restarted").is_some() { std::thread::sleep(std::time::Duration::from_secs(2)); }   // the stopped copy still holds the name
     // one copy only; the old PowerShell app uses the same name, so the two never run together
-    let _m = unsafe { let m = windows::Win32::System::Threading::CreateMutexW(None, true, windows::core::w!("Local\\FakeLockScreen")); if windows::Win32::Foundation::GetLastError() == windows::Win32::Foundation::ERROR_ALREADY_EXISTS && arg("--bench").is_none() { util::log("another FakeLock is running"); return; } m };
+    let _m = util::alone(windows::core::w!("Local\\FakeLockScreen"), if arg("--restarted").is_some() { 20 } else { 0 }); if _m.is_none() && arg("--bench").is_none() { util::log("another FakeLock is running"); return; }
     std::panic::set_hook(Box::new(|i| { util::log(&format!("error: {i}")); if std::thread::current().name() == Some("main") && !glass::GUARD.load(std::sync::atomic::Ordering::Relaxed) { app::come_back(); app::die(); } }));
     if let Err(e) = app::run(app::Opts { logon: arg("--logon").is_some(), demo: next("--lock-demo").and_then(|s| s.parse().ok()), bench: next("--bench") }) { util::log(&format!("stopped: {e}")); }
 }

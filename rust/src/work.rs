@@ -102,15 +102,22 @@ pub fn read_text(bmp: Vec<u8>) -> Result<String> {
 pub fn ocr(dib: std::sync::Arc<Vec<u8>>) { small_thread("text in a picture", move || { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } let t = crate::clip::bmp(&dib).map(read_text); send(Ev::Read(match t { Some(Ok(s)) => s, Some(Err(e)) => { log(&format!("text in a picture: {e}")); String::new() } None => String::new() })); }); }
 
 // ---- keys and mouse locked while you wipe ----
-static KEYS: AtomicU64 = AtomicU64::new(0); static MOUSE: AtomicU64 = AtomicU64::new(0);
+static KEYS: AtomicU64 = AtomicU64::new(0); static MOUSE: AtomicU64 = AtomicU64::new(0); static BLACK: AtomicU64 = AtomicU64::new(0);
 /// the hooks look at the clock themselves, so nothing stays locked if this app hangs
 pub fn keys_locked() -> bool { let e = KEYS.load(Relaxed); e != 0 && unsafe { GetTickCount64() } < e }
-pub fn wipe(keys: bool, mouse: bool, secs: u32) {
-    let end = unsafe { GetTickCount64() } + secs.min(60) as u64 * 1000; KEYS.store(if keys { end } else { 0 }, Relaxed); MOUSE.store(if mouse { end } else { 0 }, Relaxed); if !mouse { return; }
+/// the black window belongs to this thread and goes by the same clock, so it goes in time too, whatever the rest of the app does. Comes back when it is up
+pub fn wipe(keys: bool, mouse: bool, black: bool, secs: u32) {
+    let end = unsafe { GetTickCount64() } + secs.min(60) as u64 * 1000; for (s, on) in [(&KEYS, keys), (&MOUSE, mouse), (&BLACK, black)] { s.store(if on { end } else { 0 }, Relaxed); }
     unsafe extern "system" fn still(n: i32, w: WPARAM, l: LPARAM) -> LRESULT { if n >= 0 && GetTickCount64() < MOUSE.load(Relaxed) { return LRESULT(1); } CallNextHookEx(None, n, w, l) }
-    small_thread("wipe", move || unsafe { let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(still), windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default(), 0) else { return log("wipe: the mouse could not be locked") }; SetTimer(None, 0, 100, None); let mut m = MSG::default(); while GetTickCount64() < MOUSE.load(Relaxed) && GetMessageW(&mut m, None, 0, 0).as_bool() { DispatchMessageW(&m); } let _ = UnhookWindowsHookEx(h); });
+    // until the time is up, or `wipe_end`. The mouse has a thread to itself: Windows passes over a hook that is busy, with a window for example
+    unsafe fn stay(s: &AtomicU64) { SetTimer(None, 0, 50, None); let mut m = MSG::default(); while GetTickCount64() < s.load(Relaxed) && GetMessageW(&mut m, None, 0, 0).as_bool() { DispatchMessageW(&m); } }
+    if mouse { small_thread("wipe", || unsafe { let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(still), windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default(), 0) else { return log("wipe: the mouse could not be locked") }; stay(&MOUSE); let _ = UnhookWindowsHookEx(h); }); }
+    if !black { return; } let (up, ready) = std::sync::mpsc::channel(); small_thread("black", move || unsafe {
+        let w = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP | WS_VISIBLE | WINDOW_STYLE(4), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None); let _ = up.send(());
+        let Ok(w) = w else { return log("wipe: no black screen") }; stay(&BLACK); let _ = DestroyWindow(w);
+    }); let _ = ready.recv_timeout(std::time::Duration::from_secs(1));
 }
-pub fn wipe_end() { KEYS.store(0, Relaxed); MOUSE.store(0, Relaxed); }
+pub fn wipe_end() { for s in [&KEYS, &MOUSE, &BLACK] { s.store(0, Relaxed); } }
 
 // ---- keys pressed for you ----
 fn combo(vk: u8, more: KEYBD_EVENT_FLAGS) { unsafe { for k in [VK_MENU, VK_SHIFT, VK_T, VK_LWIN] { if GetAsyncKeyState(k.0 as i32) < 0 { keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0); keybd_event(k.0 as u8, 0, KEYEVENTF_KEYUP, 0); } } let held = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0; if !held { keybd_event(VK_CONTROL.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0); } keybd_event(vk, 0, more, 0); keybd_event(vk, 0, more | KEYEVENTF_KEYUP, 0); if !held { keybd_event(VK_CONTROL.0 as u8, 0, KEYEVENTF_KEYUP, 0); } } }
