@@ -12,9 +12,11 @@ pub struct App { pub name: String, pub dir: Option<PathBuf>, pub icon: Option<Pa
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Run { pub pid: u32, pub born: u64, pub name: String }
 #[derive(Clone, Default, Debug, PartialEq)]
-pub struct Item { pub path: PathBuf, pub name: String, pub bytes: u64, pub app: Option<App>, pub run: Vec<Run>, /// it lies where apps keep settings and saves
+pub struct Item { pub path: PathBuf, pub name: String, pub bytes: u64, pub app: Option<App>, pub run: Vec<Run>, /// where the app lives, and the folders of other apps inside of that
+    pub homes: Vec<PathBuf>, pub skip: Vec<PathBuf>, /// it lies where apps keep settings and saves
     pub data: bool, /// you dropped a folder inside the app, but all of the app goes
-    pub part: bool, /// it belongs to this app, which Windows lists, but whose uninstaller does not work
+    pub part: bool, /// other apps live in the folder of the app too
+    pub shared: bool, /// it belongs to this app, which Windows lists, but whose uninstaller does not work
     pub left: Option<String> }
 #[derive(Clone, Default, Debug, PartialEq)]
 pub enum Step { #[default] Start, Looking, /// found; programs of it may still run
@@ -93,6 +95,14 @@ fn homes(a: &App, ok: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let own = command(&a.cmd).map(|c| PathBuf::from(c.0)).filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().to_lowercase().contains("unins")));
     [a.dir.clone(), a.icon.as_ref().and_then(|p| Some(p.parent()?.to_path_buf())), own.and_then(|p| Some(p.parent()?.to_path_buf()))].into_iter().flatten().filter_map(|p| norm(&p)).filter(|p| ok(p)).collect()
 }
+/// where to look for the files and programs of an app, and what to leave out there because it belongs to another one. Some apps name a folder
+/// such as D:\Apps, where other apps live and no program lies directly: that one is not theirs alone and is not looked at
+fn places(a: &App, all: &[App], ok: &dyn Fn(&Path) -> bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mine = homes(a, ok); let mut skip: Vec<PathBuf> = all.iter().filter(|o| o.key != a.key).flat_map(|o| homes(o, ok)).filter(|o| !mine.contains(o) && mine.iter().any(|h| o.starts_with(h))).collect();
+    let bare = |h: &Path| !std::fs::read_dir(h).into_iter().flatten().flatten().any(|e| e.path().extension().map_or(false, |x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("dll")));
+    let v: Vec<PathBuf> = mine.into_iter().filter(|h| !(skip.iter().any(|o| o.starts_with(h)) && bare(h))).collect(); let mut top: Vec<PathBuf> = vec![]; for h in &v { if !top.contains(h) && !v.iter().any(|o| o != h && h.starts_with(o)) { top.push(h.clone()); } }
+    skip.retain(|o| top.iter().any(|h| o.starts_with(h))); (top, skip)
+}
 /// the app a file or folder belongs to: the one whose folder lies nearest around it, or, for a shortcut only, the one with its name: a folder "Git" of yours is not Git. More than one = no guess
 fn owner<'a>(list: &'a [App], p: Option<&Path>, name: &str, link: bool, ok: &dyn Fn(&Path) -> bool) -> Option<&'a App> {
     let near: Vec<(usize, &App)> = p.map_or(vec![], |p| list.iter().filter_map(|a| homes(a, ok).iter().filter(|h| p.starts_with(h)).map(|h| h.components().count()).max().map(|n| (n, a))).collect()); let most = near.iter().map(|n| n.0).max().unwrap_or(0);
@@ -125,15 +135,15 @@ unsafe fn born(h: HANDLE) -> u64 { let mut t = [FILETIME::default(); 4]; let [a,
 unsafe fn image(h: HANDLE) -> Option<PathBuf> { let mut b = [0u16; 1024]; let mut n = 1024; QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).ok()?; Some(String::from_utf16_lossy(&b[..n as usize]).into()) }
 /// shortcut: only so many files are asked who holds them, for Windows gets slow with more. One beyond that is not named before, the delete then stops with "Something still uses it"; raise it if that happens often
 const FILES: usize = 800;
-/// the size of a file or folder, and up to `most` of its files. Links are not followed
-fn walk(p: &Path, most: usize) -> (u64, Vec<PathBuf>) {
-    let (mut bytes, mut files, mut todo) = (0, vec![], vec![p.to_path_buf()]);
-    while let Some(p) = todo.pop() { let Ok(m) = std::fs::symlink_metadata(&p) else { continue }; if m.is_symlink() { continue; } if m.is_dir() { todo.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path())); } else { bytes += m.len(); if files.len() < most { files.push(p); } } } (bytes, files)
+/// the size of files and folders, without those in `skip`, and up to `FILES` of the files. Links are not followed
+fn walk(p: &[PathBuf], skip: &[PathBuf]) -> (u64, Vec<PathBuf>) {
+    let (mut bytes, mut files, mut todo) = (0, vec![], p.to_vec()); let out = |p: &Path| !skip.is_empty() && skip.iter().any(|s| s.as_os_str().eq_ignore_ascii_case(p));
+    while let Some(p) = todo.pop() { let Ok(m) = std::fs::symlink_metadata(&p) else { continue }; if m.is_symlink() { continue; } if m.is_dir() { if out(&p) { continue; } todo.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path())); } else { bytes += m.len(); if files.len() < FILES { files.push(p); } } } (bytes, files)
 }
-/// the programs that run from `p` or hold one of its files. Services, Explorer and parts of Windows are left out: nobody may end those here
-fn running(p: &Path, files: &[PathBuf]) -> Vec<Run> { unsafe {
+/// the programs that run from the folders `p`, but not from those in `skip`, or hold one of the files. Services, Explorer and parts of Windows are left out: nobody may end those here
+fn running(p: &[PathBuf], skip: &[PathBuf], files: &[PathBuf]) -> Vec<Run> { unsafe {
     // services run in a session of their own, or do not say which. Windows starts them again when they are ended
-    let me = GetCurrentProcessId(); let session = |pid: u32| { let mut s = 0; windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s).ok().map(|_| s) }; let mine = session(me); let mut out: Vec<Run> = vec![]; let mut add = |pid: u32, when: u64, any: bool| { if pid == me || pid < 8 || session(pid) != mine || out.iter().any(|r| r.pid == pid) { return; } let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return }; let b = born(h); if let Some(f) = image(h) { if (when == 0 || when == b) && (any || norm(&f).map_or(false, |f| f.starts_with(p))) { out.push(Run { pid, born: b, name: crate::needs::program(&f.to_string_lossy()) }); } } let _ = CloseHandle(h); };
+    let me = GetCurrentProcessId(); let session = |pid: u32| { let mut s = 0; windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s).ok().map(|_| s) }; let mine = session(me); let mut out: Vec<Run> = vec![]; let mut add = |pid: u32, when: u64, any: bool| { if pid == me || pid < 8 || session(pid) != mine || out.iter().any(|r| r.pid == pid) { return; } let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return }; let b = born(h); if let Some(f) = image(h) { if (when == 0 || when == b) && (any || norm(&f).map_or(false, |f| p.iter().any(|h| f.starts_with(h)) && !skip.iter().any(|h| f.starts_with(h)))) { out.push(Run { pid, born: b, name: crate::needs::program(&f.to_string_lossy()) }); } } let _ = CloseHandle(h); };
     for (pid, ..) in crate::sys::processes() { add(pid, 0, false); }
     let (mut s, mut key) = (0, [0u16; CCH_RM_SESSION_KEY as usize + 1]); if RmStartSession(&mut s, 0, PWSTR(key.as_mut_ptr())).is_ok() {
         let w: Vec<HSTRING> = files.iter().map(|f| HSTRING::from(f.as_path())).collect(); let w: Vec<PCWSTR> = w.iter().map(|f| PCWSTR(f.as_ptr())).collect(); let (mut need, mut n, mut why, mut v) = (0, 64, 0, vec![RM_PROCESS_INFO::default(); 64]);
@@ -157,18 +167,20 @@ fn find(p: &Path) -> std::result::Result<Item, &'static str> {
     let g = Guard::new(); let ok = |p: &Path| !g.stays(p); let (dead, list): (Vec<App>, Vec<App>) = apps().into_iter().partition(|a| a.dead); let link = p.extension().map_or(false, |e| e.eq_ignore_ascii_case("lnk")); let real = if link { target(p) } else { Some(p.to_path_buf()) }; let full = real.as_deref().and_then(norm); let mut name = name(p);
     let program = full.as_ref().map_or(link, |f| f.is_dir() || f.extension().map_or(false, |e| e == "exe"));
     if let Some(a) = owner(&list, full.as_deref().filter(|f| program && ok(f)), &name, link, &ok).filter(|_| program) {
-        if a.key.2 == "FakeLock" { return Err("PlayIsland is uninstalled in its Settings"); } let home = homes(a, &ok).into_iter().min_by_key(|h| h.components().count()); let (bytes, files) = home.as_ref().map_or((0, vec![]), |h| walk(h, FILES)); let run = home.as_ref().map_or(vec![], |h| running(h, &files));
-        return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run, data: false, part: matches!((&home, &full), (Some(h), Some(f)) if h != f && f.is_dir()), left: None });
+        if a.key.2 == "FakeLock" { return Err("PlayIsland is uninstalled in its Settings"); } let all: Vec<App> = list.iter().chain(&dead).cloned().collect(); let (home, skip) = places(a, &all, &ok); let (bytes, files) = walk(&home, &skip); let run = running(&home, &skip, &files);
+        // the folder of the app nearest around it, and whether others live there too
+        let f = full.as_deref().unwrap_or(Path::new("")); let near = homes(a, &ok).into_iter().filter(|h| f.starts_with(h)).max_by_key(|h| h.components().count()); let shared = near.map_or(false, |h| all.iter().any(|o| o.key != a.key && homes(o, &ok).iter().any(|o| *o != h && o.starts_with(&h)))); if shared && home.iter().all(|h| !f.starts_with(h)) && list.iter().any(|o| o.key != a.key && homes(o, &ok).iter().any(|h| h.starts_with(f))) { return Err("Installed apps are in it. Uninstall them first"); }
+        return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run, data: false, part: f.is_dir() && home.iter().any(|h| h != f && f.starts_with(h)), shared, homes: home, skip, left: None });
     }
     if link { return Err(if owner(&dead, full.as_deref().filter(|f| ok(f)), &name, true, &ok).is_some() { "Its uninstaller does not work. Drop its folder instead" } else { "Windows knows no uninstaller for it" }); } if std::fs::symlink_metadata(p).map_or(true, |m| m.is_symlink()) { return Err("It is only a link to another folder"); }
     let full = full.ok_or("It is not on this PC")?; if !ok(&full) { return Err(PROTECTED); } if list.iter().any(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full))) { return Err("Installed apps are in it. Uninstall them first"); }
     // more than one app says it lives here, so nobody can tell whose it is
     if program && list.iter().any(|a| homes(a, &ok).iter().any(|h| full.starts_with(h))) { return Err("It belongs to an installed app. Uninstall that app instead"); }
     let left = dead.iter().find(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full) || full.starts_with(h))).map(|a| a.name.clone());
-    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, FILES); fits(bytes, bin_room(p))?; Ok(Item { run: running(&full, &files), data: g.data(&full), part: false, left, path: p.into(), name, bytes, app: None })
+    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(&[p.into()], &[]); fits(bytes, bin_room(p))?; Ok(Item { run: running(&[full.clone()], &[], &files), data: g.data(&full), part: false, shared: false, homes: vec![], skip: vec![], left, path: p.into(), name, bytes, app: None })
 }
 /// what runs from it now
-fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = i.app.as_ref().and_then(|a| homes(a, &|p| !g.stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path).filter(|p| !g.stays(p))); p.map_or(vec![], |p| running(&p, &walk(&p, FILES).1)) }
+fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = if i.homes.is_empty() { norm(&i.path).filter(|p| !g.stays(p)).into_iter().collect() } else { i.homes.clone() }; running(&p, &i.skip, &walk(&p, &i.skip).1) }
 /// what may be ended without asking again: nothing while a window is still open, for the others can hold what that window wants to save
 fn leftovers<'a>(run: &'a [Run], open: &[u32]) -> &'a [Run] { if open.is_empty() { run } else { &[] } }
 /// asks the programs to close, as their own X does, so they can still save. `force`: you said yes to losing what is not saved
@@ -249,7 +261,7 @@ impl Ui<'_, '_> {
         let two = |en: String, cn: String| if zh { cn } else { en }; let undo = tr("You can put it back until you empty the bin").to_string();
         let (a, b): (String, String) = match &x.step {
             Step::Start => (tr("Drop an app to uninstall").into(), tr("Or a folder. You confirm before it goes.").into()), Step::Looking => (two(format!("Looking at {name}…"), format!("正在查看 {name}…")), tr("Finding its size and what runs").into()),
-            Step::Ready if run => (two(format!("{name} is running"), format!("{name} 正在运行")), names(&i.run)), Step::Ready if i.part => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), tr("This folder is part of it. The whole app goes, with its own uninstaller.").into()), Step::Ready if i.app.is_some() => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), if i.bytes > 0 { two(format!("{}. Its own uninstaller opens.", size(i.bytes)), format!("{}。将打开它自己的卸载程序。", size(i.bytes))) } else { tr("Its own uninstaller opens.").into() }),
+            Step::Ready if run => (two(format!("{name} is running"), format!("{name} 正在运行")), names(&i.run)), Step::Ready if i.shared => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), tr("Other apps are in its folder too. Its own uninstaller decides what goes.").into()), Step::Ready if i.part => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), tr("This folder is part of it. The whole app goes, with its own uninstaller.").into()), Step::Ready if i.app.is_some() => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), if i.bytes > 0 { two(format!("{}. Its own uninstaller opens.", size(i.bytes)), format!("{}。将打开它自己的卸载程序。", size(i.bytes))) } else { tr("Its own uninstaller opens.").into() }),
             Step::Ready if i.left.is_some() => { let l = crate::needs::short(i.left.as_deref().unwrap_or(""), 22); (two(format!("Delete {name}?"), format!("删除 {name}？")), two(format!("The uninstaller of {l} does not work. Only these files go, {}. Windows still lists the app.", size(i.bytes)), format!("{l} 的卸载程序无法使用。只会删除这些文件，{}。Windows 仍会列出该应用。", size(i.bytes)))) }
             Step::Ready if i.data => (two(format!("Delete {name}?"), format!("删除 {name}？")), two(format!("App data with settings and saves, {}. {undo}.", size(i.bytes)), format!("应用数据，含设置和存档，{}。{undo}。", size(i.bytes)))),
             Step::Ready => (two(format!("Delete {name}?"), format!("删除 {name}？")), two(format!("{}. {undo}.", size(i.bytes)), format!("{}。{undo}。", size(i.bytes)))), Step::Ending => (two(format!("Closing {name}…"), format!("正在关闭 {name}…")), tr("It may ask you to save").into()),
@@ -297,6 +309,10 @@ mod tests {
         assert_eq!(owner(&l, None, "two", true, &ok).map(|a| a.name.as_str()), Some("Two")); assert_eq!(owner(&l, norm(&d.join("one")).as_deref(), "", false, &|_| false), None);
         // one app in two lists of the registry is one app, two versions of it are two
         let mut o = vec![]; let two = |cmd: &str, dir: Option<&str>, user: bool| App { name: "Two".into(), cmd: cmd.into(), dir: dir.map(|x| d.join(x)), key: (user, 0, "k".into()), ..Default::default() }; once(&mut o, two("MsiExec.exe /I{2}", None, false)); once(&mut o, two("MsiExec.exe /X{2}", Some("two"), true)); assert_eq!((o.len(), o[0].key.0, o[0].dir.clone()), (1, false, Some(d.join("two")))); assert_eq!(owner(&o, None, "two", true, &ok), Some(&o[0])); once(&mut o, two("MsiExec.exe /X{3}", None, false)); assert_eq!(o.len(), 2);
+        // D:\Apps as the folder of an app: only what is its own is looked at. A folder with programs of its own counts, without the other apps in it
+        let k = |n: u32, dir: &str, icon: &str| App { name: n.to_string(), dir: Some(d.join(dir)), icon: Some(d.join(icon)), key: (false, n, String::new()), ..Default::default() }; for (s, n) in [("apps/foo/foo.exe", 10), ("apps/bar/bar.exe", 200), ("far/x.exe", 3000)] { std::fs::create_dir_all(d.join(s).parent().unwrap()).unwrap(); std::fs::write(d.join(s), vec![0u8; n]).unwrap(); } let at = |s: &str| norm(&d.join(s)).unwrap();
+        let (foo, bar) = (k(1, "apps", "apps/foo/foo.exe"), k(2, "apps/bar", "far/x.exe")); let all = [foo.clone(), bar.clone()]; assert_eq!(places(&foo, &all, &ok), (vec![at("apps/foo")], vec![])); assert_eq!(places(&bar, &all, &ok), (vec![at("apps/bar"), at("far")], vec![]), "both folders of an app count"); assert_eq!(places(&foo, &all[..1], &ok).0, [at("apps")], "alone it is its folder");
+        std::fs::write(d.join("apps/start.exe"), [0u8; 1]).unwrap(); let (h, s) = places(&foo, &all, &ok); assert_eq!((&h[..], &s[..]), (&[at("apps")][..], &[at("apps/bar")][..])); assert_eq!(walk(&h, &s).0, 11); assert_eq!(walk(&h, &[]).0, 211);
         // a folder of yours with the name of an app is only a folder
         std::fs::create_dir_all(d.join("mine/Two")).unwrap(); assert_eq!(owner(&l, norm(&d.join("mine/Two")).as_deref(), "Two", false, &ok), None);
         let run = [Run { pid: 8, ..Default::default() }, Run { pid: 9, ..Default::default() }]; assert_eq!((leftovers(&run, &[9]).len(), leftovers(&run, &[]).len()), (0, 2), "a window that still asks keeps all of them");
@@ -308,7 +324,7 @@ mod tests {
         let mut c = hidden(&mut std::process::Command::new(&exe)).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(300)); let i = find(&d).unwrap(); assert_eq!((i.run.len(), i.run[0].pid, i.app.is_none()), (1, c.id(), true)); assert!(i.bytes > 5);
         assert!(!alive(&Run { born: 1, ..i.run[0].clone() }), "another program with the same number"); kill(&Run { born: 1, ..i.run[0].clone() }); assert!(alive(&i.run[0])); kill(&i.run[0]); let _ = c.wait(); assert!(!alive(&i.run[0])); assert!(find(&d).unwrap().run.is_empty());
         // an app that was opened again after the question: its uninstaller does not start
-        let mut c = hidden(&mut std::process::Command::new(&exe)).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(300)); let app = Item { app: Some(App { cmd: "no-such-uninstaller.exe".into(), dir: Some(d.clone()), ..Default::default() }), ..i.clone() }; let (s, k) = take(Item { run: vec![], ..app.clone() }); assert_eq!((s, k.unwrap().run[0].pid), (Step::Ready, c.id())); let _ = c.kill(); let _ = c.wait(); assert!(matches!(take(Item { run: vec![], ..app }).0, Step::No(_)));
+        let mut c = hidden(&mut std::process::Command::new(&exe)).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(300)); let app = Item { app: Some(App { cmd: "no-such-uninstaller.exe".into(), dir: Some(d.clone()), ..Default::default() }), homes: vec![norm(&d).unwrap()], ..i.clone() }; let (s, k) = take(Item { run: vec![], ..app.clone() }); assert_eq!((s, k.unwrap().run[0].pid), (Step::Ready, c.id())); let _ = c.kill(); let _ = c.wait(); assert!(matches!(take(Item { run: vec![], ..app }).0, Step::No(_)));
         // a file that is open is found too, and this program never offers to end itself
         let hold = std::fs::File::open(d.join("sub/a.txt")).unwrap(); assert!(find(&d).unwrap().run.is_empty()); drop(hold);
         let b = recycle(&d).unwrap(); assert!(!d.exists() && b.exists(), "{b:?}"); assert!(bin_room(&d).unwrap().1 >= i.bytes, "the bin says how full it is"); restore(&b, &d).unwrap(); assert_eq!(std::fs::read_to_string(d.join("sub/a.txt")).unwrap(), "hello"); assert!(!b.exists()); assert!(restore(&b, &d).is_err()); std::fs::remove_dir_all(&d).unwrap();
@@ -350,7 +366,7 @@ mod tests {
     /// svchost runs as a service and, since Windows 10, also for the user: none of the services may be offered
     #[test] fn services_are_left_out() {
         let sys = norm(&known(&FOLDERID_System).unwrap()).unwrap(); let all = crate::sys::processes(); let session = |pid: u32| unsafe { let mut s = 0; windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s).ok().map(|_| s) };
-        let mine = session(std::process::id()); let run = running(&sys, &[]); assert!(run.iter().all(|r| session(r.pid).map_or(true, |s| Some(s) == mine)), "{run:?}"); if mine.map_or(false, |m| m != 0) { assert!(all.iter().any(|p| p.2.eq_ignore_ascii_case("svchost.exe") && session(p.0) != mine && !run.iter().any(|r| r.pid == p.0))); }
+        let mine = session(std::process::id()); let run = running(&[sys], &[], &[]); assert!(run.iter().all(|r| session(r.pid).map_or(true, |s| Some(s) == mine)), "{run:?}"); if mine.map_or(false, |m| m != 0) { assert!(all.iter().any(|p| p.2.eq_ignore_ascii_case("svchost.exe") && session(p.0) != mine && !run.iter().any(|r| r.pid == p.0))); }
     }
     #[test] fn words() { let r = |n: &str| Run { name: n.into(), ..Default::default() }; assert_eq!(names(&[r("A"), r("A")]), "A"); assert_eq!(names(&[r("A"), r("B"), r("C"), r("D")]), "A, B and 2 more"); assert_eq!([size(10), size(5 << 20), size(1_310_000_000)], ["1 KB", "5 MB", "1.22 GB"]); }
     /// what this PC has: cargo test installed -- --ignored --nocapture
