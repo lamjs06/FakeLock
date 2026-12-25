@@ -94,10 +94,18 @@ fn owner<'a>(list: &'a [App], p: Option<&Path>, name: &str, link: bool, ok: &dyn
     let v: Vec<&App> = near.iter().filter(|n| n.0 == most).map(|n| n.1).collect(); let same = |a: &&&App| a.name.eq_ignore_ascii_case(name); match v[..] { [a] => Some(a), [] if !link => None, [] => { let all: Vec<&App> = list.iter().collect(); let m: Vec<_> = all.iter().filter(same).collect(); (m.len() == 1).then(|| *m[0]) } _ => { let m: Vec<_> = v.iter().filter(same).collect(); (m.len() == 1).then(|| *m[0]) } }
 }
 /// its uninstaller is there. Some folders were deleted by hand and only their entry is left: such a one must not stand in the way
-fn works(cmd: &str) -> bool { command(cmd).map_or(false, |c| { let f = Path::new(&c.0); !f.is_absolute() || std::fs::symlink_metadata(f).is_ok() }) }
+fn works(cmd: &str) -> bool { command(cmd).map_or(false, |c| program(&c.0).is_some()) }
+/// the file that runs. A bare name, such as MsiExec.exe or winget, counts only in the folders of Windows for programs: Windows itself would look in the current folder too
+fn program(f: &str) -> Option<PathBuf> {
+    // the entries in WindowsApps are links that `exists` cannot follow
+    let there = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok(); let p = PathBuf::from(f); if p.is_absolute() { return Some(p).filter(there); } if f.contains(['\\', '/', ':']) { return None; } let name = if f.to_ascii_lowercase().ends_with(".exe") { f.to_string() } else { format!("{f}.exe") }; let sys = known(&FOLDERID_System)?;
+    [Some(sys.clone()), known(&FOLDERID_Windows), Some(sys.join(r"WindowsPowerShell\v1.0")), known(&FOLDERID_LocalAppData).map(|p| p.join(r"Microsoft\WindowsApps"))].into_iter().flatten().map(|d| d.join(&name)).find(there)
+}
+/// %NAME% becomes what it stands for. Windows does it only for one of the two kinds of text in the registry
+fn expand(s: &str) -> String { let v: Vec<&str> = s.split('%').collect(); if v.len() % 2 == 0 { return s.into(); } v.iter().enumerate().map(|(i, t)| if i % 2 == 0 { t.to_string() } else { std::env::var(t).unwrap_or_else(|_| format!("%{t}%")) }).collect() }
 /// the program and its arguments out of an uninstall command, also where the quotes are missing. MsiExec /I would ask what to change, /X removes
 fn command(s: &str) -> Option<(String, String)> {
-    let s = s.trim(); let (f, a) = if let Some(r) = s.strip_prefix('"') { r.split_once('"')? } else { let l = s.to_ascii_lowercase(); let ends: Vec<usize> = l.match_indices(".exe").map(|(i, _)| i + 4).filter(|i| s[*i..].is_empty() || s[*i..].starts_with(' ')).collect(); let i = ends.iter().find(|i| Path::new(&s[..**i]).is_file()).or(ends.first()).copied().or(s.find(' '))?; s.split_at(i) };
+    let s = expand(s); let s = s.trim(); let (f, a) = if let Some(r) = s.strip_prefix('"') { r.split_once('"')? } else { let l = s.to_ascii_lowercase(); let ends: Vec<usize> = l.match_indices(".exe").map(|(i, _)| i + 4).filter(|i| s[*i..].is_empty() || s[*i..].starts_with(' ')).collect(); let i = ends.iter().find(|i| Path::new(&s[..**i]).is_file()).or(ends.first()).copied().or(s.find(' '))?; s.split_at(i) };
     let a = a.trim(); let msi = f.to_ascii_lowercase().ends_with("msiexec.exe"); Some((f.to_string(), if msi && a.get(..2).map_or(false, |x| x.eq_ignore_ascii_case("/i")) { format!("/X{}", &a[2..]) } else { a.to_string() }))
 }
 /// where a shortcut points to
@@ -182,7 +190,7 @@ fn recycle(p: &Path) -> std::result::Result<PathBuf, &'static str> { unsafe {
 /// a folder: everything is checked again, for time has passed since the page was drawn
 pub fn go(i: Item, n: u32) { job("uninstall: go", n, move || match &i.app {
     None => match find(&i.path) { Err(s) => (Step::No(s), None), Ok(k) if !k.run.is_empty() || k.app.is_some() => (Step::Ready, Some(k)), Ok(k) => match recycle(&k.path) { Ok(b) => { log("uninstall: a folder or file went to the Recycle Bin"); (Step::Moved(b), Some(k)) } Err(s) => (Step::No(s), None) } },
-    Some(a) => { let Some((f, args)) = command(&a.cmd) else { return (Step::No("Windows knows no uninstaller for it"), None) }; let (f, args) = (HSTRING::from(f), HSTRING::from(args));
+    Some(a) => { let Some((f, args)) = command(&a.cmd).and_then(|(f, a)| Some((program(&f)?, a))) else { return (Step::No("Windows knows no uninstaller for it"), None) }; let (f, args) = (HSTRING::from(f.as_path()), HSTRING::from(args));
         let mut e = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, lpFile: PCWSTR(f.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
         if unsafe { ShellExecuteExW(&mut e) }.is_err() { return (Step::No("Its uninstaller did not start"), None); } log("uninstall: the uninstaller of an app was started");
         // many start a copy of themselves and end at once, so only the list of installed apps tells when it is done. An hour is enough for any of them
@@ -251,7 +259,10 @@ mod tests {
     }
     #[test] fn commands() {
         let c = |s: &str| command(s).unwrap(); let e = |a: &str, b: &str| (a.to_string(), b.to_string());
-        assert_eq!(c(r#""C:\A b\unins000.exe" /S"#), e(r"C:\A b\unins000.exe", "/S")); assert_eq!(c("MsiExec.exe /I{12-3}"), e("MsiExec.exe", "/X{12-3}")); assert_eq!(c("MsiExec.exe /X{12-3}"), e("MsiExec.exe", "/X{12-3}")); assert_eq!(c(r"C:\No such\un.exe --a b.exe"), e(r"C:\No such\un.exe", "--a b.exe")); assert_eq!(command("nothing"), None); assert_eq!(c("winget uninstall --id a"), e("winget", "uninstall --id a")); assert!(works("winget uninstall") && !works(r"C:\No such\un.exe /S") && works(r"%WINDIR%\a.exe"));
+        assert_eq!(c(r#""C:\A b\unins000.exe" /S"#), e(r"C:\A b\unins000.exe", "/S")); assert_eq!(c("MsiExec.exe /I{12-3}"), e("MsiExec.exe", "/X{12-3}")); assert_eq!(c("MsiExec.exe /X{12-3}"), e("MsiExec.exe", "/X{12-3}")); assert_eq!(c(r"C:\No such\un.exe --a b.exe"), e(r"C:\No such\un.exe", "--a b.exe")); assert_eq!(command("nothing"), None); assert_eq!(c("winget uninstall --id a"), e("winget", "uninstall --id a")); assert!(!works(r"C:\No such\un.exe /S") && !works(r"%WINDIR%\no-such-program.exe"));
+        // names are looked up in the folders of Windows only, never in the current one
+        let w = known(&FOLDERID_System).unwrap(); assert_eq!(program("MsiExec.exe"), Some(w.join("MsiExec.exe"))); assert_eq!(program("msiexec"), Some(w.join("msiexec.exe"))); assert!(Path::new("Cargo.toml").exists() && program("Cargo.toml").is_none()); assert_eq!((program(r".\msiexec.exe"), program(r"..\a.exe"), program("C:a.exe")), (None, None, None));
+        assert!(works(r"%WINDIR%\explorer.exe /x") && works(r#""%windir%\explorer.exe" /x"#)); assert_eq!(expand("50% of %no-such-name% 100%"), "50% of %no-such-name% 100%"); assert_eq!(expand("a 5% b"), "a 5% b");
         // the longer path is the real one: the shorter does not exist
         let w = std::env::var("WINDIR").unwrap(); assert_eq!(c(&format!(r"{w}\explorer.exe /x")), (format!(r"{w}\explorer.exe"), "/x".into()));
     }
