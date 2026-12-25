@@ -80,7 +80,7 @@ fn apps() -> Vec<App> { unsafe {
             let mut n = [0u16; 512]; let mut l = 512; if RegEnumKeyExW(k, i, PWSTR(n.as_mut_ptr()), &mut l, None, PWSTR::null(), None, None).is_err() { break; } let id = String::from_utf16_lossy(&n[..l as usize]); let sub = HSTRING::from(&id);
             let (mut hide, mut z) = (0u32, 4u32); let _ = RegGetValueW(k, &sub, w!("SystemComponent"), RRF_RT_REG_DWORD, None, Some(&mut hide as *mut u32 as _), Some(&mut z)); if hide == 1 || text(k, &sub, w!("ParentKeyName")).is_some() { continue; }
             let (Some(name), Some(cmd)) = (text(k, &sub, w!("DisplayName")), text(k, &sub, w!("UninstallString")).filter(|c| works(c))) else { continue }; let path = |s: String| Some(s.trim_matches('"').trim_end_matches('\\').to_string()).filter(|s| s.len() > 3).map(PathBuf::from);
-            let icon = text(k, &sub, w!("DisplayIcon")).and_then(|s| path(s.rsplit_once(',').filter(|(_, n)| n.trim().trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())).map_or(s.clone(), |(a, _)| a.to_string()))); out.push(App { name, cmd, dir: text(k, &sub, w!("InstallLocation")).and_then(path), icon, key: (user, view, id) });
+            let icon = text(k, &sub, w!("DisplayIcon")).and_then(|s| path(s.rsplit_once(',').filter(|(_, n)| n.trim().trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())).map_or(s.clone(), |(a, _)| a.to_string()))); once(&mut out, App { name, cmd, dir: text(k, &sub, w!("InstallLocation")).and_then(path), icon, key: (user, view, id) });
         } let _ = RegCloseKey(k);
     } out
 } }
@@ -105,6 +105,8 @@ fn program(f: &str) -> Option<PathBuf> {
 }
 /// %NAME% becomes what it stands for. Windows does it only for one of the two kinds of text in the registry
 fn expand(s: &str) -> String { let v: Vec<&str> = s.split('%').collect(); if v.len() % 2 == 0 { return s.into(); } v.iter().enumerate().map(|(i, t)| if i % 2 == 0 { t.to_string() } else { std::env::var(t).unwrap_or_else(|_| format!("%{t}%")) }).collect() }
+/// the same app can stand in two lists of the registry. Two of them would look like a guess to `owner`; the first one also gets what only the other one says
+fn once(out: &mut Vec<App>, a: App) { match out.iter_mut().find(|o| o.name.eq_ignore_ascii_case(&a.name) && command(&o.cmd) == command(&a.cmd)) { Some(o) => { o.dir = o.dir.take().or(a.dir); o.icon = o.icon.take().or(a.icon); } None => out.push(a) } }
 /// the program and its arguments out of an uninstall command, also where the quotes are missing. MsiExec /I would ask what to change, /X removes
 fn command(s: &str) -> Option<(String, String)> {
     let s = expand(s); let s = s.trim(); let (f, a) = if let Some(r) = s.strip_prefix('"') { r.split_once('"')? } else { let l = s.to_ascii_lowercase(); let ends: Vec<usize> = l.match_indices(".exe").map(|(i, _)| i + 4).filter(|i| s[*i..].is_empty() || s[*i..].starts_with(' ')).collect(); let i = ends.iter().find(|i| Path::new(&s[..**i]).is_file()).or(ends.first()).copied().or(s.find(' '))?; s.split_at(i) };
@@ -282,6 +284,8 @@ mod tests {
         let d = std::env::temp_dir().join("playisland-owner-test"); let _ = std::fs::remove_dir_all(&d); for s in ["one/bin", "two", "both"] { std::fs::create_dir_all(d.join(s)).unwrap(); } let a = |n: &str, dir: &str| App { name: n.into(), dir: Some(d.join(dir)), ..Default::default() };
         let l = [a("One", "one"), a("Two", "two"), a("Three", "both"), a("Four", "both")]; let ok = |_: &Path| true; let f = |s: &str, n: &str| owner(&l, norm(&d.join(s)).as_deref(), n, false, &ok).map(|a| a.name.clone()); assert_eq!([f("one/bin", ""), f("two", ""), f("both", ""), f("both", "four"), f("", "")], [Some("One".into()), Some("Two".into()), None, Some("Four".into()), None]);
         assert_eq!(owner(&l, None, "two", true, &ok).map(|a| a.name.as_str()), Some("Two")); assert_eq!(owner(&l, norm(&d.join("one")).as_deref(), "", false, &|_| false), None);
+        // one app in two lists of the registry is one app, two versions of it are two
+        let mut o = vec![]; let two = |cmd: &str, dir: Option<&str>, user: bool| App { name: "Two".into(), cmd: cmd.into(), dir: dir.map(|x| d.join(x)), key: (user, 0, "k".into()), ..Default::default() }; once(&mut o, two("MsiExec.exe /I{2}", None, false)); once(&mut o, two("MsiExec.exe /X{2}", Some("two"), true)); assert_eq!((o.len(), o[0].key.0, o[0].dir.clone()), (1, false, Some(d.join("two")))); assert_eq!(owner(&o, None, "two", true, &ok), Some(&o[0])); once(&mut o, two("MsiExec.exe /X{3}", None, false)); assert_eq!(o.len(), 2);
         // a folder of yours with the name of an app is only a folder
         std::fs::create_dir_all(d.join("mine/Two")).unwrap(); assert_eq!(owner(&l, norm(&d.join("mine/Two")).as_deref(), "Two", false, &ok), None);
         let run = [Run { pid: 8, ..Default::default() }, Run { pid: 9, ..Default::default() }]; assert_eq!((leftovers(&run, &[9]).len(), leftovers(&run, &[]).len()), (0, 2), "a window that still asks keeps all of them");
