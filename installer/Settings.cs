@@ -971,9 +971,13 @@ partial class SettingsUi
     void InstallUpdate()
     {
         updBtn.IsEnabled = false; updText.Text = Lang.T("Downloading...");
-        string tmp = IOPath.Combine(IOPath.GetTempPath(), "FakeLock-update.exe"); string url = updUrl, want = updSha;
+        // a new name each time, so no other program can put its own file there first
+        string tmp = IOPath.Combine(IOPath.GetTempPath(), "PlayIsland-update-" + Guid.NewGuid().ToString("N") + ".exe"); string url = updUrl, want = updSha;
         Task.Run(() => {
             string err = null;
+            foreach (string kind in new[] { "FakeLock-update.exe", "PlayIsland-update-*.exe" })
+                foreach (string old in Directory.GetFiles(IOPath.GetTempPath(), kind))
+                    try { File.Delete(old); } catch (Exception e) { Sys.Log("deleting an old update", e); }
             try
             {
                 using (var wc = new System.Net.WebClient()) { wc.Headers.Add("User-Agent", "FakeLock-Updater"); wc.DownloadFile(url, tmp); }

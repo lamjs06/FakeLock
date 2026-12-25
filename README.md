@@ -119,7 +119,7 @@ PlayIsland goes online for these things only:
 
 - **Lyrics:** the title and artist of the song go to Better Lyrics, NetEase and LRCLIB.
 - **Weather and air quality:** the place you chose goes to Open-Meteo.
-- **Updates:** it asks GitHub for the latest release.
+- **Updates:** it asks GitHub for the latest release. A download only runs if its SHA-256 is the one GitHub shows for it. That finds a damaged file, but it would not help if somebody took over the GitHub account, because the file and its SHA-256 come from the same place. The file is not signed.
 - **Copilot limits:** if you use the GitHub command line tool `gh`, it asks GitHub for them when you open the AI agent page.
 - **Google Calendar and Discord controls:** only if you set them up.
 
