@@ -32,7 +32,7 @@ pub struct Remove { pub step: Step, pub item: Item, /// answers with another num
     pub n: u32 }
 impl Remove { pub fn busy(&self) -> bool { matches!(self.step, Step::Looking | Step::Ending | Step::Moving | Step::Open) } }
 
-const PROTECTED: &str = "Windows or your own files need this folder"; const USED: &str = "Something still uses it"; const NO_BIN: &str = "It does not fit into the Recycle Bin, so it stays"; const FULL: &str = "The Recycle Bin is too full for it. Empty it first"; const UNSURE: &str = "Windows did not say how full the Recycle Bin is, so it stays"; const BLIND: &str = "Some folders in it cannot be read, so its size is not known. It stays"; const LOST: &str = "It is gone, but Windows did not say where to. Look in the Recycle Bin";
+const PROTECTED: &str = "Windows or your own files need this folder"; const USED: &str = "Something still uses it"; const NO_BIN: &str = "It does not fit into the Recycle Bin, so it stays"; const FULL: &str = "The Recycle Bin is too full for it. Empty it first"; const UNSURE: &str = "Windows did not say how full the Recycle Bin is, so it stays"; const BLIND: &str = "Some folders in it cannot be read, so its size is not known. It stays"; const LISTED: &str = "Its uninstaller closed, but Windows still lists the app. It may still be at work"; const LOST: &str = "It is gone, but Windows did not say where to. Look in the Recycle Bin";
 
 // ---- what may go ----
 /// one spelling for a path: no links, no "\\?\", small letters
@@ -237,22 +237,32 @@ fn recycle(p: &Path) -> std::result::Result<PathBuf, &'static str> { unsafe {
     let bin = Arc::new(Mutex::new(None)); let done = delete(p, &Sink(bin.clone()).into());
     if let Err(e) = &done { log(&format!("uninstall: not moved: {e}")); } let got = bin.lock().unwrap_or_else(|e| e.into_inner()).take(); match got { Some(b) if !p.exists() => Ok(b), _ if !p.exists() => Err(LOST), _ => Err(if done.as_ref().err().map_or(false, |e| e.code() == E_ABORT) { NO_BIN } else { USED }) }
 } }
-/// does one of these programs still run, or one that they started? `all`: every process with its parent. New ones join `tree`
-fn family(tree: &mut Vec<u32>, all: &[(u32, u32, String)]) -> bool { loop { let more: Vec<u32> = all.iter().filter(|p| tree.contains(&p.1) && !tree.contains(&p.0)).map(|p| p.0).collect(); if more.is_empty() { break; } tree.extend(more); } all.iter().any(|p| tree.contains(&p.0)) }
+/// does one of these programs still run, or one that they started? `all`: every process with its parent. New ones join `tree`. Numbers are given out again,
+/// so each stands with the time it started. `look`: that time, 0 = unknown, and whether it can be a part of the uninstaller and not, say, a browser it opened
+fn family(tree: &mut Vec<(u32, u64)>, all: &[(u32, u32, String)], look: &dyn Fn(u32) -> (u64, bool)) -> bool {
+    let is = |t: &(u32, u64), pid: u32, born: u64| t.0 == pid && (t.1 == born || t.1 == 0 || born == 0);
+    loop {
+        let more: Vec<(u32, u64)> = all.iter().filter(|p| tree.iter().any(|t| t.0 == p.1)).filter_map(|p| { let (b, ours) = look(p.0); let first = |t: &(u32, u64)| t.0 == p.1 && (b == 0 || b >= t.1) && all.iter().find(|x| x.0 == t.0).map_or(true, |x| { let now = look(x.0).0; is(t, x.0, now) || b < now }); (ours && !tree.iter().any(|t| is(t, p.0, b)) && tree.iter().any(first)).then_some((p.0, b)) }).collect();
+        if more.is_empty() { break; } tree.extend(more);
+    }
+    all.iter().any(|p| tree.iter().any(|t| t.0 == p.0 && is(t, p.0, look(p.0).0)))
+}
 /// until the app is off the list. Many uninstallers start a copy of themselves and end at once, so only the list tells when it is done.
-/// But when all of them are closed for `quiet` and it is still there, you chose Cancel. `pid` 0: nobody to watch. An hour is enough for any of them
-fn wait(pid: u32, quiet: Duration, there: impl Fn() -> bool) {
-    let (t, mut tree, mut shut) = (Instant::now(), vec![pid], None); while there() && t.elapsed() < Duration::from_secs(3600) { std::thread::sleep(Duration::from_millis(250)); if pid == 0 || family(&mut tree, &crate::sys::processes()) { shut = None; } else if shut.get_or_insert_with(Instant::now).elapsed() > quiet { return; } }
+/// But when all of them are closed for `quiet` and it is still there, you chose Cancel, or something nobody can see from here goes on. An hour is enough for any of them.
+/// `root`: the uninstaller, None = nobody to watch. `near`: where the programs lie that count as a part of it
+fn wait(root: Option<(u32, u64)>, near: &[PathBuf], quiet: Duration, there: impl Fn() -> bool) {
+    let look = |pid: u32| unsafe { let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return (0, true) }; let (b, f) = (born(h), image(h).and_then(|f| norm(&f))); let _ = CloseHandle(h); (b, f.map_or(true, |f| near.iter().any(|n| f.starts_with(n)) && !f.ends_with("explorer.exe") && !f.ends_with("notepad.exe"))) };
+    let (t, mut tree, mut shut) = (Instant::now(), root.into_iter().collect(), None); while there() && t.elapsed() < Duration::from_secs(3600) { std::thread::sleep(Duration::from_millis(250)); if root.is_none() || family(&mut tree, &crate::sys::processes(), &look) { shut = None; } else if shut.get_or_insert_with(Instant::now).elapsed() > quiet { return; } }
 }
 /// everything is checked again, for time has passed since the page was drawn
 pub fn go(i: Item, n: u32) { job("uninstall: go", n, move || take(i)); }
 fn take(i: Item) -> (Step, Option<Item>) { match &i.app {
     None => match find(&i.path) { Err(s) => (Step::No(s), None), Ok(k) if !k.run.is_empty() || k.app.is_some() => (Step::Ready, Some(k)), Ok(k) => match recycle(&k.path) { Ok(b) => { log("uninstall: a folder or file went to the Recycle Bin"); (Step::Moved(b), Some(k)) } Err(s) => (Step::No(s), None) } },
-    Some(a) => { let run = again(&i); if !run.is_empty() { return (Step::Ready, Some(Item { run, ..i })); } let Some((f, args)) = command(&a.cmd).and_then(|(f, a)| Some((program(&f)?, a))) else { return (Step::No("Windows knows no uninstaller for it"), None) }; let url = args.contains("://"); let home = HSTRING::from(known(&FOLDERID_System).unwrap_or_default().as_path()); /* not our folder, where it would look for its DLLs too, and not its own, which it has to delete */ let (f, args) = (HSTRING::from(f.as_path()), HSTRING::from(args));
+    Some(a) => { let run = again(&i); if !run.is_empty() { return (Step::Ready, Some(Item { run, ..i })); } let Some((f, args)) = command(&a.cmd).and_then(|(f, a)| Some((program(&f)?, a))) else { return (Step::No("Windows knows no uninstaller for it"), None) }; let url = args.contains("://"); let home = HSTRING::from(known(&FOLDERID_System).unwrap_or_default().as_path()); /* not our folder, where it would look for its DLLs too, and not its own, which it has to delete */ let own = f.parent().map(|p| p.to_path_buf()); let (f, args) = (HSTRING::from(f.as_path()), HSTRING::from(args));
         let mut e = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, lpFile: PCWSTR(f.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), lpDirectory: PCWSTR(home.as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
         if unsafe { ShellExecuteExW(&mut e) }.is_err() { return (Step::No("Its uninstaller did not start"), None); } log("uninstall: the uninstaller of an app was started");
         // an address such as steam://uninstall/1 goes to a program that runs already
-        let pid = if e.hProcess.is_invalid() || url { 0 } else { unsafe { GetProcessId(e.hProcess) } }; wait(pid, Duration::from_secs(5), || there(a)); unsafe { let _ = CloseHandle(e.hProcess); } if there(a) { (Step::Start, None) } else { (Step::Gone, None) } }
+        let root = (!e.hProcess.is_invalid() && !url).then(|| unsafe { (GetProcessId(e.hProcess), born(e.hProcess)) }); let mut near: Vec<PathBuf> = [Some(std::env::temp_dir()), known(&FOLDERID_Windows), own].into_iter().flatten().filter_map(|p| norm(&p)).collect(); near.extend(i.homes.iter().cloned()); wait(root, &near, Duration::from_secs(30), || there(a)); unsafe { let _ = CloseHandle(e.hProcess); } if there(a) { (Step::No(LISTED), None) } else { (Step::Gone, None) } }
 } }
 /// out of the bin again, to where it was
 pub fn back(from: PathBuf, to: PathBuf, n: u32) { job("uninstall: back", n, move || (restore(&from, &to).map_or_else(Step::NoBack, |_| Step::Back), None)); }
@@ -294,7 +304,7 @@ impl Ui<'_, '_> {
         match &x.step {
             Step::Start => { add(Act::RmPick(false), "Choose app…", blue); add(Act::RmPick(true), "Choose folder…", GREYS); } Step::Ready if run => { add(Act::RmEnd, if i.run.len() == 1 { "End task" } else { "End tasks" }, blue); add(Act::RmNew, "Cancel", GREYS); } Step::Ready if i.app.is_some() => { add(Act::RmGo, "Uninstall", red); add(Act::RmNew, "Cancel", GREYS); }
             Step::Ready => { add(Act::RmNew, "Cancel", GREYS); add(Act::RmGo, "Move to Recycle Bin", red); } Step::Stuck => { add(Act::RmNew, "Cancel", GREYS); add(Act::RmForce, "Force End", red); } Step::Moved(_) => { add(Act::RmBack, "Put Back", GREYS); add(Act::RmBin, "Open bin", GREYS); add(Act::RmNew, "Done", blue); }
-            Step::Back | Step::Gone => add(Act::RmNew, "Done", blue), Step::No(s) => { if matches!(*s, "Windows knows no uninstaller for it" | "It belongs to an installed app. Uninstall that app instead") { add(Act::RmList, "Installed apps", blue); } if *s == LOST || *s == FULL { add(Act::RmBin, "Open bin", blue); } add(Act::RmNew, "OK", GREYS); } Step::NoBack(_) => { add(Act::RmBin, "Open bin", blue); add(Act::RmNew, "OK", GREYS); } Step::Looking => add(Act::RmNew, "Cancel", GREYS), Step::Open => add(Act::RmNew, "Stop waiting", GREYS), _ => {}
+            Step::Back | Step::Gone => add(Act::RmNew, "Done", blue), Step::No(s) => { if matches!(*s, "Windows knows no uninstaller for it" | "It belongs to an installed app. Uninstall that app instead" | LISTED) { add(Act::RmList, "Installed apps", blue); } if *s == LOST || *s == FULL { add(Act::RmBin, "Open bin", blue); } add(Act::RmNew, "OK", GREYS); } Step::NoBack(_) => { add(Act::RmBin, "Open bin", blue); add(Act::RmNew, "OK", GREYS); } Step::Looking => add(Act::RmNew, "Cancel", GREYS), Step::Open => add(Act::RmNew, "Stop waiting", GREYS), _ => {}
         }
         // title, words and buttons as one block in the middle of the height
         let tx = t.x + t.w + 0.5 * u; let w = k.x + k.w - tx; let rows = if b.is_empty() { 0.0 } else { p.g.layout(&b, Fam::Text, 0.38 * u, 500, w, true).map_or(0.5 * u, |l| layout_h(&l)) }; let h = 0.6 * u + rows + if v.is_empty() { 0.0 } else { 1.12 * u }; let mut y = k.cy() - h / 2.0;
@@ -385,9 +395,11 @@ mod tests {
         let acl = |a: &[&str]| hidden(std::process::Command::new("icacls").arg(d.join("shut")).args(a)).output().unwrap().status.success(); assert!(acl(&["/deny", "*S-1-1-0:(RD)"])); let got = find(&d).map(|i| i.bytes); assert!(acl(&["/remove:d", "*S-1-1-0"])); std::fs::remove_dir_all(&d).unwrap(); assert_eq!(got, Err(BLIND));
     } }
     #[test] fn waiting_ends_with_the_uninstaller() {
-        let p = |v: &[(u32, u32)]| v.iter().map(|x| (x.0, x.1, String::new())).collect::<Vec<_>>(); let mut t = vec![10]; assert!(family(&mut t, &p(&[(10, 1), (5, 1)]))); assert!(family(&mut t, &p(&[(13, 12), (12, 10), (5, 1)])), "the first one ended, its copy still asks"); assert!(family(&mut t, &p(&[(13, 12)]))); assert!(!family(&mut t, &p(&[(5, 1)])));
+        let mut t = vec![(10, 100)]; let mut f = |v: &[(u32, u32, u64, bool)]| family(&mut t, &v.iter().map(|x| (x.0, x.1, String::new())).collect::<Vec<_>>(), &|p| v.iter().find(|x| x.0 == p).map_or((0, true), |x| (x.2, x.3)));
+        assert!(f(&[(10, 1, 100, true), (5, 1, 9, true)])); assert!(f(&[(13, 12, 130, true), (12, 10, 120, true), (5, 1, 9, true)]), "the first one ended, its copy still asks"); assert!(f(&[(13, 12, 130, true)])); assert!(!f(&[(5, 1, 9, true)]));
+        assert!(!f(&[(13, 1, 500, true), (20, 13, 510, true)]), "the number went to another program, and that one started something"); assert!(!f(&[(30, 12, 90, true)]), "older than its parent: also another one"); assert!(!f(&[(31, 12, 140, false)]), "a browser it opened"); assert!(f(&[(12, 1, 700, true), (32, 12, 141, true)]), "a child from before the number was given out again");
         // the program ends, the app stays on the list: that was Cancel. Taken off the list: done at once
-        let run = || hidden(std::process::Command::new("ping").args(["-n", "2", "127.0.0.1"])).stdout(std::process::Stdio::null()).spawn().unwrap(); let (mut c, t) = (run(), Instant::now()); wait(c.id(), Duration::from_millis(300), || true); assert!(matches!(c.try_wait(), Ok(Some(_))) && t.elapsed() < Duration::from_secs(10)); let mut c = run(); wait(c.id(), Duration::from_secs(9), || false); let _ = c.kill(); let _ = c.wait();
+        let run = || hidden(std::process::Command::new("ping").args(["-n", "2", "127.0.0.1"])).stdout(std::process::Stdio::null()).spawn().unwrap(); let (mut c, t) = (run(), Instant::now()); let of = |c: &std::process::Child| Some((c.id(), 0)); let near = [norm(&known(&FOLDERID_Windows).unwrap()).unwrap()]; wait(of(&c), &near, Duration::from_millis(300), || true); assert!(matches!(c.try_wait(), Ok(Some(_))) && t.elapsed() < Duration::from_secs(10)); let mut c = run(); wait(of(&c), &near, Duration::from_secs(9), || false); let _ = c.kill(); let _ = c.wait();
     }
     /// the icon of an app without a folder of its own can be a file of Windows: whoever uses that file is no part of the app
     #[test] fn users_of_a_windows_file_are_not_the_app() {
