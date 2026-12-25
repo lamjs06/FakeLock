@@ -123,10 +123,17 @@ pub fn wipe_end() { for s in [&KEYS, &MOUSE, &BLACK] { s.store(0, Relaxed); } }
 fn combo(vk: u8, more: KEYBD_EVENT_FLAGS) { unsafe { for k in [VK_MENU, VK_SHIFT, VK_T, VK_LWIN] { if GetAsyncKeyState(k.0 as i32) < 0 { keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0); keybd_event(k.0 as u8, 0, KEYEVENTF_KEYUP, 0); } } let held = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0; if !held { keybd_event(VK_CONTROL.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0); } keybd_event(vk, 0, more, 0); keybd_event(vk, 0, more | KEYEVENTF_KEYUP, 0); if !held { keybd_event(VK_CONTROL.0 as u8, 0, KEYEVENTF_KEYUP, 0); } } }
 /// Ctrl + Insert: in a terminal Ctrl + C would stop the program that runs there
 pub fn copy_key() { combo(VK_INSERT.0 as u8, KEYEVENTF_EXTENDEDKEY) }
-/// is this still the window of that program?
-fn theirs(h: isize, pid: u32) -> bool { pid != 0 && crate::needs::pid(HWND(h as _)) == pid }
-/// back to the window the text came from, then Ctrl + V. If it was closed, the text only stays on the clipboard
-pub fn paste_into(h: isize, pid: u32) { small_thread("paste", move || unsafe { if !theirs(h, pid) { return log("translate: the window was closed"); } let _ = SetForegroundWindow(HWND(h as _)); std::thread::sleep(std::time::Duration::from_millis(160)); if GetForegroundWindow().0 as isize == h && theirs(h, pid) { combo(b'V', KEYBD_EVENT_FLAGS(0)); } else { log("translate: the window did not come back"); } }); }
+/// a place in another program: its window, its title, and the field with the keyboard, as far as Windows knows it. A chat or a tab is mostly in the title.
+/// shortcut: another field of the same page looks the same from here
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Spot { pub win: isize, pub pid: u32, title: String, focus: isize }
+/// without what counts unread messages or marks unsaved text: "(3) Chat", "*Notes"
+fn plain_title(s: &str) -> &str { let s = s.trim_start_matches(['*', '•', '●', ' ']); s.strip_prefix('(').and_then(|r| r.split_once(')')).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit() || b == b'+')).map_or(s, |(_, r)| r).trim() }
+pub fn spot(h: HWND) -> Spot { unsafe { let mut b = [0u16; 512]; let n = GetWindowTextW(h, &mut b) as usize; let mut g = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() }; let _ = GetGUIThreadInfo(GetWindowThreadProcessId(h, None), &mut g); Spot { win: h.0 as isize, pid: crate::needs::pid(h), title: plain_title(&String::from_utf16_lossy(&b[..n])).into(), focus: g.hwndFocus.0 as isize } } }
+/// is it still the same place? `front`: it has the keyboard again, so its field can be compared too
+fn same_spot(a: &Spot, b: &Spot, front: bool) -> bool { a.pid != 0 && (a.win, a.pid, &a.title) == (b.win, b.pid, &b.title) && (!front || a.focus == 0 || b.focus == 0 || a.focus == b.focus) }
+/// back to the window the text came from, then Ctrl + V. If it is another place now, the text only stays on the clipboard and the island says so
+pub fn paste_into(s: Spot) { small_thread("paste", move || unsafe { let h = HWND(s.win as _); let no = |why: &str| { log(&format!("translate: not replaced, {why}")); send(Ev::NotPasted); }; if !same_spot(&s, &spot(h), false) { return no("the window is closed or shows something else"); } let _ = SetForegroundWindow(h); std::thread::sleep(std::time::Duration::from_millis(160)); if GetForegroundWindow() == h && same_spot(&s, &spot(h), true) { combo(b'V', KEYBD_EVENT_FLAGS(0)); } else { no("the window or its field did not come back"); } }); }
 
 // ---- files ----
 pub fn text_of(b: &[u8]) -> String { let s = if b.starts_with(&[0xFF, 0xFE]) { String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)).into_owned() }; s.replace("\r\n", "\n").chars().take(60_000).collect() }
@@ -163,8 +170,11 @@ mod tests {
     #[test] fn reads_both_kinds_of_text_files() { assert_eq!(text_of(b"\xEF\xBB\xBFa\r\nb"), "a\nb"); assert_eq!(text_of(&[0xFF, 0xFE, 0x60, 0x4F]), "你"); }
     #[test] #[ignore] fn real_translation() { println!("{:?}", ask("Good morning", "ms")); println!("{:?}", ask("Good morning", "zh-CN")); }
     #[test] #[ignore] fn real_numbers() { let r = channel(); stats(); for _ in 0..3 { if let Ok(Ev::Stats(n)) = r.recv() { println!("{n:?}"); } } stats_end(); }
-    #[test] fn a_closed_window_gets_nothing() { unsafe {
-        let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap(); let (n, p) = (h.0 as isize, std::process::id()); assert!(theirs(n, p) && !theirs(n, p + 1) && !theirs(n, 0)); DestroyWindow(h).unwrap(); assert!(!theirs(n, p) && !theirs(0, 0));
+    #[test] fn another_place_gets_nothing() { unsafe {
+        let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), w!("(2) Chat with Sam"), WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap(); let s = spot(h); assert_eq!((s.pid, s.title.as_str()), (std::process::id(), "Chat with Sam")); assert!(same_spot(&s, &spot(h), true));
+        let _ = SetWindowTextW(h, w!("(3) Chat with Sam")); assert!(same_spot(&s, &spot(h), true), "one more message"); let _ = SetWindowTextW(h, w!("Chat with Kim")); assert!(!same_spot(&s, &spot(h), false), "another chat"); let _ = SetWindowTextW(h, w!("Chat with Sam")); assert!(!same_spot(&s, &Spot { pid: s.pid + 1, ..s.clone() }, false));
+        let f = |n| Spot { focus: n, ..s.clone() }; assert!(!same_spot(&f(5), &f(6), true) && same_spot(&f(5), &f(6), false) && same_spot(&f(5), &f(0), true)); DestroyWindow(h).unwrap(); assert!(!same_spot(&s, &spot(h), false) && !same_spot(&Spot::default(), &Spot::default(), false));
+        assert_eq!(["*Notes", "(12) Mail", "(draft) Mail", "● a.rs", "(9+) X"].map(plain_title), ["Notes", "Mail", "(draft) Mail", "a.rs", "X"]);
     } }
     #[test] #[ignore] fn real_picture() { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } println!("{:?}", read_text(std::fs::read(std::env::var("FAKELOCK_PIC").unwrap()).unwrap())); }
     /// the number the listener gives is the one in the database, and it is the same message; prints counts only

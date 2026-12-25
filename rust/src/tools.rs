@@ -79,9 +79,17 @@ pub const LANGS: [(&str, &str); 24] = [("en", "English"), ("zh-CN", "简体中�
 pub fn lang_name(c: &str) -> &str { LANGS.iter().find(|l| l.0 == c).or_else(|| LANGS.iter().find(|l| l.0.split('-').next() == c.split('-').next())).map_or(c, |l| l.1) }
 #[derive(Clone, Default)]
 pub struct Trans { pub from: Edit, pub to: String, pub out: String, /// the language it was in
-    pub src: String, pub busy: bool, pub bad: bool, pub pick: bool, /// the window the text came from, and its program: the number of a closed window can come back for another one
-    pub win: isize, pub pid: u32, pub n: u32, /// a copy that belongs to us, until then
+    pub src: String, pub busy: bool, pub bad: bool, pub pick: bool, /// what was selected in another program
+    pub got: Option<Got>, pub n: u32, /// a copy that belongs to us, until then
     pub grab: f64 }
+/// how many letters are translated at once
+pub const LONG: usize = 4500;
+/// a selection: where it was, the text as it goes into the field, the spaces around it, and whether it was longer than that
+#[derive(Clone, Default)]
+pub struct Got { pub spot: crate::work::Spot, pub text: String, pub edge: (String, String), pub cut: bool }
+impl Got { pub fn new(spot: crate::work::Spot, s: &str) -> Got { let s = s.replace("\r\n", "\n"); let t = s.trim(); let a = s.len() - s.trim_start().len(); Got { spot, text: t.chars().take(LONG).collect(), edge: (s[..a].into(), s[a + t.len()..].into()), cut: t.chars().count() > LONG } } }
+impl Trans { /// Replace is only right for all of the selection, as it was
+    pub fn whole(&self) -> Option<&Got> { self.got.as_ref().filter(|g| !g.cut && g.text == self.from.s) } fn cut(&self) -> bool { self.got.as_ref().map_or(false, |g| g.cut && g.text == self.from.s) } }
 #[derive(Clone, Default)]
 pub struct Prompt { pub text: String, pub wpm: u32, /// seconds read, and since when it runs
     pub pos: f64, pub run: Option<f64>, /// its buttons are the ones that set it up
@@ -305,7 +313,7 @@ impl Ui<'_, '_> {
         let other = LANGS.iter().position(|l| l.0 == t.to).map_or(false, |i| i > 3); let s = [LANGS[0].1, LANGS[1].1, LANGS[2].1, LANGS[3].1, if other { lang_name(&t.to) } else { "···" }]; self.segment(Seg::Lang, k.x, y, k.w, &s, Some(BLUE));
         let f = r(k.x, k.y + 1.0 * u, k.w, 1.0 * u); p.rr(f, 0.35 * u, WHITE.a(0.09 + 0.03 * self.lit(Act::Field))); self.field(&t.from.clone(), r(f.x + 0.3 * u, f.y + 0.24 * u, f.w - 0.6 * u, f.h - 0.4 * u), 0.38, tr("Type, or select text and press Ctrl+Alt+T"), m.x.typing.then_some(BLUE), 0.0, Act::Field); self.hit(f, Act::Field);
         let o = r(k.x + 0.05 * u, k.y + 2.15 * u, k.w - 0.1 * u, k.h - 3.05 * u); if t.busy { let a = 0.45 + 0.35 * (m.now * 5.0).sin() as f32; self.t(tr("Translating"), o.x, o.y + 0.35 * u, o.w, 0.46, 600, Al::L, WHITE.a(a)); } else if t.bad { self.t(tr("No answer. Check the internet"), o.x, o.y + 0.35 * u, o.w, 0.42, 500, Al::L, RED2); } else { let mut s = 0.5; while s > 0.38 && !p.g.fits(&t.out, Fam::Text, s * u, 600, o.w, o.h) { s -= 0.03; } p.clip(o, || p.para(&t.out, o, Fam::Text, s * u, 600, Al::L, WHITE)); }
-        let y = k.y + k.h - 0.4 * u; if !t.out.is_empty() && !t.busy { if !t.src.is_empty() { self.t(lang_name(&t.src), k.x + 0.05 * u, y, 3.0 * u, 0.37, 500, Al::L, GREY); } let a = self.cap_w(0, tr("Copy")); let b = self.cap_w(0, tr("Replace")); if t.win != 0 { self.chip(k.x + k.w - b, y, tr("Replace"), Act::TUse, Some(BLUE)); self.chip(k.x + k.w - b - a - 0.16 * u, y, tr("Copy"), Act::TCopy, None); } else { self.chip(k.x + k.w - a, y, tr("Copy"), Act::TCopy, None); } }
+        let y = k.y + k.h - 0.4 * u; if !t.out.is_empty() && !t.busy { if t.cut() || !t.src.is_empty() { self.t(if t.cut() { tr("Only the first 4,500 letters") } else { lang_name(&t.src) }, k.x + 0.05 * u, y, if t.cut() { 6.0 } else { 3.0 } * u, 0.37, 500, Al::L, GREY); } let a = self.cap_w(0, tr("Copy")); let b = self.cap_w(0, tr("Replace")); if t.whole().is_some() { self.chip(k.x + k.w - b, y, tr("Replace"), Act::TUse, Some(BLUE)); self.chip(k.x + k.w - b - a - 0.16 * u, y, tr("Copy"), Act::TCopy, None); } else { self.chip(k.x + k.w - a, y, tr("Copy"), Act::TCopy, None); } }
     }
     fn notes_page(&mut self, q: R) {
         let (u, m) = (self.u, self.m); let k = q.inset(EDGE * u); self.t(tr("Notes"), k.x, k.y + 0.36 * u, k.w, 0.46, 700, Al::L, C::rgb(0xFFD60A)); if !m.x.notes.s.is_empty() { let w = self.cap_w(0, tr("Copy")); self.chip(k.x + k.w - w, k.y + 0.4 * u, tr("Copy"), Act::NCopy, None); }
@@ -397,6 +405,11 @@ mod tests {
     #[test] fn a_set_of_choices_slides_and_rests() {
         let mut t = Tools::default(); t.step(0.0, View::Idle); assert_eq!(t.segs[Seg::Focus as usize].pos.x, 0.0); t.rest = true; let k = Seg::Focus as usize; assert!(t.step(0.02, View::Home) && t.segs[k].pos.x < 0.9); let mut n = 0; while t.step(1.0 / 144.0, View::Home) { n += 1; assert!(n < 400, "never rests"); } assert_eq!((t.segs[k].pos.x, t.segs[k].lift.x), (1.0, 0.0));
         t.rest = false; t.step(0.01, View::Notes); assert_eq!(t.segs[k].pos.x, 0.0, "nobody saw it: it is just there"); t.held = Some(Seg::Focus); t.segs[k].press(); t.segs[k].drag(0.6); for _ in 0..200 { t.step(0.01, View::Home); } assert!((t.segs[k].pos.x - 0.6).abs() < 0.01); t.step(0.01, View::Notes); assert_eq!(t.held, None);
+    }
+    #[test] fn only_the_whole_selection_is_replaced() {
+        let mut t = Trans::default(); let mut take = |t: &mut Trans, s: &str| { let g = Got::new(Default::default(), s); t.from.set(&g.text); t.got = Some(g); }; take(&mut t, "  one\r\ntwo \n"); assert_eq!((t.from.s.as_str(), t.whole().unwrap().edge.clone()), ("one\ntwo", ("  ".into(), " \n".into())));
+        t.from.put("x", 99); assert!(t.whole().is_none(), "edited by hand"); t.from.back(); assert!(t.whole().is_some());
+        take(&mut t, &"é".repeat(LONG)); assert!(t.whole().is_some() && !t.cut()); take(&mut t, &"é".repeat(LONG + 1)); assert!(t.whole().is_none() && t.cut() && t.from.s.chars().count() == LONG);
     }
     #[test] fn the_two_cards_never_show_the_same() { let mut t = Tools::default(); for _ in 0..12 { t.swap(0); assert_ne!(t.show[0], t.show[1]); t.swap(1); assert_ne!(t.show[0], t.show[1]); } let mut o = Tools::default(); o.load(&t.save()); assert_eq!(o.show, t.show); }
 }
