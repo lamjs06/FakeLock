@@ -32,7 +32,7 @@ pub struct Remove { pub step: Step, pub item: Item, /// answers with another num
     pub n: u32 }
 impl Remove { pub fn busy(&self) -> bool { matches!(self.step, Step::Looking | Step::Ending | Step::Moving | Step::Open) } }
 
-const PROTECTED: &str = "Windows or your own files need this folder"; const USED: &str = "Something still uses it"; const NO_BIN: &str = "It does not fit into the Recycle Bin, so it stays"; const FULL: &str = "The Recycle Bin is too full for it. Empty it first"; const LOST: &str = "It is gone, but Windows did not say where to. Look in the Recycle Bin";
+const PROTECTED: &str = "Windows or your own files need this folder"; const USED: &str = "Something still uses it"; const NO_BIN: &str = "It does not fit into the Recycle Bin, so it stays"; const FULL: &str = "The Recycle Bin is too full for it. Empty it first"; const UNSURE: &str = "Windows did not say how full the Recycle Bin is, so it stays"; const BLIND: &str = "Some folders in it cannot be read, so its size is not known. It stays"; const LOST: &str = "It is gone, but Windows did not say where to. Look in the Recycle Bin";
 
 // ---- what may go ----
 /// one spelling for a path: no links, no "\\?\", small letters
@@ -68,17 +68,18 @@ impl Guard {
     }
 }
 
-/// how many bytes the Recycle Bin of this drive takes at most, and how many are in it: to make room Windows would delete the oldest things in it for good. None = the drive has none, or it is turned off: there Windows deletes for good.
+/// how many bytes the Recycle Bin of this drive takes at most, and how many are in it, if Windows says so: to make room Windows would delete the oldest things in it for good. None = the drive has none, or it is turned off: there Windows deletes for good.
 /// Windows does not tell in time: for a file of 15 TB `PreDeleteItem` still says it can go to the bin
-fn bin_room(p: &Path) -> Option<(u64, u64)> { unsafe {
+fn bin_room(p: &Path) -> Option<(u64, Option<u64>)> { unsafe {
     use windows::Win32::Storage::FileSystem::*; let (mut root, mut vol) = ([0u16; 261], [0u16; 64]); GetVolumePathNameW(&HSTRING::from(p), &mut root).ok()?; let root = PCWSTR(root.as_ptr()); if GetDriveTypeW(root) != 3 { return None; } GetVolumeNameForVolumeMountPointW(root, &mut vol).ok()?;
     let id = String::from_utf16_lossy(&vol[..vol.iter().position(|c| *c == 0)?]); let id = id.trim_start_matches(r"\\?\Volume").trim_end_matches('\\'); let key = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}"));
     let get = |n: PCWSTR| { let (mut v, mut z) = (0u32, 4u32); RegGetValueW(HKEY_CURRENT_USER, &key, n, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut z)).is_ok().then_some(v) }; if get(w!("NukeOnDelete")) == Some(1) { return None; }
     // a bin that was never used has no number yet; Windows then takes at least 5 % of the drive
     let most = get(w!("MaxCapacity")).map(|m| (m as u64) << 20).or_else(|| { let mut all = 0; GetDiskFreeSpaceExW(root, None, Some(&mut all), None).ok()?; Some(all / 20) })?;
-    let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() }; let used = SHQueryRecycleBinW(root, &mut q).map_or(0, |_| q.i64Size.max(0) as u64); Some((most, used))
+    let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() }; // on a drive where nothing was ever deleted there is no bin yet, and nothing in it
+    let used = SHQueryRecycleBinW(root, &mut q).ok().map(|_| q.i64Size.max(0) as u64).or_else(|| (!Path::new(&root.to_string().ok()?).join("$Recycle.Bin").exists()).then_some(0)); Some((most, used))
 } }
-fn fits(bytes: u64, room: Option<(u64, u64)>) -> std::result::Result<(), &'static str> { match room { Some((most, used)) if bytes <= most => if bytes <= most.saturating_sub(used) { Ok(()) } else { Err(FULL) }, _ => Err(NO_BIN) } }
+fn fits(bytes: u64, room: Option<(u64, Option<u64>)>) -> std::result::Result<(), &'static str> { match room { Some((most, used)) if bytes <= most => match used { None => Err(UNSURE), Some(u) if bytes <= most.saturating_sub(u) => Ok(()), _ => Err(FULL) }, _ => Err(NO_BIN) } }
 
 // ---- which app it is ----
 unsafe fn text(k: HKEY, sub: &HSTRING, name: PCWSTR) -> Option<String> { let mut b = vec![0u16; 2048]; let n = loop { let mut n = b.len() as u32 * 2; match RegGetValueW(k, sub, name, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) { ERROR_SUCCESS => break n, ERROR_MORE_DATA if b.len() < 1 << 20 => b.resize(b.len() * 4, 0), _ => return None } }; let s = String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]); let s = s.trim_matches(['\0', ' ']); (!s.is_empty()).then(|| s.to_string()) }
@@ -145,10 +146,10 @@ unsafe fn born(h: HANDLE) -> u64 { let mut t = [FILETIME::default(); 4]; let [a,
 unsafe fn image(h: HANDLE) -> Option<PathBuf> { let mut b = [0u16; 1024]; let mut n = 1024; QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).ok()?; Some(String::from_utf16_lossy(&b[..n as usize]).into()) }
 /// shortcut: only so many files are asked who holds them, for Windows gets slow with more. One beyond that is not named before, the delete then stops with "Something still uses it"; raise it if that happens often
 const FILES: usize = 800;
-/// the size of files and folders, without those in `skip`, and up to `FILES` of the files. Links are not followed
-fn walk(p: &[PathBuf], skip: &[PathBuf]) -> (u64, Vec<PathBuf>) {
-    let (mut bytes, mut files, mut todo) = (0, vec![], p.to_vec()); let out = |p: &Path| !skip.is_empty() && skip.iter().any(|s| s.as_os_str().eq_ignore_ascii_case(p));
-    while let Some(p) = todo.pop() { let Ok(m) = std::fs::symlink_metadata(&p) else { continue }; if m.is_symlink() { continue; } if m.is_dir() { if out(&p) { continue; } todo.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path())); } else { bytes += m.len(); if files.len() < FILES { files.push(p); } } } (bytes, files)
+/// the size of files and folders, without those in `skip`, up to `FILES` of the files, and whether all of it could be read. Links are not followed
+fn walk(p: &[PathBuf], skip: &[PathBuf]) -> (u64, Vec<PathBuf>, bool) {
+    let (mut bytes, mut files, mut todo, mut whole) = (0, vec![], p.to_vec(), true); let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound; let out = |p: &Path| !skip.is_empty() && skip.iter().any(|s| s.as_os_str().eq_ignore_ascii_case(p));
+    while let Some(p) = todo.pop() { let m = match std::fs::symlink_metadata(&p) { Ok(m) => m, Err(e) => { whole &= gone(e); continue; } }; if m.is_symlink() { continue; } if m.is_dir() { if out(&p) { continue; } match std::fs::read_dir(&p) { Ok(d) => for e in d { match e { Ok(e) => todo.push(e.path()), Err(e) => whole &= gone(e) } }, Err(e) => whole &= gone(e) } } else { bytes += m.len(); if files.len() < FILES { files.push(p); } } } (bytes, files, whole)
 }
 /// the processes of all services. Those that Windows starts for each user run in your session
 fn services() -> Vec<u32> { unsafe {
@@ -186,7 +187,7 @@ fn find(p: &Path) -> std::result::Result<Item, &'static str> {
     let g = Guard::new(); let ok = |p: &Path| !g.stays(p); let (dead, list): (Vec<App>, Vec<App>) = apps().into_iter().partition(|a| a.dead); let link = p.extension().map_or(false, |e| e.eq_ignore_ascii_case("lnk")); let real = if link { target(p) } else { Some(p.to_path_buf()) }; let full = real.as_deref().and_then(norm); let mut name = name(p);
     let program = full.as_ref().map_or(link, |f| f.is_dir() || f.extension().map_or(false, |e| e == "exe"));
     if let Some(a) = owner(&list, full.as_deref().filter(|f| program && ok(f)), &name, link, &ok).filter(|_| program) {
-        if a.key.2 == "FakeLock" { return Err("PlayIsland is uninstalled in its Settings"); } let all: Vec<App> = list.iter().chain(&dead).cloned().collect(); let (home, skip) = places(a, &all, &ok); let (bytes, files) = walk(&home, &skip); let run = running(&home, &skip, &files);
+        if a.key.2 == "FakeLock" { return Err("PlayIsland is uninstalled in its Settings"); } let all: Vec<App> = list.iter().chain(&dead).cloned().collect(); let (home, skip) = places(a, &all, &ok); let (bytes, files, _) = walk(&home, &skip); let run = running(&home, &skip, &files);
         // the folder of the app nearest around it, and whether others live there too
         let f = full.as_deref().unwrap_or(Path::new("")); let near = homes(a, &ok).into_iter().filter(|h| f.starts_with(h)).max_by_key(|h| h.components().count()); let shared = near.map_or(false, |h| all.iter().any(|o| o.key != a.key && homes(o, &ok).iter().any(|o| *o != h && o.starts_with(&h)))); if shared && home.iter().all(|h| !f.starts_with(h)) && list.iter().any(|o| o.key != a.key && homes(o, &ok).iter().any(|h| h.starts_with(f))) { return Err("Installed apps are in it. Uninstall them first"); }
         return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run, data: None, part: f.is_dir() && home.iter().any(|h| h != f && f.starts_with(h)), shared, homes: home, skip, left: None });
@@ -196,7 +197,9 @@ fn find(p: &Path) -> std::result::Result<Item, &'static str> {
     // more than one app says it lives here, so nobody can tell whose it is
     if program && list.iter().any(|a| homes(a, &ok).iter().any(|h| full.starts_with(h))) { return Err("It belongs to an installed app. Uninstall that app instead"); }
     let left = dead.iter().find(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full) || full.starts_with(h))).map(|a| a.name.clone());
-    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(&[p.into()], &[]); fits(bytes, bin_room(p))?; Ok(Item { run: running(&[full.clone()], &[], &files), data: g.data(&full), part: false, shared: false, homes: vec![], skip: vec![], left, path: p.into(), name, bytes, app: None })
+    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files, whole) = walk(&[p.into()], &[]);
+    // the bin of the drive where it really lies: a link in the way can lead to another one
+    if !whole { return Err(BLIND); } fits(bytes, bin_room(&full))?; Ok(Item { run: running(&[full.clone()], &[], &files), data: g.data(&full), part: false, shared: false, homes: vec![], skip: vec![], left, path: p.into(), name, bytes, app: None })
 }
 /// what runs from it now
 fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = if i.homes.is_empty() { norm(&i.path).filter(|p| !g.stays(p)).into_iter().collect() } else { i.homes.clone() }; running(&p, &i.skip, &walk(&p, &i.skip).1) }
@@ -349,14 +352,14 @@ mod tests {
         let mut c = hidden(&mut std::process::Command::new(&exe)).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(300)); let app = Item { app: Some(App { cmd: "no-such-uninstaller.exe".into(), dir: Some(d.clone()), ..Default::default() }), homes: vec![norm(&d).unwrap()], ..i.clone() }; let (s, k) = take(Item { run: vec![], ..app.clone() }); assert_eq!((s, k.unwrap().run[0].pid), (Step::Ready, c.id())); let _ = c.kill(); let _ = c.wait(); assert!(matches!(take(Item { run: vec![], ..app }).0, Step::No(_)));
         // a file that is open is found too, and this program never offers to end itself
         let hold = std::fs::File::open(d.join("sub/a.txt")).unwrap(); assert!(find(&d).unwrap().run.is_empty()); drop(hold);
-        let b = recycle(&d).unwrap(); assert!(!d.exists() && b.exists(), "{b:?}"); assert!(bin_room(&d).unwrap().1 >= i.bytes, "the bin says how full it is"); restore(&b, &d).unwrap(); assert_eq!(std::fs::read_to_string(d.join("sub/a.txt")).unwrap(), "hello"); assert!(!b.exists()); assert!(restore(&b, &d).is_err()); std::fs::remove_dir_all(&d).unwrap();
+        let b = recycle(&d).unwrap(); assert!(!d.exists() && b.exists(), "{b:?}"); assert!(bin_room(&d).unwrap().1.unwrap() >= i.bytes, "the bin says how full it is"); restore(&b, &d).unwrap(); assert_eq!(std::fs::read_to_string(d.join("sub/a.txt")).unwrap(), "hello"); assert!(!b.exists()); assert!(restore(&b, &d).is_err()); std::fs::remove_dir_all(&d).unwrap();
     } }
     /// nothing is moved here: a small file fits into the bin, one of 15 TB (an empty, sparse one) is refused before Windows is asked
     #[test] fn too_large_for_the_bin() { unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let d = std::env::temp_dir().join(format!("playisland-large-test-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();
         let (a, b) = (d.join("small.bin"), d.join("large.bin")); std::fs::write(&a, "x").unwrap(); let f = std::fs::File::create(&b).unwrap(); let sparse = hidden(std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&b)).output().map_or(false, |o| o.status.success()); let large = sparse && f.set_len(15 << 40).is_ok(); drop(f);
         let (one, two) = (find(&a), find(&b)); let room = bin_room(&d); std::fs::remove_dir_all(&d).unwrap(); assert!(large, "the large file could not be made"); assert!(one.is_ok(), "{one:?}"); assert_eq!(two, Err(NO_BIN)); assert!(room.map_or(false, |r| r.0 > 1 << 30), "{room:?}");
-        assert_eq!([fits(5, Some((10, 5))), fits(6, Some((10, 5))), fits(1, Some((10, 12))), fits(11, Some((10, 0))), fits(0, None)], [Ok(()), Err(FULL), Err(FULL), Err(NO_BIN), Err(NO_BIN)]); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
+        assert_eq!([fits(5, Some((10, Some(5)))), fits(6, Some((10, Some(5)))), fits(1, Some((10, Some(12)))), fits(11, Some((10, Some(0)))), fits(0, None), fits(1, Some((10, None)))], [Ok(()), Err(FULL), Err(FULL), Err(NO_BIN), Err(NO_BIN), Err(UNSURE)]); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
     } }
     /// a value of any length is read, up to 2 MB
     #[test] fn long_texts_in_the_registry() { unsafe {
@@ -375,6 +378,11 @@ mod tests {
         put(w!("DisplayName"), "PlayIsland Test App"); put(w!("InstallLocation"), &a.to_string_lossy()); put(w!("UninstallString"), "unins000.exe /S"); let left = |p: &Path| find(p).map(|i| (i.left, i.app.is_some())); let name = Some("PlayIsland Test App".to_string());
         let got = [left(&a), left(&a.join("sub")), left(&d)]; std::fs::write(a.join("unins000.exe"), "x").unwrap(); let now = find(&a); let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &sub); let plain = left(&a); std::fs::remove_dir_all(&d).unwrap();
         assert_eq!(got, [Ok((name.clone(), false)), Ok((name.clone(), false)), Ok((name, false))]); let cmd = now.unwrap().app.unwrap().cmd; assert!(cmd.ends_with("unins000.exe\" /S") && cmd.starts_with('"'), "{cmd}"); assert_eq!(plain, Ok((None, false)));
+    } }
+    /// a folder in it that nobody may list: its size is a guess, so nothing goes
+    #[test] fn what_cannot_be_read_stays() { unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let d = std::env::temp_dir().join(format!("playisland-blind-test-{}", std::process::id())); std::fs::create_dir_all(d.join("shut")).unwrap(); std::fs::write(d.join("shut/a"), "x").unwrap(); assert!(find(&d).is_ok());
+        let acl = |a: &[&str]| hidden(std::process::Command::new("icacls").arg(d.join("shut")).args(a)).output().unwrap().status.success(); assert!(acl(&["/deny", "*S-1-1-0:(RD)"])); let got = find(&d).map(|i| i.bytes); assert!(acl(&["/remove:d", "*S-1-1-0"])); std::fs::remove_dir_all(&d).unwrap(); assert_eq!(got, Err(BLIND));
     } }
     #[test] fn waiting_ends_with_the_uninstaller() {
         let p = |v: &[(u32, u32)]| v.iter().map(|x| (x.0, x.1, String::new())).collect::<Vec<_>>(); let mut t = vec![10]; assert!(family(&mut t, &p(&[(10, 1), (5, 1)]))); assert!(family(&mut t, &p(&[(13, 12), (12, 10), (5, 1)])), "the first one ended, its copy still asks"); assert!(family(&mut t, &p(&[(13, 12)]))); assert!(!family(&mut t, &p(&[(5, 1)])));
