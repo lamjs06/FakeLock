@@ -113,12 +113,20 @@ No admin rights are needed. To update from 1.8, use **Updates** in Settings or r
 
 ## Your data
 
-Your password, face, clips and reminders stay on your PC, in `%LOCALAPPDATA%\FakeLock`. The password is a salted PBKDF2 hash. Pinned texts, reminders and, if you set up Discord, its app secret and access token are encrypted for your Windows user. Other clips are never saved.
+Your password, face, clips, notes and reminders stay on your PC, in `%LOCALAPPDATA%\FakeLock`. The password is a salted PBKDF2 hash. Pinned texts, reminders, notes, the teleprompter script and, if you set up Discord, its app secret and access token are encrypted for your Windows user. Other clips are never saved.
+
+What some tools do with your text and pictures:
+
+- **Translate:** nothing is sent before you ask. `Ctrl + Alt + T` presses Copy in the window you are in. It then sends this text, up to 4,500 letters, and the language you want to Google Translate, and puts back the text or picture that was on the clipboard before. The clipboard page does not keep the copied text, but the clipboard history of Windows (`Win + V`) can, if you turned it on. **Replace** pastes only if the window the text came from is still open. The translation then stays on the clipboard.
+- **Text Capture:** Windows reads the text on your PC, nothing is sent. PlayIsland does not save the picture. The Snipping Tool of Windows takes it, and it can save its own copy in `Pictures\Screenshots`; you can turn that off in its settings.
+- **Reply to a notification:** your text goes to the app the message came from, as soon as you press Enter or Send. There is no second question. PlayIsland does not save it or write it into the log.
 
 PlayIsland goes online for these things only:
 
 - **Lyrics:** the title and artist of the song go to Better Lyrics, NetEase and LRCLIB.
-- **Weather and air quality:** the place you chose goes to Open-Meteo.
+- **Covers:** to find a large cover, the title and artist go to the music search of Apple. The picture comes from Apple or Google.
+- **Weather and air quality:** the place you chose, and what you type to find it, goes to Open-Meteo.
+- **Translate:** the text you translate goes to Google Translate.
 - **Updates:** it asks GitHub for the latest release. A download only runs if its SHA-256 is the one GitHub shows for it. That finds a damaged file, but it would not help if somebody took over the GitHub account, because the file and its SHA-256 come from the same place. The file is not signed.
 - **Copilot limits:** if you use the GitHub command line tool `gh`, it asks GitHub for them when you open the AI agent page.
 - **Google Calendar and Discord controls:** only if you set them up.

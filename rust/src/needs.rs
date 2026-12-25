@@ -134,7 +134,7 @@ pub(crate) fn program(path: &str) -> String { unsafe {
     if !VerQueryValueW(b.as_ptr() as _, &HSTRING::from(format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", t[0], t[1])), &mut o, &mut len).as_bool() || len == 0 { return stem; }
     let s = String::from_utf16_lossy(std::slice::from_raw_parts(o as *const u16, len as usize)); let s = s.trim_matches(['\0', ' ']); if s.is_empty() { stem } else { s.to_string() }
 } }
-fn pid(h: HWND) -> u32 { let mut p = 0; unsafe { GetWindowThreadProcessId(h, Some(&mut p)); } p }
+pub fn pid(h: HWND) -> u32 { let mut p = 0; unsafe { GetWindowThreadProcessId(h, Some(&mut p)); } p }
 /// a window you can see that does not answer. Windows puts a pale copy ("Ghost") over it, which belongs to Windows itself; the shell and
 /// the frame of Store apps hold much more than one window, so they are left alone
 fn hangs() -> Option<HWND> { unsafe {

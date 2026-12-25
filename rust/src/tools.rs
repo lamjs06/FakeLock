@@ -79,8 +79,8 @@ pub const LANGS: [(&str, &str); 24] = [("en", "English"), ("zh-CN", "简体中�
 pub fn lang_name(c: &str) -> &str { LANGS.iter().find(|l| l.0 == c).or_else(|| LANGS.iter().find(|l| l.0.split('-').next() == c.split('-').next())).map_or(c, |l| l.1) }
 #[derive(Clone, Default)]
 pub struct Trans { pub from: Edit, pub to: String, pub out: String, /// the language it was in
-    pub src: String, pub busy: bool, pub bad: bool, pub pick: bool, /// the window the text came from
-    pub win: isize, pub n: u32, /// a copy that belongs to us, until then
+    pub src: String, pub busy: bool, pub bad: bool, pub pick: bool, /// the window the text came from, and its program: the number of a closed window can come back for another one
+    pub win: isize, pub pid: u32, pub n: u32, /// a copy that belongs to us, until then
     pub grab: f64 }
 #[derive(Clone, Default)]
 pub struct Prompt { pub text: String, pub wpm: u32, /// seconds read, and since when it runs

@@ -433,7 +433,7 @@ impl App {
             Ev::ProgGone(id) => { if id == "qs" { self.m.x.file = None; self.m.x.thumb = None; } self.m.progs.retain(|p| p.id != id) }
             Ev::Key(Key::Lock) => if self.on("lockScreen", true) { self.lock("Win+L") } else { self.real_lock() }, Ev::Key(Key::Record) => self.record(),
             Ev::Key(Key::Remind) => self.write(),
-            Ev::Key(Key::Translate) => if !self.locked && !self.full && self.on("notch", true) { self.m.x.tr.win = unsafe { GetForegroundWindow().0 as isize }; self.held = crate::clip::read(); self.m.x.tr.grab = now + 0.9; crate::work::copy_key(); },
+            Ev::Key(Key::Translate) => if !self.locked && !self.full && self.on("notch", true) { let h = unsafe { GetForegroundWindow() }; self.m.x.tr.win = h.0 as isize; self.m.x.tr.pid = crate::needs::pid(h); self.held = crate::clip::read(); self.m.x.tr.grab = now + 0.9; crate::work::copy_key(); },
             Ev::Key(Key::Scan) => if !self.locked && self.on("notch", true) { self.act(Act::Scan, 0.0) },
             Ev::Key(Key::Saved) => { self.settings(); }
             Ev::Key(Key::Usage) => { let v = if self.opened == Some(View::Agents) { None } else { Some(View::Agents) }; match v { Some(v) => { self.open(v); self.leave = Some(now + 6.0) } None => self.opened = None } }
@@ -725,7 +725,7 @@ impl App {
                 if w.black { self.dark = black(); DARK.store(self.dark.is_some(), Relaxed); self.show_island(true); } self.moving = true; }
             Act::TTo(i) => { self.m.x.tr.to = crate::tools::LANGS[i].0.into(); self.m.x.tr.pick = false; self.keep = Some(now); self.translate(); } Act::TPick => self.m.x.tr.pick = true,
             Act::TCopy | Act::NCopy | Act::OCopy => { let s = match a { Act::TCopy => self.m.x.tr.out.clone(), Act::NCopy => self.m.x.notes.s.clone(), _ => self.m.x.read() }; if crate::clip::put(&crate::clip::What::Text(s), self.inp, false) { self.m.x.typing = false; self.opened = None; } else { log("clipboard: another program holds it"); } }
-            Act::TUse => { let s = self.m.x.tr.out.clone(); let h = self.m.x.tr.win; self.hush = now + 0.6; if crate::clip::put(&crate::clip::What::Text(s), self.inp, false) { self.m.x.typing = false; self.back = None; self.opened = None; crate::work::paste_into(h); } }
+            Act::TUse => { let s = self.m.x.tr.out.clone(); let (h, p) = (self.m.x.tr.win, self.m.x.tr.pid); self.hush = now + 0.6; if crate::clip::put(&crate::clip::What::Text(s), self.inp, false) { self.m.x.typing = false; self.back = None; self.opened = None; crate::work::paste_into(h, p); } }
             Act::OTrans => { let s = self.m.x.ocr.clone(); self.m.x.tr.from.set(&s); self.m.x.tr.win = 0; self.m.x.tr.out.clear(); self.open(View::Trans); self.translate(); }
             Act::Care(i) => { let c = &mut self.m.x.care; c.done[i] += 1; c.last[i] = now; c.asked = None; c.look = None; if self.opened == Some(View::Pause) { self.opened = None; } self.keep = Some(now); }
             Act::CareNext => { let c = &mut self.m.x.care; c.look = Some((c.shown(now) + 1) % 3); } Act::CareHold => { let c = &mut self.m.x.care; c.hold = !c.hold; if !c.hold { c.last = [now; 3]; } self.keep = Some(now); }

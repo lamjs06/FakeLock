@@ -116,8 +116,10 @@ pub fn wipe_end() { KEYS.store(0, Relaxed); MOUSE.store(0, Relaxed); }
 fn combo(vk: u8, more: KEYBD_EVENT_FLAGS) { unsafe { for k in [VK_MENU, VK_SHIFT, VK_T, VK_LWIN] { if GetAsyncKeyState(k.0 as i32) < 0 { keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0); keybd_event(k.0 as u8, 0, KEYEVENTF_KEYUP, 0); } } let held = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0; if !held { keybd_event(VK_CONTROL.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0); } keybd_event(vk, 0, more, 0); keybd_event(vk, 0, more | KEYEVENTF_KEYUP, 0); if !held { keybd_event(VK_CONTROL.0 as u8, 0, KEYEVENTF_KEYUP, 0); } } }
 /// Ctrl + Insert: in a terminal Ctrl + C would stop the program that runs there
 pub fn copy_key() { combo(VK_INSERT.0 as u8, KEYEVENTF_EXTENDEDKEY) }
-/// back to the window the text came from, then Ctrl + V
-pub fn paste_into(h: isize) { small_thread("paste", move || unsafe { let _ = SetForegroundWindow(HWND(h as _)); std::thread::sleep(std::time::Duration::from_millis(160)); if GetForegroundWindow().0 as isize == h { combo(b'V', KEYBD_EVENT_FLAGS(0)); } else { log("translate: the window did not come back"); } }); }
+/// is this still the window of that program?
+fn theirs(h: isize, pid: u32) -> bool { pid != 0 && crate::needs::pid(HWND(h as _)) == pid }
+/// back to the window the text came from, then Ctrl + V. If it was closed, the text only stays on the clipboard
+pub fn paste_into(h: isize, pid: u32) { small_thread("paste", move || unsafe { if !theirs(h, pid) { return log("translate: the window was closed"); } let _ = SetForegroundWindow(HWND(h as _)); std::thread::sleep(std::time::Duration::from_millis(160)); if GetForegroundWindow().0 as isize == h && theirs(h, pid) { combo(b'V', KEYBD_EVENT_FLAGS(0)); } else { log("translate: the window did not come back"); } }); }
 
 // ---- files ----
 pub fn text_of(b: &[u8]) -> String { let s = if b.starts_with(&[0xFF, 0xFE]) { String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)).into_owned() }; s.replace("\r\n", "\n").chars().take(60_000).collect() }
@@ -154,6 +156,9 @@ mod tests {
     #[test] fn reads_both_kinds_of_text_files() { assert_eq!(text_of(b"\xEF\xBB\xBFa\r\nb"), "a\nb"); assert_eq!(text_of(&[0xFF, 0xFE, 0x60, 0x4F]), "你"); }
     #[test] #[ignore] fn real_translation() { println!("{:?}", ask("Good morning", "ms")); println!("{:?}", ask("Good morning", "zh-CN")); }
     #[test] #[ignore] fn real_numbers() { let r = channel(); stats(); for _ in 0..3 { if let Ok(Ev::Stats(n)) = r.recv() { println!("{n:?}"); } } stats_end(); }
+    #[test] fn a_closed_window_gets_nothing() { unsafe {
+        let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap(); let (n, p) = (h.0 as isize, std::process::id()); assert!(theirs(n, p) && !theirs(n, p + 1) && !theirs(n, 0)); DestroyWindow(h).unwrap(); assert!(!theirs(n, p) && !theirs(0, 0));
+    } }
     #[test] #[ignore] fn real_picture() { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } println!("{:?}", read_text(std::fs::read(std::env::var("FAKELOCK_PIC").unwrap()).unwrap())); }
     /// the number the listener gives is the one in the database, and it is the same message; prints counts only
     #[test] #[ignore] fn real_ids() { use windows::UI::Notifications::{Management::*, *}; unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } let l = UserNotificationListener::Current().unwrap(); let (mut all, mut found, mut same) = (0, 0, 0);
