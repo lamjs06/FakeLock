@@ -399,7 +399,7 @@ impl App {
             }
             Ev::Mouse(b) => { let b = b.filter(|_| self.on("devices", true)); let old = std::mem::replace(&mut self.m.mouse, b.map(|b| b.0)); if let Some((b, c)) = b { if crate::mouse::runs_low(old, b, c) { self.note(Note::MouseLow(b), 3.5); } } }
             // our own copies: a picture to read
-            Ev::Clip(crate::clip::What::Picture(d), ..) if now < self.m.x.ocr_wait => { self.m.x.ocr_wait = 0.0; self.m.x.reading = true; self.m.x.ocr.clear(); crate::work::ocr(d); self.open(View::Ocr); }
+            Ev::Shot(Some(crate::clip::What::Picture(d))) => { self.m.x.reading = true; self.m.x.ocr.clear(); self.m.x.ocr_n += 1; crate::work::ocr(d, self.m.x.ocr_n); self.open(View::Ocr); } Ev::Shot(_) => log("text in a picture: the picture could not be read"),
             Ev::Picked(n, w, copy) => {
                 if n != self.pick { return; } self.pick += 1; self.slow_until = 0.0; let old = self.held.take();
                 // back to what you had copied, unless something else was copied since
@@ -429,7 +429,7 @@ impl App {
             Ev::Stats(n) => { let b = self.m.battery.map_or(0.0, |b| b.0 as f32); let pc = |x: (f64, f64)| if x.1 > 0.0 { (100.0 * x.0 / x.1) as f32 } else { 0.0 }; let s = &mut self.m.x.stats; for (i, v) in [n.cpu, pc(n.ram), n.gpu, pc(n.disk), (n.net.0 + n.net.1) as f32, b].into_iter().enumerate() { s[i].push(v); } (s[1].used, s[1].total) = n.ram; (s[3].used, s[3].total) = n.disk; (s[4].down, s[4].up) = n.net; }
             Ev::Translated(n, a) => { let t = &mut self.m.x.tr; if n == t.n { t.busy = false; match a { Some((s, src, _)) => { t.out = s; t.src = src; } None => { t.bad = true; t.out.clear(); } } } }
             Ev::NotPasted => self.note(Note::Text(0xE7BA, ORANGE, crate::lang::tr("Not replaced").into(), crate::lang::tr("Paste it with Ctrl + V").into()), 4.0),
-            Ev::Read(s) => { self.m.x.reading = false; self.m.x.ocr = s; }
+            Ev::Read(n, s) => if n == self.m.x.ocr_n { self.m.x.reading = false; self.m.x.ocr = s; }
             Ev::Script(s) => { self.m.x.prompt.text = s; self.m.x.prompt.pos = 0.0; self.m.x.prompt.run = None; self.keep = Some(now); self.open(View::Prompt); }
             Ev::Thumb(b) => self.m.x.thumb = self.g.ctx().ok().and_then(|c| self.g.from_hbitmap(&c, b).ok()),
             Ev::Behind(b) => { self.clear = if self.m.behind.is_some() { 0.95 - 0.2 * b } else { 0.54 - 0.24 * b }; self.dirty = true; }
@@ -612,7 +612,7 @@ impl App {
                 // the selection we asked for. After the page came it can only be a slow program, as long as the keys go to us: then nobody copies there by hand
                 let mine = self.m.x.tr.grab > 0.0 || now < self.slow_until && unsafe { GetForegroundWindow() } == self.inp;
                 if mine && crate::work::copied_from(&self.spot, unsafe { windows::Win32::System::DataExchange::GetClipboardOwner() }.map_or(0, crate::needs::pid)) { self.hush = now + 0.6; let n = self.pick; crate::clip::take(move |w, c| Ev::Picked(n, w, c)); }
-                else if now < self.m.x.ocr_wait && unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(8).is_ok() } { crate::clip::fetch(String::new()) } else if now >= self.hush && self.on("clipboard", true) { self.copied() } },
+                else if now < self.m.x.ocr_wait && unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(8).is_ok() } && shot_by(&copier()) { self.m.x.ocr_wait = 0.0; self.hush = now + 0.6; crate::clip::take(|w, _| Ev::Shot(w)); } else if now >= self.hush && self.on("clipboard", true) { self.copied() } },
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE => { let was = (self.geo.mon, self.geo.u); self.geo = geometry(&self.style); if msg == WM_DISPLAYCHANGE || was.1 != self.geo.u { self.place(); } if self.locked && was.0 != self.geo.mon { self.lsurf = None; let m = self.geo.mon; unsafe { let _ = SetWindowPos(self.lockw, HWND_TOPMOST, 0, 0, m.right, m.bottom, SWP_NOACTIVATE); } self.lsurf = Surface::new(&self.g, self.lockw, m.right as u32, m.bottom as u32).ok(); self.lock_images(); self.cover_others(); } else { self.wall_ahead(); } self.dirty = true; }
             WM_POWERBROADCAST => if w.0 as u32 == PBT_APMRESUMEAUTOMATIC { log("wake from sleep"); if self.on("lockScreen", true) { self.lock("wake"); } },
             WM_WTSSESSION_CHANGE => if w.0 as u32 == WTS_SESSION_UNLOCK { self.real_done(); self.check_full(); self.show_island(!self.full && !self.locked); },
@@ -676,7 +676,7 @@ impl App {
     fn take_off(&mut self, f: &[PathBuf]) { self.m.tray.retain(|x| !f.contains(x)); self.m.x.picked.retain(|x| !f.contains(x)); for x in f { self.m.files.remove(x); } let most = shelf_most(&self.m); if self.m.x.shelf.to > most { self.m.x.shelf.go(most, crate::spring::GROW); } self.moving = true; }
     /// files, a picture from a screenshot tool, or text
     fn copied(&mut self) { use windows::Win32::System::DataExchange::*; let has = |f: u32| unsafe { IsClipboardFormatAvailable(f).is_ok() }; let k = if has(15) { Copied::File } else if has(2) || has(8) {
-        let who = unsafe { GetClipboardOwner().map(sys::exe_of).unwrap_or_default() }.to_lowercase(); if ["wacosscreenshot", "screenclipping", "snippingtool", "sharex", "greenshot", "explorer"].iter().any(|k| who.contains(k)) { Copied::Screenshot } else { Copied::Text } } else if has(13) || has(1) { Copied::Text } else { return }; if k != Copied::File { let of = |h| Some(sys::path_of(h)).filter(|s| !s.is_empty()); crate::clip::fetch(unsafe { GetClipboardOwner().ok().and_then(of).or_else(|| of(GetForegroundWindow())) }.unwrap_or_default()); } self.note(Note::Copied(k), 3.0) }
+        let who = copier(); if !who.is_empty() && shot_by(&who) { Copied::Screenshot } else { Copied::Text } } else if has(13) || has(1) { Copied::Text } else { return }; if k != Copied::File { let of = |h| Some(sys::path_of(h)).filter(|s| !s.is_empty()); crate::clip::fetch(unsafe { GetClipboardOwner().ok().and_then(of).or_else(|| of(GetForegroundWindow())) }.unwrap_or_default()); } self.note(Note::Copied(k), 3.0) }
     /// the place on a set of choices under `x`: 0 is the first one, 0.5 between it and the next
     fn seg_at(&self, s: Seg, x: f32) -> Option<f64> {
         let mut c: Vec<(usize, f32)> = self.i.hits.iter().filter_map(|h| match h.act { Act::Pick(t, i) if t == s => Some((i, h.q.cx())), _ => None }).collect(); c.sort_by_key(|c| c.0); c.dedup_by_key(|c| c.0); let n = c.len(); if n < 2 { return None; }
@@ -845,6 +845,10 @@ pub fn come_back() { if restarts() { if let Ok(e) = std::env::current_exe() { le
 /// if this thread ever hangs while locked, the process ends, and the fake lock with it
 fn watchdog(h: isize) { small_thread("watchdog", move || { let mut bad = 0; loop { std::thread::sleep(Duration::from_secs(2)); // a PC that signs in slowly can stop us for many seconds. In the first minute nothing would start the app again, so the lock stays
     if !COVER.load(Relaxed) || !restarts() { bad = 0; std::thread::sleep(Duration::from_secs(3)); continue; } let mut o = 0usize; let ok = unsafe { SendMessageTimeoutW(HWND(h as _), WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1500, Some(&mut o)) }.0 != 0; bad = if ok { 0 } else { bad + 1 }; if bad >= 3 { log("watchdog: the app stopped answering while locked; closing it"); come_back(); unsafe { let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 3); } } } }); }
+/// the program that has the clipboard; empty if Windows does not say, for example when it has ended
+fn copier() -> String { unsafe { windows::Win32::System::DataExchange::GetClipboardOwner() }.map(sys::exe_of).unwrap_or_default() }
+/// does a picture from this program show the screen?
+fn shot_by(exe: &str) -> bool { exe.is_empty() || exe.to_lowercase().contains("explorer") || crate::behind::takes_pictures(exe) }
 fn restarts() -> bool { std::env::var_os("FAKELOCK_HANG").is_some() || START.get().map_or(false, |t| t.elapsed().as_secs() > 60) }
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 pub fn quick_share_exe() -> PathBuf { PathBuf::from(std::env::var("ProgramFiles").unwrap_or_default()).join("Google\\NearbyShare\\nearby_share.exe") }
@@ -917,6 +921,8 @@ fn the_tools_work_together() { unsafe {
     { let pick = |a: &mut App, n: u32, s: Option<&str>| a.event(Ev::Picked(n, s.map(|s| crate::clip::What::Text(s.into())), 0)); a.opened = None; a.m.x.typing = false; a.held = Some(crate::clip::What::Text("before".into())); a.pick = 5; a.m.x.tr.grab = a.m.now + 0.9; a.m.x.tr.from.set(""); pick(&mut a, 4, Some("old")); assert!(a.m.x.tr.grab > 0.0 && a.held.is_some() && a.m.x.tr.from.s.is_empty());
       pick(&mut a, 5, None); assert!(a.m.x.tr.grab == a.m.now && a.held.is_none() && a.opened.is_none()); a.deadlines(a.m.now); assert!(a.opened == Some(View::Trans) && a.m.x.tr.got.is_none()); pick(&mut a, 5, Some("twice")); assert!(a.m.x.tr.from.s.is_empty(), "one answer for one question");
       a.m.x.tr.from.set("typed"); a.pick = 6; pick(&mut a, 6, Some("late")); assert_eq!(a.m.x.tr.from.s, "typed"); a.m.x.tr.from.set(""); a.m.x.tr.grab = 0.0; a.opened = None; a.m.x.typing = false; }
+    // two pictures in a row: the answer to the first one is not shown
+    a.m.x.ocr_n = 2; a.m.x.reading = true; a.event(Ev::Read(1, "first".into())); assert!(a.m.x.reading && a.m.x.ocr != "first"); a.event(Ev::Read(2, "second".into())); assert!(!a.m.x.reading && a.m.x.ocr == "second"); a.m.x.ocr.clear(); assert!(shot_by("SnippingTool.exe") && shot_by("") && !shot_by("chrome.exe") && !shot_by("mspaint.exe"));
     a.m.x.tr.n = 2; a.m.x.tr.busy = true; a.event(Ev::Translated(1, Some(("old".into(), "en".into(), "de".into())))); assert!(a.m.x.tr.busy); a.event(Ev::Translated(2, None)); assert!(a.m.x.tr.bad && !a.m.x.tr.busy);
     // Focus and Break keep their own length; after Focus comes Break
     a.m.x.typing = false; a.act(Act::Tab(View::TimerSet), 0.0); assert_eq!(a.m.ruler.minute(), 25); a.act(Act::Pick(Seg::Focus, 1), 0.0); a.m.ruler.p = 7.0; a.act(Act::TimerSet(0), 0.0); assert_eq!(a.m.x.len, [25, 7]); assert!(a.m.x.rest); a.m.timer = Some((30.0, 1.0)); a.m.now = 31.0; a.deadlines(31.0); assert!(!a.m.x.rest); a.act(Act::TimerStop, 0.0);

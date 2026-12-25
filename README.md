@@ -109,6 +109,7 @@ No admin rights are needed. To update from 1.8, use **Updates** in Settings or r
 - **Lenovo only:** the power mode pill (`Fn + Q`) and the switch between the two graphics cards were made for the LOQ.
 - **Mouse battery:** tested with a Logitech G304 only.
 - **Glass on open pages** needs "Transparency effects" in Windows, and battery saver off. Without them the page is black, so text stays readable.
+- **Calendar and time zones:** an event that was made in another time zone is shown at the time written in it, not in your time.
 - **Galaxy Buds app:** it uses the same Bluetooth channel, so only one of the two can control the buds at a time.
 
 ## Your data
@@ -118,8 +119,8 @@ Your password, face, clips, notes and reminders stay on your PC, in `%LOCALAPPDA
 What some tools do with your text and pictures:
 
 - **Translate:** nothing is sent before you ask. `Ctrl + Alt + T` presses Copy in the window you are in. It then sends this text, up to 4,500 letters, and the language you want to Google Translate, and puts back what was on the clipboard before, if it was text or a picture (files and what password managers copy cannot be put back). Only what the window you are in copies within 3 seconds counts as the selection. The clipboard page does not keep it, but the clipboard history of Windows (`Win + V`) can, if you turned it on. If the text is in your language already, it is sent a second time to be translated the other way. **Replace** pastes only if the window still shows the same title. It cannot tell two fields of one web page apart. The translation then stays on the clipboard.
-- **Text Capture:** Windows reads the text on your PC, nothing is sent. PlayIsland does not save the picture. The Snipping Tool of Windows takes it, and it can save its own copy in `Pictures\Screenshots`; you can turn that off in its settings.
-- **Reply to a notification:** your text goes to the app the message came from, as soon as you press Enter or Send. There is no second question. PlayIsland does not save it or write it into the log.
+- **Text Capture:** Windows reads the text on your PC, nothing is sent. PlayIsland does not save the picture. The Snipping Tool of Windows takes it, and it can save its own copy in `Pictures\Screenshots`; you can turn that off in its settings. The picture also stays on the clipboard, so the clipboard history of Windows can keep it and, if you turned that on, copy it to your other devices. For 90 seconds after you start, the next picture from a screenshot program is the one that is read.
+- **Reply to a notification:** your text goes to the app the message came from, as soon as you press Enter or Send. There is no second question. PlayIsland does not save it or write it into the log. If the app does not take it, your text is put on the clipboard so it is not lost, and there the clipboard history of Windows can keep it.
 
 PlayIsland goes online for these things only:
 

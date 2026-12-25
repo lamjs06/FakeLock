@@ -99,7 +99,8 @@ pub fn read_text(bmp: Vec<u8>) -> Result<String> {
     let e = OcrEngine::AvailableRecognizerLanguages()?.into_iter().find(|l| l.LanguageTag().map_or(false, |t| t.to_string().starts_with("zh"))).and_then(|l: Language| OcrEngine::TryCreateFromLanguage(&l).ok()).map_or_else(OcrEngine::TryCreateFromUserProfileLanguages, Ok)?;
     Ok(e.RecognizeAsync(&b)?.get()?.Lines()?.into_iter().filter_map(|l| l.Text().ok()).map(|t| close_up(&t.to_string())).collect::<Vec<_>>().join("\n"))
 }
-pub fn ocr(dib: std::sync::Arc<Vec<u8>>) { small_thread("text in a picture", move || { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } let t = crate::clip::bmp(&dib).map(read_text); send(Ev::Read(match t { Some(Ok(s)) => s, Some(Err(e)) => { log(&format!("text in a picture: {e}")); String::new() } None => String::new() })); }); }
+/// `n`: which picture this is, an older answer is not shown
+pub fn ocr(dib: std::sync::Arc<Vec<u8>>, n: u32) { small_thread("text in a picture", move || { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } let t = crate::clip::bmp(&dib).map(read_text); send(Ev::Read(n, match t { Some(Ok(s)) => s, Some(Err(e)) => { log(&format!("text in a picture: {e}")); String::new() } None => String::new() })); }); }
 
 // ---- keys and mouse locked while you wipe ----
 static KEYS: AtomicU64 = AtomicU64::new(0); static MOUSE: AtomicU64 = AtomicU64::new(0); static BLACK: AtomicU64 = AtomicU64::new(0);

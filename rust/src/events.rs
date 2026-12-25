@@ -18,7 +18,8 @@ pub enum Ev { /// how bright the screen is beside an open page, 0 to 1
     Toast(String, String, String, Option<Vec<u8>>, isize, crate::work::Back), /// the app took the reply or not
     Sent(bool), Stats(crate::work::Numbers), /// text, its language, the language it is in now; none = no answer
     Translated(u32, Option<(String, String, String)>), /// text found in a picture; a script for the teleprompter; the picture of a file
-    Read(String), /// a translation did not go where it came from: it is on the clipboard
+    Read(u32, String), /// a picture of the screen for the text reader
+    Shot(Option<crate::clip::What>), /// a translation did not go where it came from: it is on the clipboard
     NotPasted, /// the selection to translate: which question, the text, which copy
     Picked(u32, Option<crate::clip::What>, u32), Script(String), Thumb(isize), Key(Key), Face(u8), /// Face ID setup: state, directions done, looked straight, picture
     Enroll(u8, u8, bool, Vec<u8>), /// Claude waits for a permission; it was answered elsewhere
