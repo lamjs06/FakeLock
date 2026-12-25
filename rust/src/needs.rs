@@ -132,6 +132,10 @@ pub fn unpack(f: &std::path::Path, plain: Option<&str>) -> (String, bool, bool) 
     let Some(p) = plain else { return (s, false, shut) }; if blank(p) { return (s, !shut, shut); }
     if !shut && !blank(&s) && s != p { if let Some(o) = beside(f, "old").find(|o| !o.exists()) { let _ = std::fs::copy(f, o); } } (p.into(), !shut, shut)
 }
+/// what you write while `f` cannot be read is kept here, encrypted too
+pub fn meanwhile(f: &std::path::Path) -> std::path::PathBuf { format!("{}.new", f.display()).into() }
+/// the text of the file and what was written in the meantime, but nothing twice
+pub fn join(s: &str, new: &str) -> String { let (s, new) = (s.trim_end(), new.trim_end()); if s.trim().is_empty() || new.contains(s) { new.into() } else if new.trim().is_empty() || s.contains(new) { s.into() } else { format!("{s}\n\n{new}") } }
 pub fn save(m: &Model) {
     let pins: Vec<&str> = m.clips.iter().filter(|c| c.pin).filter_map(|c| match &c.what { What::Text(s) => Some(s.as_str()), _ => None }).collect(); let rem: Vec<_> = m.reminders.iter().map(|r| serde_json::json!({ "at": r.at, "text": r.text })).collect();
     let (f, tmp) = (data_dir().join("kept.dat"), data_dir().join("kept.tmp")); let ok = guard(serde_json::json!({ "pins": pins, "reminders": rem }).to_string().as_bytes(), true).map_or(false, |b| std::fs::write(&tmp, b).is_ok() && std::fs::rename(&tmp, &f).is_ok()); if !ok { log("pins and reminders could not be saved"); }
