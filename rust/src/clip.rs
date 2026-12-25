@@ -99,7 +99,7 @@ pub fn fetch(exe: String) { small_thread("clipboard", || if let Some(w) = read()
 /// which copy this is; Windows counts them
 pub fn number() -> u32 { unsafe { GetClipboardSequenceNumber() } }
 /// reads what was just copied for one of the tools, not for the history. `f` also gets the number of that copy
-pub fn take(f: impl FnOnce(Option<What>, u32) -> Ev + Send + 'static) { small_thread("clipboard", move || { std::thread::sleep(Duration::from_millis(60)); /* some programs write twice */ let n = number(); let w = read(); send(f(w, n)); }); }
+pub fn take(f: impl FnOnce(Option<What>, u32) -> Ev + Send + 'static) { small_thread("clipboard", move || { std::thread::sleep(Duration::from_millis(60)); /* some programs write twice */ let w = read(); let n = number(); /* after the read: some programs hand the text over only then, and Windows can count that too */ send(f(w, n)); }); }
 /// puts a clip back, ready for Ctrl + V. `owner`: a window of ours, Windows needs one. `hide`: no clipboard history may keep it, ours neither
 pub fn put(what: &What, owner: HWND, hide: bool) -> bool {
     let (f, b) = match what { What::Text(s) => (TEXT, s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>()), What::Picture(d) => (DIB, d.to_vec()) };
