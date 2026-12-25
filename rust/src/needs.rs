@@ -112,6 +112,9 @@ pub fn guard(b: &[u8], lock: bool) -> Option<Vec<u8>> { unsafe {
     if lock { CryptProtectData(&i, PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut o) } else { CryptUnprotectData(&i, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut o) }.ok()?;
     let v = std::slice::from_raw_parts(o.pbData, o.cbData as usize).to_vec(); let _ = LocalFree(HLOCAL(o.pbData as _)); Some(v)
 } }
+/// writes a private file. The old one stays until the new one is complete
+pub fn seal(f: &std::path::Path, b: &[u8]) -> bool { let t = f.with_extension("tmp"); guard(b, true).map_or(false, |b| std::fs::write(&t, b).is_ok() && std::fs::rename(&t, f).is_ok()) }
+pub fn unseal(f: &std::path::Path) -> Option<Vec<u8>> { guard(&std::fs::read(f).ok()?, false) }
 pub fn save(m: &Model) {
     let pins: Vec<&str> = m.clips.iter().filter(|c| c.pin).filter_map(|c| match &c.what { What::Text(s) => Some(s.as_str()), _ => None }).collect(); let rem: Vec<_> = m.reminders.iter().map(|r| serde_json::json!({ "at": r.at, "text": r.text })).collect();
     let (f, tmp) = (data_dir().join("kept.dat"), data_dir().join("kept.tmp")); let ok = guard(serde_json::json!({ "pins": pins, "reminders": rem }).to_string().as_bytes(), true).map_or(false, |b| std::fs::write(&tmp, b).is_ok() && std::fs::rename(&tmp, &f).is_ok()); if !ok { log("pins and reminders could not be saved"); }

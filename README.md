@@ -113,7 +113,7 @@ No admin rights are needed. To update from 1.8, use **Updates** in Settings or r
 
 ## Your data
 
-Your password, face, clips and reminders stay on your PC, in `%LOCALAPPDATA%\FakeLock`. The password is a salted PBKDF2 hash. Pinned texts and reminders are encrypted for your Windows user. Other clips are never saved.
+Your password, face, clips and reminders stay on your PC, in `%LOCALAPPDATA%\FakeLock`. The password is a salted PBKDF2 hash. Pinned texts, reminders and, if you set up Discord, its app secret and access token are encrypted for your Windows user. Other clips are never saved.
 
 PlayIsland goes online for these things only:
 
