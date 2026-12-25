@@ -6,14 +6,16 @@ use windows::{core::*, Win32::{Foundation::*, System::{Com::*, Registry::*, Rest
 
 /// a program from "Installed apps": where it lives, how it is removed, and its key in the registry
 #[derive(Clone, Default, Debug, PartialEq)]
-pub struct App { pub name: String, pub dir: Option<PathBuf>, pub icon: Option<PathBuf>, pub cmd: String, pub key: (bool, u32, String) }
+pub struct App { pub name: String, pub dir: Option<PathBuf>, pub icon: Option<PathBuf>, pub cmd: String, pub key: (bool, u32, String), /// its uninstaller is missing or cannot be started
+    pub dead: bool }
 /// `born` tells a program from a later one with the same number
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Run { pub pid: u32, pub born: u64, pub name: String }
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Item { pub path: PathBuf, pub name: String, pub bytes: u64, pub app: Option<App>, pub run: Vec<Run>, /// it lies where apps keep settings and saves
     pub data: bool, /// you dropped a folder inside the app, but all of the app goes
-    pub part: bool }
+    pub part: bool, /// it belongs to this app, which Windows lists, but whose uninstaller does not work
+    pub left: Option<String> }
 #[derive(Clone, Default, Debug, PartialEq)]
 pub enum Step { #[default] Start, Looking, /// found; programs of it may still run
     Ready, Ending, /// it was asked to close and did not
@@ -80,8 +82,8 @@ fn apps() -> Vec<App> { unsafe {
         for i in 0.. {
             let mut n = [0u16; 512]; let mut l = 512; if RegEnumKeyExW(k, i, PWSTR(n.as_mut_ptr()), &mut l, None, PWSTR::null(), None, None).is_err() { break; } let id = String::from_utf16_lossy(&n[..l as usize]); let sub = HSTRING::from(&id);
             let (mut hide, mut z) = (0u32, 4u32); let _ = RegGetValueW(k, &sub, w!("SystemComponent"), RRF_RT_REG_DWORD, None, Some(&mut hide as *mut u32 as _), Some(&mut z)); if hide == 1 || text(k, &sub, w!("ParentKeyName")).is_some() { continue; }
-            let (Some(name), Some(cmd)) = (text(k, &sub, w!("DisplayName")), text(k, &sub, w!("UninstallString")).filter(|c| works(c))) else { continue }; let path = |s: String| Some(s.trim_matches('"').trim_end_matches('\\').to_string()).filter(|s| s.len() > 3).map(PathBuf::from);
-            let icon = text(k, &sub, w!("DisplayIcon")).and_then(|s| path(s.rsplit_once(',').filter(|(_, n)| n.trim().trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())).map_or(s.clone(), |(a, _)| a.to_string()))); once(&mut out, App { name, cmd, dir: text(k, &sub, w!("InstallLocation")).and_then(path), icon, key: (user, view, id) });
+            let Some(name) = text(k, &sub, w!("DisplayName")) else { continue }; let path = |s: String| Some(s.trim_matches('"').trim_end_matches('\\').to_string()).filter(|s| s.len() > 3).map(PathBuf::from);
+            let icon = text(k, &sub, w!("DisplayIcon")).and_then(|s| path(s.rsplit_once(',').filter(|(_, n)| n.trim().trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())).map_or(s.clone(), |(a, _)| a.to_string()))); let dir = text(k, &sub, w!("InstallLocation")).and_then(path); let cmd = beside(text(k, &sub, w!("UninstallString")).unwrap_or_default(), dir.as_deref()); once(&mut out, App { name, dead: !works(&cmd), cmd, dir, icon, key: (user, view, id) });
         } let _ = RegCloseKey(k);
     } out
 } }
@@ -96,7 +98,9 @@ fn owner<'a>(list: &'a [App], p: Option<&Path>, name: &str, link: bool, ok: &dyn
     let near: Vec<(usize, &App)> = p.map_or(vec![], |p| list.iter().filter_map(|a| homes(a, ok).iter().filter(|h| p.starts_with(h)).map(|h| h.components().count()).max().map(|n| (n, a))).collect()); let most = near.iter().map(|n| n.0).max().unwrap_or(0);
     let v: Vec<&App> = near.iter().filter(|n| n.0 == most).map(|n| n.1).collect(); let same = |a: &&&App| a.name.eq_ignore_ascii_case(name); match v[..] { [a] => Some(a), [] if !link => None, [] => { let all: Vec<&App> = list.iter().collect(); let m: Vec<_> = all.iter().filter(same).collect(); (m.len() == 1).then(|| *m[0]) } _ => { let m: Vec<_> = v.iter().filter(same).collect(); (m.len() == 1).then(|| *m[0]) } }
 }
-/// its uninstaller is there. Some folders were deleted by hand and only their entry is left: such a one must not stand in the way
+/// a bare name such as unins000.exe that is no program of Windows stands for the one in the folder of the app
+fn beside(cmd: String, dir: Option<&Path>) -> String { if let (false, Some(d), Some((f, a))) = (works(&cmd), dir, command(&cmd)) { let p = d.join(&f); if !f.contains(['\\', '/', ':']) && p.is_file() { return format!("\"{}\" {a}", p.display()); } } cmd }
+/// its uninstaller is there. Some folders were deleted by hand and only their entry is left
 fn works(cmd: &str) -> bool { command(cmd).map_or(false, |c| program(&c.0).is_some()) }
 /// the file that runs. A bare name, such as MsiExec.exe or winget, counts only in the folders of Windows for programs: Windows itself would look in the current folder too
 fn program(f: &str) -> Option<PathBuf> {
@@ -150,15 +154,18 @@ fn job(name: &str, n: u32, f: impl FnOnce() -> (Step, Option<Item>) + Send + 'st
 pub fn name(p: &Path) -> String { let s = if p.extension().map_or(false, |e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("exe")) { p.file_stem() } else { p.file_name() }; s.map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string_lossy().to_string()) }
 pub fn look(p: PathBuf, n: u32) { job("uninstall: look", n, move || match find(&p) { Ok(i) => (Step::Ready, Some(i)), Err(s) => (Step::No(s), None) }); }
 fn find(p: &Path) -> std::result::Result<Item, &'static str> {
-    let g = Guard::new(); let ok = |p: &Path| !g.stays(p); let list = apps(); let link = p.extension().map_or(false, |e| e.eq_ignore_ascii_case("lnk")); let real = if link { target(p) } else { Some(p.to_path_buf()) }; let full = real.as_deref().and_then(norm); let mut name = name(p);
+    let g = Guard::new(); let ok = |p: &Path| !g.stays(p); let (dead, list): (Vec<App>, Vec<App>) = apps().into_iter().partition(|a| a.dead); let link = p.extension().map_or(false, |e| e.eq_ignore_ascii_case("lnk")); let real = if link { target(p) } else { Some(p.to_path_buf()) }; let full = real.as_deref().and_then(norm); let mut name = name(p);
     let program = full.as_ref().map_or(link, |f| f.is_dir() || f.extension().map_or(false, |e| e == "exe"));
     if let Some(a) = owner(&list, full.as_deref().filter(|f| program && ok(f)), &name, link, &ok).filter(|_| program) {
         if a.key.2 == "FakeLock" { return Err("PlayIsland is uninstalled in its Settings"); } let home = homes(a, &ok).into_iter().min_by_key(|h| h.components().count()); let (bytes, files) = home.as_ref().map_or((0, vec![]), |h| walk(h, FILES)); let run = home.as_ref().map_or(vec![], |h| running(h, &files));
-        return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run, data: false, part: matches!((&home, &full), (Some(h), Some(f)) if h != f && f.is_dir()) });
+        return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run, data: false, part: matches!((&home, &full), (Some(h), Some(f)) if h != f && f.is_dir()), left: None });
     }
-    if link { return Err("Windows knows no uninstaller for it"); } if std::fs::symlink_metadata(p).map_or(true, |m| m.is_symlink()) { return Err("It is only a link to another folder"); }
+    if link { return Err(if owner(&dead, full.as_deref().filter(|f| ok(f)), &name, true, &ok).is_some() { "Its uninstaller does not work. Drop its folder instead" } else { "Windows knows no uninstaller for it" }); } if std::fs::symlink_metadata(p).map_or(true, |m| m.is_symlink()) { return Err("It is only a link to another folder"); }
     let full = full.ok_or("It is not on this PC")?; if !ok(&full) { return Err(PROTECTED); } if list.iter().any(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full))) { return Err("Installed apps are in it. Uninstall them first"); }
-    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, FILES); fits(bytes, bin_room(p))?; Ok(Item { run: running(&full, &files), data: g.data(&full), part: false, path: p.into(), name, bytes, app: None })
+    // more than one app says it lives here, so nobody can tell whose it is
+    if program && list.iter().any(|a| homes(a, &ok).iter().any(|h| full.starts_with(h))) { return Err("It belongs to an installed app. Uninstall that app instead"); }
+    let left = dead.iter().find(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full) || full.starts_with(h))).map(|a| a.name.clone());
+    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, FILES); fits(bytes, bin_room(p))?; Ok(Item { run: running(&full, &files), data: g.data(&full), part: false, left, path: p.into(), name, bytes, app: None })
 }
 /// what runs from it now
 fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = i.app.as_ref().and_then(|a| homes(a, &|p| !g.stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path).filter(|p| !g.stays(p))); p.map_or(vec![], |p| running(&p, &walk(&p, FILES).1)) }
@@ -243,6 +250,7 @@ impl Ui<'_, '_> {
         let (a, b): (String, String) = match &x.step {
             Step::Start => (tr("Drop an app to uninstall").into(), tr("Or a folder. You confirm before it goes.").into()), Step::Looking => (two(format!("Looking at {name}…"), format!("正在查看 {name}…")), tr("Finding its size and what runs").into()),
             Step::Ready if run => (two(format!("{name} is running"), format!("{name} 正在运行")), names(&i.run)), Step::Ready if i.part => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), tr("This folder is part of it. The whole app goes, with its own uninstaller.").into()), Step::Ready if i.app.is_some() => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), if i.bytes > 0 { two(format!("{}. Its own uninstaller opens.", size(i.bytes)), format!("{}。将打开它自己的卸载程序。", size(i.bytes))) } else { tr("Its own uninstaller opens.").into() }),
+            Step::Ready if i.left.is_some() => { let l = crate::needs::short(i.left.as_deref().unwrap_or(""), 22); (two(format!("Delete {name}?"), format!("删除 {name}？")), two(format!("The uninstaller of {l} does not work. Only these files go, {}. Windows still lists the app.", size(i.bytes)), format!("{l} 的卸载程序无法使用。只会删除这些文件，{}。Windows 仍会列出该应用。", size(i.bytes)))) }
             Step::Ready if i.data => (two(format!("Delete {name}?"), format!("删除 {name}？")), two(format!("App data with settings and saves, {}. {undo}.", size(i.bytes)), format!("应用数据，含设置和存档，{}。{undo}。", size(i.bytes)))),
             Step::Ready => (two(format!("Delete {name}?"), format!("删除 {name}？")), two(format!("{}. {undo}.", size(i.bytes)), format!("{}。{undo}。", size(i.bytes)))), Step::Ending => (two(format!("Closing {name}…"), format!("正在关闭 {name}…")), tr("It may ask you to save").into()),
             Step::Stuck => (two(format!("{name} did not close"), format!("{name} 没有关闭")), tr("If you force it, what is not saved is lost.").into()), Step::Moving => (tr("Moving to the Recycle Bin…").into(), name.clone()), Step::Open => (two(format!("Uninstalling {name}…"), format!("正在卸载 {name}…")), tr("Follow the steps in its window").into()),
@@ -252,7 +260,7 @@ impl Ui<'_, '_> {
         match &x.step {
             Step::Start => { add(Act::RmPick(false), "Choose app…", blue); add(Act::RmPick(true), "Choose folder…", GREYS); } Step::Ready if run => { add(Act::RmEnd, if i.run.len() == 1 { "End task" } else { "End tasks" }, blue); add(Act::RmNew, "Cancel", GREYS); } Step::Ready if i.app.is_some() => { add(Act::RmGo, "Uninstall", red); add(Act::RmNew, "Cancel", GREYS); }
             Step::Ready => { add(Act::RmNew, "Cancel", GREYS); add(Act::RmGo, "Move to Recycle Bin", red); } Step::Stuck => { add(Act::RmNew, "Cancel", GREYS); add(Act::RmForce, "Force End", red); } Step::Moved(_) => { add(Act::RmBack, "Put Back", GREYS); add(Act::RmBin, "Open bin", GREYS); add(Act::RmNew, "Done", blue); }
-            Step::Back | Step::Gone => add(Act::RmNew, "Done", blue), Step::No(s) => { if *s == "Windows knows no uninstaller for it" { add(Act::RmList, "Installed apps", blue); } if *s == LOST || *s == FULL { add(Act::RmBin, "Open bin", blue); } add(Act::RmNew, "OK", GREYS); } Step::NoBack(_) => { add(Act::RmBin, "Open bin", blue); add(Act::RmNew, "OK", GREYS); } Step::Looking => add(Act::RmNew, "Cancel", GREYS), Step::Open => add(Act::RmNew, "Stop waiting", GREYS), _ => {}
+            Step::Back | Step::Gone => add(Act::RmNew, "Done", blue), Step::No(s) => { if matches!(*s, "Windows knows no uninstaller for it" | "It belongs to an installed app. Uninstall that app instead") { add(Act::RmList, "Installed apps", blue); } if *s == LOST || *s == FULL { add(Act::RmBin, "Open bin", blue); } add(Act::RmNew, "OK", GREYS); } Step::NoBack(_) => { add(Act::RmBin, "Open bin", blue); add(Act::RmNew, "OK", GREYS); } Step::Looking => add(Act::RmNew, "Cancel", GREYS), Step::Open => add(Act::RmNew, "Stop waiting", GREYS), _ => {}
         }
         // title, words and buttons as one block in the middle of the height
         let tx = t.x + t.w + 0.5 * u; let w = k.x + k.w - tx; let rows = if b.is_empty() { 0.0 } else { p.g.layout(&b, Fam::Text, 0.38 * u, 500, w, true).map_or(0.5 * u, |l| layout_h(&l)) }; let h = 0.6 * u + rows + if v.is_empty() { 0.0 } else { 1.12 * u }; let mut y = k.cy() - h / 2.0;
@@ -316,6 +324,20 @@ mod tests {
     #[test] fn long_texts_in_the_registry() { unsafe {
         let sub = HSTRING::from(format!(r"Software\PlayIslandTest{}", std::process::id())); let s = format!("x{}y", "a".repeat(9000)); let v = wide(&s); RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("t"), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().unwrap(); let got = text(HKEY_CURRENT_USER, &sub, w!("t")); let none = text(HKEY_CURRENT_USER, &sub, w!("no")); RegDeleteKeyW(HKEY_CURRENT_USER, &sub).ok().unwrap(); assert_eq!((got, none), (Some(s), None));
     } }
+    /// RegGetValueW gives both kinds of text, puts in what %NAME% stands for, and adds the end mark if it is missing
+    #[test] fn both_kinds_of_text_are_read() { unsafe {
+        let sub = HSTRING::from(format!(r"Software\PlayIslandKinds{}", std::process::id())); let put = |n: PCWSTR, t: REG_VALUE_TYPE, s: &str| { let b: Vec<u16> = s.encode_utf16().collect(); RegSetKeyValueW(HKEY_CURRENT_USER, &sub, n, t.0, Some(b.as_ptr() as _), b.len() as u32 * 2).ok().unwrap(); };
+        put(w!("a"), REG_EXPAND_SZ, "\"%WINDIR%\\explorer.exe\" /x\0"); put(w!("b"), REG_SZ, "no end mark"); put(w!("c"), REG_EXPAND_SZ, "%WINDIR%\\explorer.exe"); let got = [w!("a"), w!("b"), w!("c")].map(|n| text(HKEY_CURRENT_USER, &sub, n)); RegDeleteKeyW(HKEY_CURRENT_USER, &sub).ok().unwrap(); let w = std::env::var("WINDIR").unwrap();
+        assert_eq!(got.each_ref().map(|s| s.as_deref().unwrap().to_lowercase()), [format!("\"{w}\\explorer.exe\" /x").to_lowercase(), "no end mark".into(), format!("{w}\\explorer.exe").to_lowercase()]); assert!(works(got[0].as_ref().unwrap()));
+    } }
+    /// an app in the list of Windows whose uninstaller is gone: its folder is no plain folder. A bare name is looked up in the folder of the app
+    #[test] fn an_app_with_a_broken_uninstaller() { unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let d = std::env::temp_dir().join(format!("playisland-dead-test-{}", std::process::id())); std::fs::create_dir_all(d.join("App/sub")).unwrap(); std::fs::write(d.join("App/a.txt"), "x").unwrap(); let a = d.join("App");
+        let sub = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PlayIslandTest{}", std::process::id())); let put = |n: PCWSTR, s: &str| { let v = wide(s); RegSetKeyValueW(HKEY_CURRENT_USER, &sub, n, REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().unwrap(); };
+        put(w!("DisplayName"), "PlayIsland Test App"); put(w!("InstallLocation"), &a.to_string_lossy()); put(w!("UninstallString"), "unins000.exe /S"); let left = |p: &Path| find(p).map(|i| (i.left, i.app.is_some())); let name = Some("PlayIsland Test App".to_string());
+        let got = [left(&a), left(&a.join("sub")), left(&d)]; std::fs::write(a.join("unins000.exe"), "x").unwrap(); let now = find(&a); let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &sub); let plain = left(&a); std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(got, [Ok((name.clone(), false)), Ok((name.clone(), false)), Ok((name, false))]); let cmd = now.unwrap().app.unwrap().cmd; assert!(cmd.ends_with("unins000.exe\" /S") && cmd.starts_with('"'), "{cmd}"); assert_eq!(plain, Ok((None, false)));
+    } }
     #[test] fn waiting_ends_with_the_uninstaller() {
         let p = |v: &[(u32, u32)]| v.iter().map(|x| (x.0, x.1, String::new())).collect::<Vec<_>>(); let mut t = vec![10]; assert!(family(&mut t, &p(&[(10, 1), (5, 1)]))); assert!(family(&mut t, &p(&[(13, 12), (12, 10), (5, 1)])), "the first one ended, its copy still asks"); assert!(family(&mut t, &p(&[(13, 12)]))); assert!(!family(&mut t, &p(&[(5, 1)])));
         // the program ends, the app stays on the list: that was Cancel. Taken off the list: done at once
@@ -332,5 +354,5 @@ mod tests {
     }
     #[test] fn words() { let r = |n: &str| Run { name: n.into(), ..Default::default() }; assert_eq!(names(&[r("A"), r("A")]), "A"); assert_eq!(names(&[r("A"), r("B"), r("C"), r("D")]), "A, B and 2 more"); assert_eq!([size(10), size(5 << 20), size(1_310_000_000)], ["1 KB", "5 MB", "1.22 GB"]); }
     /// what this PC has: cargo test installed -- --ignored --nocapture
-    #[test] #[ignore] fn installed() { let g = Guard::new(); let l = apps(); let ok = |p: &Path| !g.stays(p); for a in &l { let h = homes(a, &ok); println!("{:<44} homes {}", crate::needs::short(&a.name, 42), h.len()); if let (true, Some(p)) = (h.is_empty(), &a.icon) { println!("   no folder; runs: {:?}", again(&Item { path: p.clone(), app: Some(a.clone()), ..Default::default() }).iter().map(|r| r.name.clone()).collect::<Vec<_>>()); } } println!("{} apps", l.len()); }
+    #[test] #[ignore] fn installed() { let g = Guard::new(); let (dead, l): (Vec<App>, Vec<App>) = apps().into_iter().partition(|a| a.dead); for a in &dead { println!("dead: {} | {} | {:?}", a.name, a.cmd, a.dir); } let ok = |p: &Path| !g.stays(p); for a in &l { let h = homes(a, &ok); println!("{:<44} homes {}", crate::needs::short(&a.name, 42), h.len()); if let (true, Some(p)) = (h.is_empty(), &a.icon) { println!("   no folder; runs: {:?}", again(&Item { path: p.clone(), app: Some(a.clone()), ..Default::default() }).iter().map(|r| r.name.clone()).collect::<Vec<_>>()); } } println!("{} apps", l.len()); }
 }
