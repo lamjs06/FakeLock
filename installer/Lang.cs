@@ -263,6 +263,7 @@ static class Lang
         { "Remove your password?", "要移除密码吗？" },
         { "Until you set a new one, any key opens the lock screen.", "在设置新密码之前，按任意键即可打开锁屏。" },
         { "Password could not be saved; see log.txt", "无法保存密码，详见 log.txt" },
+        { "The password file cannot be read now. Try again", "现在无法读取密码文件，请重试" },
         { "The password file is damaged. Set a new password first", "密码文件已损坏，请先设置新密码" },
         { "Password could not be removed; see log.txt", "无法移除密码，详见 log.txt" },
         { "Password removed", "密码已移除" },

@@ -30,7 +30,9 @@ fn set(f: &std::path::Path) -> bool { !matches!(std::fs::metadata(f), Err(e) if 
 pub fn has_password() -> bool { set(&data_dir().join("password.txt")) }
 /// it can be read and holds no hash: no password can be right. Settings sets a new one without asking for the old
 fn broken(f: &std::path::Path) -> bool { std::fs::read(f).map_or(false, |b| { let s = String::from_utf8_lossy(&b); !bare(s.trim().trim_start_matches('\u{feff}')) && parts(&s).is_none() }) }
-pub fn damaged() -> bool { broken(&data_dir().join("password.txt")) }
+/// why no password can be right now, for the box on the lock
+pub fn trouble() -> Option<&'static str> { why(&data_dir().join("password.txt")) }
+fn why(f: &std::path::Path) -> Option<&'static str> { if broken(f) { Some("Password file is damaged") } else { std::fs::read(f).err().filter(|e| e.kind() != std::io::ErrorKind::NotFound).map(|_| "Password file cannot be read") } }
 /// `n`: which question this is, an older answer does not count
 pub fn check(pw: String, n: u32) { small_thread("password", move || { let f = data_dir().join("password.txt"); let s = std::fs::read_to_string(&f).unwrap_or_default(); let ok = verify(&pw, &s); send(Ev::Password(n, ok)); if ok && !current(&s) { log(if renew(&f, &pw, &s) { "password: the old hash was renewed" } else { "password: the old hash could not be renewed" }); } }); }
 /// The camera from Settings. Without a choice (or with the old default) the first one this PC has. Listed in the background, because that takes a moment
@@ -80,7 +82,8 @@ mod tests {
             std::fs::write(&f, old).unwrap(); assert!(verify(pw, old) && !current(old) && !broken(&f) && renew(&f, pw, old)); let new = std::fs::read_to_string(&f).unwrap(); assert!(new.starts_with(NOW) && current(&new) && verify(pw, &new) && !verify("other", &new)); assert!(!renew(&f, pw, old)); assert_eq!(std::fs::read_to_string(&f).unwrap(), new);
         }
         for s in ["", " \r\n", "pbkdf2-sha256$600000$AAAA", "\0\0\0\0"] { std::fs::write(&f, s).unwrap(); assert!(set(&f) && broken(&f) && !verify("", s), "{s:?} is a password that no word opens"); }
-        std::fs::remove_file(&f).unwrap(); assert!(!set(&f) && !broken(&f)); assert!(!renew(&f, "abc", "")); assert!(!f.exists());
+        assert_eq!(why(&f), Some("Password file is damaged")); std::fs::write(&f, &few).unwrap(); assert_eq!(why(&f), None); { use std::os::windows::fs::OpenOptionsExt; let _h = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap(); assert!(set(&f)); assert_eq!(why(&f), Some("Password file cannot be read")); }
+        std::fs::remove_file(&f).unwrap(); assert!(!set(&f) && !broken(&f) && why(&f).is_none()); assert!(!renew(&f, "abc", "")); assert!(!f.exists());
     }
 }
 /// a request signed by the Settings app: (action, nonce)

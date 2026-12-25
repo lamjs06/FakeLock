@@ -130,6 +130,12 @@ static class Sys
     }
     // as in auth.rs: only a missing file means "no password"
     public static bool HasPassword() { return File.Exists(P("password.txt")); }
+    // null: it is there, but Windows does not hand it out now
+    public static string StoredPassword()
+    {
+        try { return File.ReadAllText(P("password.txt")).Trim(); }
+        catch (Exception e) { Log("reading password.txt", e); return null; }
+    }
     // it is there and holds no hash, so no password can be right
     static bool PasswordDamaged(string stored) { return !IsLegacyHash(stored) && HashParts(stored) == null; }
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string from, string to, int flags);
@@ -159,7 +165,8 @@ static class Sys
     public static bool CheckPassword(string pw)
     {
         if (!HasPassword()) return true;
-        string stored = File.ReadAllText(P("password.txt")).Trim();
+        string stored = StoredPassword();
+        if (stored == null) return false;
         // nobody could ever type the right one: a new password must be possible
         if (PasswordDamaged(stored)) { AuditPasswordChange("password.txt is damaged, no password is asked for"); return true; }
         bool valid = VerifyHash(pw, stored);
@@ -192,20 +199,20 @@ static class Sys
         foreach (int id in LockPids()) try { Process.GetProcessById(id).Kill(); } catch (Exception e) { Log("stopping lock.ps1 (pid " + id + ")", e); }
         System.Threading.Thread.Sleep(400);
     }
-    // false: password.txt is empty, so nothing can be signed and the lock would not listen
+    // false: password.txt is empty or cannot be read, so nothing can be signed and the lock would not listen
     public static bool Request(string r)
     {
         if (Off) return true;
-        if (HasPassword() && File.ReadAllText(P("password.txt")).Trim().Length == 0) return false;
+        string key = HasPassword() ? StoredPassword() : null;
+        if (HasPassword() && string.IsNullOrEmpty(key)) return false;
         if (LockPids().Count == 0) StartLock();   // lock.ps1 reads request.txt once it is up
-        File.WriteAllText(P("request.txt"), SignRequest(r), Encoding.ASCII);
+        File.WriteAllText(P("request.txt"), SignRequest(r, key), Encoding.ASCII);
         return true;
     }
 
-    static string SignRequest(string action)
+    static string SignRequest(string action, string key)
     {
-        if (!HasPassword()) return action;
-        string key = File.ReadAllText(P("password.txt")).Trim();
+        if (key == null) return action;
         string ticks = DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
         string nonce = Guid.NewGuid().ToString("N");
         string payload = "v1\n" + action + "\n" + ticks + "\n" + nonce;
@@ -612,7 +619,8 @@ partial class SettingsUi
         if (Lang.Zh == (pick == "zh")) return;
         style["lang"] = pick; Lang.Use(pick); Save(); Lang.Retext(win); UpdatePreview(); UpdateHome(); foreach (var r in langs) if ((string)r.Tag == pick) r.IsChecked = true; if (hiLang != null) hiLang(); else if (shown == "general") Hello(0.72, false);
     }
-    bool Asked(string r) { bool ok = Sys.Request(r); if (!ok) Say("The password file is damaged. Set a new password first"); return ok; }
+    bool Asked(string r) { bool ok = Sys.Request(r); if (!ok) Say(Unreadable() ?? "The password file is damaged. Set a new password first"); return ok; }
+    static string Unreadable() { return Sys.HasPassword() && Sys.StoredPassword() == null ? "The password file cannot be read now. Try again" : null; }
     void Say(string t)
     {
         F<TextBlock>("ToastText").Text = Lang.T(t);
@@ -867,7 +875,7 @@ partial class SettingsUi
         // lock.ps1 accepts: lock, faceSetup, faceTest, faceReset, timerSet, and timer <seconds>.
         Action<string, string> send = (r, msg) => {
             if (Sys.Ffmpeg() == null) { Say("Install ffmpeg first"); return; }
-            if (!Sys.CheckPassword(facePw.Password)) { Say("Wrong password"); return; }
+            if (!Sys.CheckPassword(facePw.Password)) { Say(Unreadable() ?? "Wrong password"); return; }
             if (Asked(r)) Say(msg);
         };
         AddRow(c, "Face ID actions", "Set up opens the lock screen and scans your face from 4 directions.", HStack(
@@ -875,7 +883,7 @@ partial class SettingsUi
             Btn("Test", () => send("faceTest", "Locking to test Face ID...")),
             Btn("Reset", () => {
                 if (Sys.Ffmpeg() == null) { Say("Install ffmpeg first"); return; }
-                if (!Sys.CheckPassword(facePw.Password)) { Say("Wrong password"); return; }
+                if (!Sys.CheckPassword(facePw.Password)) { Say(Unreadable() ?? "Wrong password"); return; }
                 if (Confirm("Reset Face ID?", "Your saved face is deleted. You can set up Face ID again at any time.")) send("faceReset", "Face ID reset"); }, "Danger")));
         var n = Note("Face ID here is 2D and has no liveness check: a photo of you can open it. It is for looks, not security.");
         n.Margin = new Thickness(6, 12, 0, 0); p.Children.Add(n);
@@ -937,7 +945,7 @@ partial class SettingsUi
         AddRow(c, "Confirm new password", null, newPw2);
         Action clear = () => { oldPw.Password = ""; newPw.Password = ""; newPw2.Password = ""; RefreshStatus(); };
         var save = Btn("Save password", () => {
-            if (!Sys.CheckPassword(oldPw.Password)) { Say("Current password is wrong"); return; }
+            if (!Sys.CheckPassword(oldPw.Password)) { Say(Unreadable() ?? "Current password is wrong"); return; }
             if (newPw.Password.Length == 0) { Say("Type a new password"); return; }
             if (newPw.Password != newPw2.Password) { Say("The new passwords do not match"); return; }
             bool changing = Sys.HasPassword();
@@ -945,7 +953,7 @@ partial class SettingsUi
             Sys.AuditPasswordChange(changing ? "password changed" : "password set"); clear(); Say("Password saved");
         }, "Accent");
         removePwBtn = Btn("Remove password", () => {
-            if (!Sys.CheckPassword(oldPw.Password)) { Say("Current password is wrong"); return; }
+            if (!Sys.CheckPassword(oldPw.Password)) { Say(Unreadable() ?? "Current password is wrong"); return; }
             if (!Confirm("Remove your password?", "Until you set a new one, any key opens the lock screen.")) return;
             if (!Sys.SavePassword(null, null) || Sys.HasPassword()) { Say("Password could not be removed; see log.txt"); return; }
             Sys.AuditPasswordChange("password removed"); clear(); Say("Password removed");

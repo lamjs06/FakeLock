@@ -106,17 +106,18 @@ pub fn ocr(dib: std::sync::Arc<Vec<u8>>, n: u32) { small_thread("text in a pictu
 static KEYS: AtomicU64 = AtomicU64::new(0); static MOUSE: AtomicU64 = AtomicU64::new(0); static BLACK: AtomicU64 = AtomicU64::new(0);
 /// the hooks look at the clock themselves, so nothing stays locked if this app hangs
 pub fn keys_locked() -> bool { let e = KEYS.load(Relaxed); e != 0 && unsafe { GetTickCount64() } < e }
-/// the black window belongs to this thread and goes by the same clock, so it goes in time too, whatever the rest of the app does. Comes back when it is up
-pub fn wipe(keys: bool, mouse: bool, black: bool, secs: u32) {
+/// the black window belongs to this thread and goes by the same clock, so it goes in time too, whatever the rest of the app does. Comes back when all of it is there; false: a part did not work
+pub fn wipe(keys: bool, mouse: bool, black: bool, secs: u32) -> bool {
     let end = unsafe { GetTickCount64() } + secs.min(60) as u64 * 1000; for (s, on) in [(&KEYS, keys), (&MOUSE, mouse), (&BLACK, black)] { s.store(if on { end } else { 0 }, Relaxed); }
     unsafe extern "system" fn still(n: i32, w: WPARAM, l: LPARAM) -> LRESULT { if n >= 0 && GetTickCount64() < MOUSE.load(Relaxed) { return LRESULT(1); } CallNextHookEx(None, n, w, l) }
     // until the time is up, or `wipe_end`. The mouse has a thread to itself: Windows passes over a hook that is busy, with a window for example
     unsafe fn stay(s: &AtomicU64) { SetTimer(None, 0, 50, None); let mut m = MSG::default(); while GetTickCount64() < s.load(Relaxed) && GetMessageW(&mut m, None, 0, 0).as_bool() { DispatchMessageW(&m); } }
-    if mouse { small_thread("wipe", || unsafe { let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(still), windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default(), 0) else { return log("wipe: the mouse could not be locked") }; stay(&MOUSE); let _ = UnhookWindowsHookEx(h); }); }
-    if !black { return; } let (up, ready) = std::sync::mpsc::channel(); small_thread("black", move || unsafe {
-        let w = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP | WS_VISIBLE | WINDOW_STYLE(4), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None); let _ = up.send(());
+    let (up, ready) = std::sync::mpsc::channel(); let tell = up.clone(); if mouse { small_thread("wipe", move || unsafe { let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(still), windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default(), 0) else { let _ = tell.send(false); return log("wipe: the mouse could not be locked") }; let _ = tell.send(true); stay(&MOUSE); let _ = UnhookWindowsHookEx(h); }); }
+    if black { small_thread("black", move || unsafe {
+        let w = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP | WS_VISIBLE | WINDOW_STYLE(4), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None); let _ = up.send(w.is_ok());
         let Ok(w) = w else { return log("wipe: no black screen") }; stay(&BLACK); let _ = DestroyWindow(w);
-    }); let _ = ready.recv_timeout(std::time::Duration::from_secs(1));
+    }); }
+    (0..mouse as usize + black as usize).all(|_| ready.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or(false))
 }
 pub fn wipe_end() { for s in [&KEYS, &MOUSE, &BLACK] { s.store(0, Relaxed); } }
 
@@ -136,7 +137,8 @@ pub fn spot(h: HWND) -> Spot { unsafe { let mut b = [0u16; 512]; let n = GetWind
 /// is it still the same place? `front`: it has the keyboard again, so its field can be compared too
 fn same_spot(a: &Spot, b: &Spot, front: bool) -> bool { a.pid != 0 && (a.win, a.pid, &a.title) == (b.win, b.pid, &b.title) && (!front || a.focus == 0 || b.focus == 0 || a.focus == b.focus) }
 /// back to the window the text came from, then Ctrl + V. If it is another place now, the text only stays on the clipboard and the island says so
-pub fn paste_into(s: Spot) { small_thread("paste", move || unsafe { let h = HWND(s.win as _); let no = |why: &str| { log(&format!("translate: not replaced, {why}")); send(Ev::NotPasted); }; if !same_spot(&s, &spot(h), false) { return no("the window is closed or shows something else"); } let _ = SetForegroundWindow(h); std::thread::sleep(std::time::Duration::from_millis(160)); if GetForegroundWindow() == h && same_spot(&s, &spot(h), true) { combo(b'V', KEYBD_EVENT_FLAGS(0)); } else { no("the window or its field did not come back"); } }); }
+/// `copy`: the number of our copy, so nothing else is pasted
+pub fn paste_into(s: Spot, copy: u32) { small_thread("paste", move || unsafe { let h = HWND(s.win as _); let no = |why: &str| { log(&format!("translate: not replaced, {why}")); send(Ev::NotPasted(crate::clip::number() == copy)); }; if !same_spot(&s, &spot(h), false) { return no("the window is closed or shows something else"); } let _ = SetForegroundWindow(h); std::thread::sleep(std::time::Duration::from_millis(160)); if GetForegroundWindow() == h && same_spot(&s, &spot(h), true) && crate::clip::number() == copy { combo(b'V', KEYBD_EVENT_FLAGS(0)); } else { no("the window or its field did not come back, or something else was copied"); } }); }
 
 // ---- files ----
 pub fn text_of(b: &[u8]) -> String { let s = if b.starts_with(&[0xFF, 0xFE]) { String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)).into_owned() }; s.replace("\r\n", "\n").chars().take(60_000).collect() }

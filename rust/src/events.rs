@@ -20,7 +20,8 @@ pub enum Ev { /// how bright the screen is beside an open page, 0 to 1
     Translated(u32, Option<(String, String, String)>), /// text found in a picture; a script for the teleprompter; the picture of a file
     Read(u32, String), /// a picture of the screen for the text reader
     Shot(Option<crate::clip::What>), /// a translation did not go where it came from: it is on the clipboard
-    NotPasted, /// the selection to translate: which question, the text, which copy
+    /// is it still there?
+    NotPasted(bool), /// the selection to translate: which question, the text, which copy
     Picked(u32, Option<crate::clip::What>, u32), Script(String), Thumb(isize), Key(Key), Face(u8), /// Face ID setup: state, directions done, looked straight, picture
     Enroll(u8, u8, bool, Vec<u8>), /// Claude waits for a permission; it was answered elsewhere
     Ask(Ask), AskGone(u32), /// earbuds: name, battery, sound mode (none = not known any more), and whether this is only how they started

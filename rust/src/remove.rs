@@ -32,7 +32,7 @@ pub struct Remove { pub step: Step, pub item: Item, /// answers with another num
     pub n: u32 }
 impl Remove { pub fn busy(&self) -> bool { matches!(self.step, Step::Looking | Step::Ending | Step::Moving | Step::Open) } }
 
-const PROTECTED: &str = "Windows or your own files need this folder"; const USED: &str = "Something still uses it"; const NO_BIN: &str = "It does not fit into the Recycle Bin, so it stays"; const FULL: &str = "The Recycle Bin is too full for it. Empty it first"; const UNSURE: &str = "Windows did not say how full the Recycle Bin is, so it stays"; const BLIND: &str = "Some folders in it cannot be read, so its size is not known. It stays"; const LISTED: &str = "Its uninstaller closed, but Windows still lists the app. It may still be at work"; const LOST: &str = "It is gone, but Windows did not say where to. Look in the Recycle Bin";
+const PROTECTED: &str = "Windows or your own files need this folder"; const USED: &str = "Something still uses it"; const NO_BIN: &str = "It does not fit into the Recycle Bin, so it stays"; const FULL: &str = "The Recycle Bin is too full for it. Empty it first"; const UNSURE: &str = "Windows did not say how full the Recycle Bin is, so it stays"; const BLIND: &str = "Some folders in it cannot be read, so its size is not known. It stays"; const LISTED: &str = "Its uninstaller closed, but Windows still lists the app. It may still be at work"; const LIMIT: &str = "Windows does not say how much the Recycle Bin of this drive takes, and this is a lot. It stays"; const LOST: &str = "It is gone, but Windows did not say where to. Look in the Recycle Bin";
 
 // ---- what may go ----
 /// one spelling for a path: no links, no "\\?\", small letters
@@ -70,16 +70,17 @@ impl Guard {
 
 /// how many bytes the Recycle Bin of this drive takes at most, and how many are in it, if Windows says so: to make room Windows would delete the oldest things in it for good. None = the drive has none, or it is turned off: there Windows deletes for good.
 /// Windows does not tell in time: for a file of 15 TB `PreDeleteItem` still says it can go to the bin
-fn bin_room(p: &Path) -> Option<(u64, Option<u64>)> { unsafe {
+fn bin_room(p: &Path) -> Option<(u64, Option<u64>, bool)> { unsafe {
     use windows::Win32::Storage::FileSystem::*; let (mut root, mut vol) = ([0u16; 261], [0u16; 64]); GetVolumePathNameW(&HSTRING::from(p), &mut root).ok()?; let root = PCWSTR(root.as_ptr()); if GetDriveTypeW(root) != 3 { return None; } GetVolumeNameForVolumeMountPointW(root, &mut vol).ok()?;
     let id = String::from_utf16_lossy(&vol[..vol.iter().position(|c| *c == 0)?]); let id = id.trim_start_matches(r"\\?\Volume").trim_end_matches('\\'); let key = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}"));
     let get = |n: PCWSTR| { let (mut v, mut z) = (0u32, 4u32); RegGetValueW(HKEY_CURRENT_USER, &key, n, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut z)).is_ok().then_some(v) }; if get(w!("NukeOnDelete")) == Some(1) { return None; }
     // a bin that was never used has no number yet; Windows then takes at least 5 % of the drive
-    let most = get(w!("MaxCapacity")).map(|m| (m as u64) << 20).or_else(|| { let mut all = 0; GetDiskFreeSpaceExW(root, None, Some(&mut all), None).ok()?; Some(all / 20) })?;
+    let set = get(w!("MaxCapacity")).map(|m| (m as u64) << 20); let sure = set.is_some(); let most = set.or_else(|| { let mut all = 0; GetDiskFreeSpaceExW(root, None, Some(&mut all), None).ok()?; Some(all / 20) })?;
     let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() }; // on a drive where nothing was ever deleted there is no bin yet, and nothing in it
-    let used = SHQueryRecycleBinW(root, &mut q).ok().map(|_| q.i64Size.max(0) as u64).or_else(|| (!Path::new(&root.to_string().ok()?).join("$Recycle.Bin").exists()).then_some(0)); Some((most, used))
+    let used = SHQueryRecycleBinW(root, &mut q).ok().map(|_| q.i64Size.max(0) as u64).or_else(|| matches!(std::fs::metadata(Path::new(&root.to_string().ok()?).join("$Recycle.Bin")), Err(e) if e.kind() == std::io::ErrorKind::NotFound).then_some(0)); Some((most, used, sure))
 } }
-fn fits(bytes: u64, room: Option<(u64, Option<u64>)>) -> std::result::Result<(), &'static str> { match room { Some((most, used)) if bytes <= most => match used { None => Err(UNSURE), Some(u) if bytes <= most.saturating_sub(u) => Ok(()), _ => Err(FULL) }, _ => Err(NO_BIN) } }
+/// the last one in `room`: the limit is known, not guessed
+fn fits(bytes: u64, room: Option<(u64, Option<u64>, bool)>) -> std::result::Result<(), &'static str> { match room { Some((most, _, false)) if bytes > most => Err(LIMIT), Some((most, used, _)) if bytes <= most => match used { None => Err(UNSURE), Some(u) if bytes <= most.saturating_sub(u) => Ok(()), _ => Err(FULL) }, _ => Err(NO_BIN) } }
 
 // ---- which app it is ----
 unsafe fn text(k: HKEY, sub: &HSTRING, name: PCWSTR) -> Option<String> { let mut b = vec![0u16; 2048]; let n = loop { let mut n = b.len() as u32 * 2; match RegGetValueW(k, sub, name, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) { ERROR_SUCCESS => break n, ERROR_MORE_DATA if b.len() < 1 << 20 => b.resize(b.len() * 4, 0), _ => return None } }; let s = String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]); let s = s.trim_matches(['\0', ' ']); (!s.is_empty()).then(|| s.to_string()) }
@@ -373,8 +374,8 @@ mod tests {
     #[test] fn too_large_for_the_bin() { unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let d = std::env::temp_dir().join(format!("playisland-large-test-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();
         let (a, b) = (d.join("small.bin"), d.join("large.bin")); std::fs::write(&a, "x").unwrap(); let f = std::fs::File::create(&b).unwrap(); let sparse = hidden(std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&b)).output().map_or(false, |o| o.status.success()); let large = sparse && f.set_len(15 << 40).is_ok(); drop(f);
-        let (one, two) = (find(&a), find(&b)); let room = bin_room(&d); std::fs::remove_dir_all(&d).unwrap(); assert!(large, "the large file could not be made"); assert!(one.is_ok(), "{one:?}"); assert_eq!(two, Err(NO_BIN)); assert!(room.map_or(false, |r| r.0 > 1 << 30), "{room:?}");
-        assert_eq!([fits(5, Some((10, Some(5)))), fits(6, Some((10, Some(5)))), fits(1, Some((10, Some(12)))), fits(11, Some((10, Some(0)))), fits(0, None), fits(1, Some((10, None)))], [Ok(()), Err(FULL), Err(FULL), Err(NO_BIN), Err(NO_BIN), Err(UNSURE)]); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
+        let (one, two) = (find(&a), find(&b)); let room = bin_room(&d); std::fs::remove_dir_all(&d).unwrap(); assert!(large, "the large file could not be made"); assert!(one.is_ok(), "{one:?}"); assert!(matches!(two, Err(NO_BIN | LIMIT)), "{two:?}"); assert!(room.map_or(false, |r| r.0 > 1 << 30), "{room:?}");
+        assert_eq!([fits(5, Some((10, Some(5), true))), fits(6, Some((10, Some(5), true))), fits(1, Some((10, Some(12), true))), fits(11, Some((10, Some(0), true))), fits(0, None), fits(1, Some((10, None, true))), fits(11, Some((10, Some(0), false)))], [Ok(()), Err(FULL), Err(FULL), Err(NO_BIN), Err(NO_BIN), Err(UNSURE), Err(LIMIT)]); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
     } }
     /// a value of any length is read, up to 2 MB
     #[test] fn long_texts_in_the_registry() { unsafe {
