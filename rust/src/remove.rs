@@ -12,7 +12,8 @@ pub struct App { pub name: String, pub dir: Option<PathBuf>, pub icon: Option<Pa
 pub struct Run { pub pid: u32, pub born: u64, pub name: String }
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Item { pub path: PathBuf, pub name: String, pub bytes: u64, pub app: Option<App>, pub run: Vec<Run>, /// it lies where apps keep settings and saves
-    pub data: bool }
+    pub data: bool, /// you dropped a folder inside the app, but all of the app goes
+    pub part: bool }
 #[derive(Clone, Default, Debug, PartialEq)]
 pub enum Step { #[default] Start, Looking, /// found; programs of it may still run
     Ready, Ending, /// it was asked to close and did not
@@ -69,7 +70,7 @@ fn bin_room(p: &Path) -> Option<(u64, u64)> { unsafe {
 fn fits(bytes: u64, room: Option<(u64, u64)>) -> std::result::Result<(), &'static str> { match room { Some((most, used)) if bytes <= most => if bytes <= most.saturating_sub(used) { Ok(()) } else { Err(FULL) }, _ => Err(NO_BIN) } }
 
 // ---- which app it is ----
-unsafe fn text(k: HKEY, sub: &HSTRING, name: PCWSTR) -> Option<String> { let mut b = [0u16; 2048]; let mut n = 4096u32; RegGetValueW(k, sub, name, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)).ok().ok()?; let s = String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]); let s = s.trim_matches(['\0', ' ']); (!s.is_empty()).then(|| s.to_string()) }
+unsafe fn text(k: HKEY, sub: &HSTRING, name: PCWSTR) -> Option<String> { let mut b = vec![0u16; 2048]; let n = loop { let mut n = b.len() as u32 * 2; match RegGetValueW(k, sub, name, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) { ERROR_SUCCESS => break n, ERROR_MORE_DATA if b.len() < 1 << 20 => b.resize(b.len() * 4, 0), _ => return None } }; let s = String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]); let s = s.trim_matches(['\0', ' ']); (!s.is_empty()).then(|| s.to_string()) }
 const LIST: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
 unsafe fn list(user: bool, view: u32) -> Option<HKEY> { let mut k = HKEY::default(); RegOpenKeyExW(if user { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE }, LIST, 0, KEY_READ | REG_SAM_FLAGS(view), &mut k).is_ok().then_some(k) }
 fn apps() -> Vec<App> { unsafe {
@@ -118,6 +119,8 @@ fn target(p: &Path) -> Option<PathBuf> { unsafe { let l: IShellLinkW = CoCreateI
 // ---- what runs ----
 unsafe fn born(h: HANDLE) -> u64 { let mut t = [FILETIME::default(); 4]; let [a, b, c, d] = &mut t; if GetProcessTimes(h, a, b, c, d).is_err() { return 0; } (a.dwHighDateTime as u64) << 32 | a.dwLowDateTime as u64 }
 unsafe fn image(h: HANDLE) -> Option<PathBuf> { let mut b = [0u16; 1024]; let mut n = 1024; QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).ok()?; Some(String::from_utf16_lossy(&b[..n as usize]).into()) }
+/// shortcut: only so many files are asked who holds them, for Windows gets slow with more. One beyond that is not named before, the delete then stops with "Something still uses it"; raise it if that happens often
+const FILES: usize = 800;
 /// the size of a file or folder, and up to `most` of its files. Links are not followed
 fn walk(p: &Path, most: usize) -> (u64, Vec<PathBuf>) {
     let (mut bytes, mut files, mut todo) = (0, vec![], vec![p.to_path_buf()]);
@@ -150,15 +153,15 @@ fn find(p: &Path) -> std::result::Result<Item, &'static str> {
     let g = Guard::new(); let ok = |p: &Path| !g.stays(p); let list = apps(); let link = p.extension().map_or(false, |e| e.eq_ignore_ascii_case("lnk")); let real = if link { target(p) } else { Some(p.to_path_buf()) }; let full = real.as_deref().and_then(norm); let mut name = name(p);
     let program = full.as_ref().map_or(link, |f| f.is_dir() || f.extension().map_or(false, |e| e == "exe"));
     if let Some(a) = owner(&list, full.as_deref().filter(|f| program && ok(f)), &name, link, &ok).filter(|_| program) {
-        if a.key.2 == "FakeLock" { return Err("PlayIsland is uninstalled in its Settings"); } let home = homes(a, &ok).into_iter().min_by_key(|h| h.components().count()); let (bytes, files) = home.as_ref().map_or((0, vec![]), |h| walk(h, 800)); let run = home.as_ref().map_or(vec![], |h| running(h, &files));
-        return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run, data: false });
+        if a.key.2 == "FakeLock" { return Err("PlayIsland is uninstalled in its Settings"); } let home = homes(a, &ok).into_iter().min_by_key(|h| h.components().count()); let (bytes, files) = home.as_ref().map_or((0, vec![]), |h| walk(h, FILES)); let run = home.as_ref().map_or(vec![], |h| running(h, &files));
+        return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run, data: false, part: matches!((&home, &full), (Some(h), Some(f)) if h != f && f.is_dir()) });
     }
     if link { return Err("Windows knows no uninstaller for it"); } if std::fs::symlink_metadata(p).map_or(true, |m| m.is_symlink()) { return Err("It is only a link to another folder"); }
     let full = full.ok_or("It is not on this PC")?; if !ok(&full) { return Err(PROTECTED); } if list.iter().any(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full))) { return Err("Installed apps are in it. Uninstall them first"); }
-    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, 800); fits(bytes, bin_room(p))?; Ok(Item { run: running(&full, &files), data: g.data(&full), path: p.into(), name, bytes, app: None })
+    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, FILES); fits(bytes, bin_room(p))?; Ok(Item { run: running(&full, &files), data: g.data(&full), part: false, path: p.into(), name, bytes, app: None })
 }
 /// what runs from it now
-fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = i.app.as_ref().and_then(|a| homes(a, &|p| !g.stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path)); p.map_or(vec![], |p| running(&p, &walk(&p, 800).1)) }
+fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = i.app.as_ref().and_then(|a| homes(a, &|p| !g.stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path)); p.map_or(vec![], |p| running(&p, &walk(&p, FILES).1)) }
 /// what may be ended without asking again: nothing while a window is still open, for the others can hold what that window wants to save
 fn leftovers<'a>(run: &'a [Run], open: &[u32]) -> &'a [Run] { if open.is_empty() { run } else { &[] } }
 /// asks the programs to close, as their own X does, so they can still save. `force`: you said yes to losing what is not saved
@@ -239,7 +242,7 @@ impl Ui<'_, '_> {
         let two = |en: String, cn: String| if zh { cn } else { en }; let undo = tr("You can put it back until you empty the bin").to_string();
         let (a, b): (String, String) = match &x.step {
             Step::Start => (tr("Drop an app to uninstall").into(), tr("Or a folder. You confirm before it goes.").into()), Step::Looking => (two(format!("Looking at {name}…"), format!("正在查看 {name}…")), tr("Finding its size and what runs").into()),
-            Step::Ready if run => (two(format!("{name} is running"), format!("{name} 正在运行")), names(&i.run)), Step::Ready if i.app.is_some() => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), if i.bytes > 0 { two(format!("{}. Its own uninstaller opens.", size(i.bytes)), format!("{}。将打开它自己的卸载程序。", size(i.bytes))) } else { tr("Its own uninstaller opens.").into() }),
+            Step::Ready if run => (two(format!("{name} is running"), format!("{name} 正在运行")), names(&i.run)), Step::Ready if i.part => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), tr("This folder is part of it. The whole app goes, with its own uninstaller.").into()), Step::Ready if i.app.is_some() => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), if i.bytes > 0 { two(format!("{}. Its own uninstaller opens.", size(i.bytes)), format!("{}。将打开它自己的卸载程序。", size(i.bytes))) } else { tr("Its own uninstaller opens.").into() }),
             Step::Ready if i.data => (two(format!("Delete app data {name}?"), format!("删除应用数据 {name}？")), two(format!("{}. An app keeps its settings and saves here. {undo}.", size(i.bytes)), format!("{}。应用的设置和存档保存在这里。{undo}。", size(i.bytes)))),
             Step::Ready => (two(format!("Delete {name}?"), format!("删除 {name}？")), two(format!("{}. {undo}.", size(i.bytes)), format!("{}。{undo}。", size(i.bytes)))), Step::Ending => (two(format!("Closing {name}…"), format!("正在关闭 {name}…")), tr("It may ask you to save").into()),
             Step::Stuck => (two(format!("{name} did not close"), format!("{name} 没有关闭")), tr("If you force it, what is not saved is lost.").into()), Step::Moving => (tr("Moving to the Recycle Bin…").into(), name.clone()), Step::Open => (two(format!("Uninstalling {name}…"), format!("正在卸载 {name}…")), tr("Follow the steps in its window").into()),
@@ -308,6 +311,10 @@ mod tests {
         let (a, b) = (d.join("small.bin"), d.join("large.bin")); std::fs::write(&a, "x").unwrap(); let f = std::fs::File::create(&b).unwrap(); let sparse = hidden(std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&b)).output().map_or(false, |o| o.status.success()); let large = sparse && f.set_len(15 << 40).is_ok(); drop(f);
         let (one, two) = (find(&a), find(&b)); let room = bin_room(&d); std::fs::remove_dir_all(&d).unwrap(); assert!(large, "the large file could not be made"); assert!(one.is_ok(), "{one:?}"); assert_eq!(two, Err(NO_BIN)); assert!(room.map_or(false, |r| r.0 > 1 << 30), "{room:?}");
         assert_eq!([fits(5, Some((10, 5))), fits(6, Some((10, 5))), fits(1, Some((10, 12))), fits(11, Some((10, 0))), fits(0, None)], [Ok(()), Err(FULL), Err(FULL), Err(NO_BIN), Err(NO_BIN)]); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
+    } }
+    /// a value of any length is read, up to 2 MB
+    #[test] fn long_texts_in_the_registry() { unsafe {
+        let sub = HSTRING::from(format!(r"Software\PlayIslandTest{}", std::process::id())); let s = format!("x{}y", "a".repeat(9000)); let v = wide(&s); RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("t"), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().unwrap(); let got = text(HKEY_CURRENT_USER, &sub, w!("t")); let none = text(HKEY_CURRENT_USER, &sub, w!("no")); RegDeleteKeyW(HKEY_CURRENT_USER, &sub).ok().unwrap(); assert_eq!((got, none), (Some(s), None));
     } }
     #[test] fn waiting_ends_with_the_uninstaller() {
         let p = |v: &[(u32, u32)]| v.iter().map(|x| (x.0, x.1, String::new())).collect::<Vec<_>>(); let mut t = vec![10]; assert!(family(&mut t, &p(&[(10, 1), (5, 1)]))); assert!(family(&mut t, &p(&[(13, 12), (12, 10), (5, 1)])), "the first one ended, its copy still asks"); assert!(family(&mut t, &p(&[(13, 12)]))); assert!(!family(&mut t, &p(&[(5, 1)])));
