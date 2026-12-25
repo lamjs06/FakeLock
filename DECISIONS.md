@@ -149,6 +149,12 @@ If something fails, look at `%LOCALAPPDATA%\FakeLock\log-rust.txt`.
 - New York cannot be shipped. Serif is Noto Serif and Slab is Roboto Slab, cut down to digits and letters (`rust/fonts/make.py`). Stencil and Rail are made from the SF fonts in code. On a PC without SF fonts Classic, Rounded, Stencil and Rail use Segoe UI.
 - The colour "Glass" (flat white) is gone: it now means the same as "Liquid Glass". "Mono" still works for those who have it, but is not offered.
 
+## KeyWipe when the app dies, tested on 26 December 2026
+
+- **Killed in the middle** (black screen, keys and mouse locked): during it a test key and the mouse did nothing. After the kill the black screen was gone in 3 ms, and key and mouse worked again. Windows takes hooks and windows away with their process.
+- **Hung behind the black screen:** keys and mouse look at the clock themselves and come back in time, but the black window would have stayed. The watchdog of the lock screen now looks after it too and ends the app: 11 s in the test. In the first minute after its start the app is not ended, so there it can take up to a minute longer.
+- Run it again with `cargo test keywipe_ -- --ignored --skip keywipe_child` in `rust`. The screen goes black for about 2 seconds.
+
 ## Uninstall and clipboard, 25 December 2026
 - An app in "Installed apps" is only ever removed by its own uninstaller. Its folder is never deleted instead. Exception: the uninstaller itself is missing (somebody deleted the app by hand). Then what is left is a plain folder.
 - A folder or file only goes to the Recycle Bin. Its size is compared with the limit of the bin before anything is asked (`bin_room` in `remove.rs`), because Windows itself says yes to a file of 15 TB. A drive without a bin is refused.
