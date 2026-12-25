@@ -264,7 +264,7 @@ static class Lang
         { "Until you set a new one, any key opens the lock screen.", "在设置新密码之前，按任意键即可打开锁屏。" },
         { "Password could not be removed; see log.txt", "无法移除密码，详见 log.txt" },
         { "Password removed", "密码已移除" },
-        { "PlayIsland is a cosmetic lock, not real security: Ctrl + Alt + Del still works and the password is stored as a plain SHA-256 hash. Don't reuse an important password.", "PlayIsland 是外观锁屏，不提供真正的安全保护：Ctrl + Alt + Del 仍然有效，密码以 SHA-256 哈希形式保存。请勿使用重要密码。" },
+        { "PlayIsland is a cosmetic lock, not real security: Ctrl + Alt + Del still works. The password is stored as a salted PBKDF2 hash. Don't reuse an important password.", "PlayIsland 是外观锁屏，不提供真正的安全保护：Ctrl + Alt + Del 仍然有效。密码以加盐的 PBKDF2 哈希形式保存。请勿使用重要密码。" },
         { "Updates", "更新" },
         { "Get the newest PlayIsland from GitHub.", "从 GitHub 获取最新的 PlayIsland。" },
         { "Checking for updates...", "正在检查更新…" },

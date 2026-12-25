@@ -919,7 +919,7 @@ partial class SettingsUi
         }, "Danger");
         save.Margin = new Thickness(0);
         var btns = HStack(save, removePwBtn); btns.Margin = new Thickness(0, 14, 0, 0); p.Children.Add(btns);
-        var n = Note("PlayIsland is a cosmetic lock, not real security: Ctrl + Alt + Del still works and the password is stored as a plain SHA-256 hash. Don't reuse an important password.");
+        var n = Note("PlayIsland is a cosmetic lock, not real security: Ctrl + Alt + Del still works. The password is stored as a salted PBKDF2 hash. Don't reuse an important password.");
         n.Margin = new Thickness(6, 14, 0, 0); p.Children.Add(n);
     }
 
