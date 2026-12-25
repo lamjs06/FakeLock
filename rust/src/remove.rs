@@ -26,7 +26,7 @@ pub struct Remove { pub step: Step, pub item: Item, /// answers with another num
     pub n: u32 }
 impl Remove { pub fn busy(&self) -> bool { matches!(self.step, Step::Looking | Step::Ending | Step::Moving | Step::Open) } }
 
-const PROTECTED: &str = "Windows or your own files need this folder"; const USED: &str = "Something still uses it"; const NO_BIN: &str = "It does not fit into the Recycle Bin, so it stays"; const LOST: &str = "It is gone, but Windows did not say where to. Look in the Recycle Bin";
+const PROTECTED: &str = "Windows or your own files need this folder"; const USED: &str = "Something still uses it"; const NO_BIN: &str = "It does not fit into the Recycle Bin, so it stays"; const FULL: &str = "The Recycle Bin is too full for it. Empty it first"; const LOST: &str = "It is gone, but Windows did not say where to. Look in the Recycle Bin";
 
 // ---- what may go ----
 /// one spelling for a path: no links, no "\\?\", small letters
@@ -56,15 +56,17 @@ impl Guard {
     fn data(&self, p: &Path) -> bool { self.data.iter().any(|d| p.starts_with(d) && !p.starts_with(d.join("programs"))) }
 }
 
-/// how many bytes the Recycle Bin of this drive takes at most. None = the drive has none, or it is turned off: there Windows deletes for good.
+/// how many bytes the Recycle Bin of this drive takes at most, and how many are in it: to make room Windows would delete the oldest things in it for good. None = the drive has none, or it is turned off: there Windows deletes for good.
 /// Windows does not tell in time: for a file of 15 TB `PreDeleteItem` still says it can go to the bin
-fn bin_room(p: &Path) -> Option<u64> { unsafe {
+fn bin_room(p: &Path) -> Option<(u64, u64)> { unsafe {
     use windows::Win32::Storage::FileSystem::*; let (mut root, mut vol) = ([0u16; 261], [0u16; 64]); GetVolumePathNameW(&HSTRING::from(p), &mut root).ok()?; let root = PCWSTR(root.as_ptr()); if GetDriveTypeW(root) != 3 { return None; } GetVolumeNameForVolumeMountPointW(root, &mut vol).ok()?;
     let id = String::from_utf16_lossy(&vol[..vol.iter().position(|c| *c == 0)?]); let id = id.trim_start_matches(r"\\?\Volume").trim_end_matches('\\'); let key = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}"));
     let get = |n: PCWSTR| { let (mut v, mut z) = (0u32, 4u32); RegGetValueW(HKEY_CURRENT_USER, &key, n, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut z)).is_ok().then_some(v) }; if get(w!("NukeOnDelete")) == Some(1) { return None; }
     // a bin that was never used has no number yet; Windows then takes at least 5 % of the drive
-    get(w!("MaxCapacity")).map(|m| (m as u64) << 20).or_else(|| { let mut all = 0; GetDiskFreeSpaceExW(root, None, Some(&mut all), None).ok()?; Some(all / 20) })
+    let most = get(w!("MaxCapacity")).map(|m| (m as u64) << 20).or_else(|| { let mut all = 0; GetDiskFreeSpaceExW(root, None, Some(&mut all), None).ok()?; Some(all / 20) })?;
+    let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() }; let used = SHQueryRecycleBinW(root, &mut q).map_or(0, |_| q.i64Size.max(0) as u64); Some((most, used))
 } }
+fn fits(bytes: u64, room: Option<(u64, u64)>) -> std::result::Result<(), &'static str> { match room { Some((most, used)) if bytes <= most => if bytes <= most.saturating_sub(used) { Ok(()) } else { Err(FULL) }, _ => Err(NO_BIN) } }
 
 // ---- which app it is ----
 unsafe fn text(k: HKEY, sub: &HSTRING, name: PCWSTR) -> Option<String> { let mut b = [0u16; 2048]; let mut n = 4096u32; RegGetValueW(k, sub, name, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)).ok().ok()?; let s = String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]); let s = s.trim_matches(['\0', ' ']); (!s.is_empty()).then(|| s.to_string()) }
@@ -151,7 +153,7 @@ fn find(p: &Path) -> std::result::Result<Item, &'static str> {
     }
     if link { return Err("Windows knows no uninstaller for it"); } if std::fs::symlink_metadata(p).map_or(true, |m| m.is_symlink()) { return Err("It is only a link to another folder"); }
     let full = full.ok_or("It is not on this PC")?; if !ok(&full) { return Err(PROTECTED); } if list.iter().any(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full))) { return Err("Installed apps are in it. Uninstall them first"); }
-    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, 800); if bin_room(p).map_or(true, |r| bytes > r) { return Err(NO_BIN); } Ok(Item { run: running(&full, &files), data: g.data(&full), path: p.into(), name, bytes, app: None })
+    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, 800); fits(bytes, bin_room(p))?; Ok(Item { run: running(&full, &files), data: g.data(&full), path: p.into(), name, bytes, app: None })
 }
 /// what runs from it now
 fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = i.app.as_ref().and_then(|a| homes(a, &|p| !g.stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path)); p.map_or(vec![], |p| running(&p, &walk(&p, 800).1)) }
@@ -245,7 +247,7 @@ impl Ui<'_, '_> {
         match &x.step {
             Step::Start => { add(Act::RmPick(false), "Choose app…", blue); add(Act::RmPick(true), "Choose folder…", GREYS); } Step::Ready if run => { add(Act::RmEnd, if i.run.len() == 1 { "End task" } else { "End tasks" }, blue); add(Act::RmNew, "Cancel", GREYS); } Step::Ready if i.app.is_some() => { add(Act::RmGo, "Uninstall", red); add(Act::RmNew, "Cancel", GREYS); }
             Step::Ready => { add(Act::RmNew, "Cancel", GREYS); add(Act::RmGo, "Move to Recycle Bin", red); } Step::Stuck => { add(Act::RmNew, "Cancel", GREYS); add(Act::RmForce, "Force End", red); } Step::Moved(_) => { add(Act::RmBack, "Put Back", GREYS); add(Act::RmBin, "Open bin", GREYS); add(Act::RmNew, "Done", blue); }
-            Step::Back | Step::Gone => add(Act::RmNew, "Done", blue), Step::No(s) => { if *s == "Windows knows no uninstaller for it" { add(Act::RmList, "Installed apps", blue); } if *s == LOST { add(Act::RmBin, "Open bin", blue); } add(Act::RmNew, "OK", GREYS); } Step::NoBack(_) => { add(Act::RmBin, "Open bin", blue); add(Act::RmNew, "OK", GREYS); } Step::Looking => add(Act::RmNew, "Cancel", GREYS), Step::Open => add(Act::RmNew, "Stop waiting", GREYS), _ => {}
+            Step::Back | Step::Gone => add(Act::RmNew, "Done", blue), Step::No(s) => { if *s == "Windows knows no uninstaller for it" { add(Act::RmList, "Installed apps", blue); } if *s == LOST || *s == FULL { add(Act::RmBin, "Open bin", blue); } add(Act::RmNew, "OK", GREYS); } Step::NoBack(_) => { add(Act::RmBin, "Open bin", blue); add(Act::RmNew, "OK", GREYS); } Step::Looking => add(Act::RmNew, "Cancel", GREYS), Step::Open => add(Act::RmNew, "Stop waiting", GREYS), _ => {}
         }
         // title, words and buttons as one block in the middle of the height
         let tx = t.x + t.w + 0.5 * u; let w = k.x + k.w - tx; let rows = if b.is_empty() { 0.0 } else { p.g.layout(&b, Fam::Text, 0.38 * u, 500, w, true).map_or(0.5 * u, |l| layout_h(&l)) }; let h = 0.6 * u + rows + if v.is_empty() { 0.0 } else { 1.12 * u }; let mut y = k.cy() - h / 2.0;
@@ -294,13 +296,14 @@ mod tests {
         let mut c = hidden(&mut std::process::Command::new(&exe)).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(300)); let app = Item { app: Some(App { cmd: "no-such-uninstaller.exe".into(), dir: Some(d.clone()), ..Default::default() }), ..i.clone() }; let (s, k) = take(Item { run: vec![], ..app.clone() }); assert_eq!((s, k.unwrap().run[0].pid), (Step::Ready, c.id())); let _ = c.kill(); let _ = c.wait(); assert!(matches!(take(Item { run: vec![], ..app }).0, Step::No(_)));
         // a file that is open is found too, and this program never offers to end itself
         let hold = std::fs::File::open(d.join("sub/a.txt")).unwrap(); assert!(find(&d).unwrap().run.is_empty()); drop(hold);
-        let b = recycle(&d).unwrap(); assert!(!d.exists() && b.exists(), "{b:?}"); restore(&b, &d).unwrap(); assert_eq!(std::fs::read_to_string(d.join("sub/a.txt")).unwrap(), "hello"); assert!(!b.exists()); assert!(restore(&b, &d).is_err()); std::fs::remove_dir_all(&d).unwrap();
+        let b = recycle(&d).unwrap(); assert!(!d.exists() && b.exists(), "{b:?}"); assert!(bin_room(&d).unwrap().1 >= i.bytes, "the bin says how full it is"); restore(&b, &d).unwrap(); assert_eq!(std::fs::read_to_string(d.join("sub/a.txt")).unwrap(), "hello"); assert!(!b.exists()); assert!(restore(&b, &d).is_err()); std::fs::remove_dir_all(&d).unwrap();
     } }
     /// nothing is moved here: a small file fits into the bin, one of 15 TB (an empty, sparse one) is refused before Windows is asked
     #[test] fn too_large_for_the_bin() { unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let d = std::env::temp_dir().join(format!("playisland-large-test-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();
         let (a, b) = (d.join("small.bin"), d.join("large.bin")); std::fs::write(&a, "x").unwrap(); let f = std::fs::File::create(&b).unwrap(); let sparse = hidden(std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&b)).output().map_or(false, |o| o.status.success()); let large = sparse && f.set_len(15 << 40).is_ok(); drop(f);
-        let (one, two) = (find(&a), find(&b)); let room = bin_room(&d); std::fs::remove_dir_all(&d).unwrap(); assert!(large, "the large file could not be made"); assert!(one.is_ok(), "{one:?}"); assert_eq!(two, Err(NO_BIN)); assert!(room.map_or(false, |r| r > 1 << 30), "{room:?}"); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
+        let (one, two) = (find(&a), find(&b)); let room = bin_room(&d); std::fs::remove_dir_all(&d).unwrap(); assert!(large, "the large file could not be made"); assert!(one.is_ok(), "{one:?}"); assert_eq!(two, Err(NO_BIN)); assert!(room.map_or(false, |r| r.0 > 1 << 30), "{room:?}");
+        assert_eq!([fits(5, Some((10, 5))), fits(6, Some((10, 5))), fits(1, Some((10, 12))), fits(11, Some((10, 0))), fits(0, None)], [Ok(()), Err(FULL), Err(FULL), Err(NO_BIN), Err(NO_BIN)]); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
     } }
     #[test] fn waiting_ends_with_the_uninstaller() {
         let p = |v: &[(u32, u32)]| v.iter().map(|x| (x.0, x.1, String::new())).collect::<Vec<_>>(); let mut t = vec![10]; assert!(family(&mut t, &p(&[(10, 1), (5, 1)]))); assert!(family(&mut t, &p(&[(13, 12), (12, 10), (5, 1)])), "the first one ended, its copy still asks"); assert!(family(&mut t, &p(&[(13, 12)]))); assert!(!family(&mut t, &p(&[(5, 1)])));
