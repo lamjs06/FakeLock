@@ -1,4 +1,7 @@
-﻿# Mac-style lock screen. Shows at start, then stays in background and reappears on Win+L.
+﻿# DEPRECATED: this is PlayIsland 1.8 (then called FakeLock). The app is in rust\ now. This file gets no new features and stays only as
+# the way back if the new app does not start. It still reads the same password.txt, so a change of that format has to be made here too.
+#
+# Mac-style lock screen. Shows at start, then stays in background and reappears on Win+L.
 # Set password:  powershell -ExecutionPolicy Bypass -File lock.ps1 -SetPassword
 # Not real security: the password hash sits in a plain file and Ctrl+Alt+Del still works.
 param([switch]$SetPassword)
