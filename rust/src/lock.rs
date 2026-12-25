@@ -39,7 +39,8 @@ pub struct Lock {
     pub film: Option<(Bmp, u64)>, pub ui: Fade, pub out: Fade,
     pub say: Say, pub pw: String, /// wrong passwords in a row, and until when the next one has to wait
     pub fails: u32, pub until: f64, /// password.txt holds nothing that a password could match
-    pub damaged: bool, pub shake: Fade, card: [Spring; CARDS], /// the cards from top to bottom, how many are folded behind the front one, the wheel past an end and when, where each one stands, how far it still is from there, the bigger card of a request
+    pub damaged: bool, /// a password is being checked, until then at the latest: if no answer ever comes, the box must open again
+    pub asked: f64, pub shake: Fade, card: [Spring; CARDS], /// the cards from top to bottom, how many are folded behind the front one, the wheel past an end and when, where each one stands, how far it still is from there, the bigger card of a request
     order: [usize; CARDS], pub fold: Spring, raw: Option<(f64, f64)>, count: usize, place: [Place; CARDS], slide: [Spring; CARDS], moved: bool, ask: Spring, /// the request on the card, open or not, since when: a click only counts once it could be read
     seen: (u32, bool, f64), pub hits: Vec<(R, LAct)>, pub name: String, pub avatar: Option<Bmp>, pub font: (Fam, i32), pub volume: f32, pub unlocking: bool, first: bool,
 }
@@ -91,7 +92,7 @@ impl Lock {
     pub fn along(&self, x: f32) -> f32 { let at = |f: &dyn Fn(&LAct) -> bool| self.hits.iter().find(|h| f(&h.1)).map(|h| h.0); match self.grab {
         Some(Grab::Tabs(..)) => match (at(&|a| *a == LAct::Lyrics), at(&|a| *a == LAct::Queue)) { (Some(a), Some(b)) => (1.0 + (x - a.cx()) / (b.cx() - a.cx())).clamp(0.9, 2.1), _ => 1.0 },
         g => at(&|a| if g == Some(Grab::Seek) { matches!(a, LAct::V(Act::Seek(_))) } else { *a == LAct::Volume }).map_or(0.0, |q| ((x - q.x) / q.w).clamp(0.0, 1.0)) } }
-    pub fn new() -> Self { Lock { color: None, shape: Default::default(), clock: true, boxed: Boxed::Glass, face: false, big: Big::Off, wall: None, blur: None, art: None, old: None, swap: Fade::at(1.0), full: Fade::at(0.0), split: Spring::at(0.0), tab: 0, shown: 0, page: Fade::at(0.0), dot: Spring::at(0.0), spot: crate::drop::Knob::at(1.0), gone: vec![], rise: Spring::at(0.0), picked: None, menu: Fade::at(0.0), pop: Spring::at(0.0), cut: Default::default(), field: Default::default(), typed: 0.0, grab: None, knob: crate::drop::Knob::at(0.0), on: Grab::Volume, seek: None, outs: vec![], drift: 0.0, going: None, still: false, under: false, live: false, film: None, ui: Fade::at(1.0), out: Fade::at(1.0), say: Say::Hint, pw: String::new(), fails: 0, until: 0.0, damaged: false, shake: Fade::at(0.0), card: std::array::from_fn(|_| Spring::at(0.0)), order: [0, 3, 4, 5, 1, 2, 6], fold: Spring::at(0.0), raw: None, count: 0, place: [Place { y: 0.0, s: 1.0, a: 0.0, strip: None, free: false }; CARDS], slide: std::array::from_fn(|_| Spring::at(0.0)), moved: false, ask: Spring::at(0.0), seen: (0, false, 0.0), hits: vec![], name: String::new(), avatar: None, font: (Fam::Round, 700), volume: 0.5, unlocking: false, first: true } }
+    pub fn new() -> Self { Lock { color: None, shape: Default::default(), clock: true, boxed: Boxed::Glass, face: false, big: Big::Off, wall: None, blur: None, art: None, old: None, swap: Fade::at(1.0), full: Fade::at(0.0), split: Spring::at(0.0), tab: 0, shown: 0, page: Fade::at(0.0), dot: Spring::at(0.0), spot: crate::drop::Knob::at(1.0), gone: vec![], rise: Spring::at(0.0), picked: None, menu: Fade::at(0.0), pop: Spring::at(0.0), cut: Default::default(), field: Default::default(), typed: 0.0, grab: None, knob: crate::drop::Knob::at(0.0), on: Grab::Volume, seek: None, outs: vec![], drift: 0.0, going: None, still: false, under: false, live: false, film: None, ui: Fade::at(1.0), out: Fade::at(1.0), say: Say::Hint, pw: String::new(), fails: 0, until: 0.0, damaged: false, asked: 0.0, shake: Fade::at(0.0), card: std::array::from_fn(|_| Spring::at(0.0)), order: [0, 3, 4, 5, 1, 2, 6], fold: Spring::at(0.0), raw: None, count: 0, place: [Place { y: 0.0, s: 1.0, a: 0.0, strip: None, free: false }; CARDS], slide: std::array::from_fn(|_| Spring::at(0.0)), moved: false, ask: Spring::at(0.0), seen: (0, false, 0.0), hits: vec![], name: String::new(), avatar: None, font: (Fam::Round, 700), volume: 0.5, unlocking: false, first: true } }
     pub fn reset(&mut self) { let (w, b, a, n, f, v, art) = (self.wall.take(), self.blur.take(), self.avatar.take(), std::mem::take(&mut self.name), self.font, self.volume, self.art.take()); *self = Lock { wall: w, blur: b, avatar: a, name: n, font: f, volume: v, art, color: self.color, shape: self.shape, clock: self.clock, boxed: self.boxed, ..Lock::new() }; }
     pub fn show_art(&mut self, on: bool) { if on && self.art.is_none() { return; } if on { self.full.go(1.0, 216.0, 0.0) } else { self.full.go(0.0, 165.0, 0.0); self.menu.go(0.0, 100.0, 0.0); self.side(0); } }
     /// lyrics (1), queue (2), or the picture alone (0). Between the two pages the old one goes in 65 ms, the new one comes in 65 ms, and the white dot slides over
@@ -132,10 +133,13 @@ impl Lock {
         crate::glass::Back { wall: self.film.as_ref().map(|f| &f.0).or(self.wall.as_ref()).cloned(), old: self.old.clone().filter(|_| on), art: self.art.clone().filter(|_| on), swap: if on && self.old.is_some() { self.swap.x as f32 } else { 1.0 }, full, q: (x, (-0.015 * h) as i32, (1.545 * w) as i32, (1.03 * h) as i32), frame: self.film.as_ref().filter(|_| full < 1.0).map_or(0, |f| f.1) }
     }
     fn shake(&mut self) { self.shake = Fade::at(1.0); self.shake.go(0.0, 420.0, 0.0); }
+    pub fn answered(&mut self) { self.asked = 0.0; }
+    /// Escape: an empty box, but a check that runs goes on and counts
+    pub fn clear(&mut self, now: f64) { self.pw.clear(); if now >= self.asked { self.say = Say::Hint; } }
     pub fn wrong(&mut self, now: f64) { self.say = Say::Wrong; self.pw.clear(); self.shake(); self.fails += 1; self.until = now + wait(self.fails); }
     /// Enter: the password to check. While you have to wait it stays in the box, and the box shakes.
     /// shortcut: counted in memory only, so a restart of the app starts at 0 again; keep it in a file if this ever has to be real security
-    pub fn enter(&mut self, now: f64) -> Option<String> { if self.pw.is_empty() { self.say = Say::Entry; return None; } if now < self.until { self.shake(); return None; } self.say = Say::Checking; Some(std::mem::take(&mut self.pw)) }
+    pub fn enter(&mut self, now: f64) -> Option<String> { if self.pw.is_empty() { self.say = Say::Entry; return None; } if now < self.until || now < self.asked { self.shake(); return None; } self.say = Say::Checking; self.asked = now + 10.0; Some(std::mem::take(&mut self.pw)) }
     pub fn step(&mut self, dt: f64, m: &Model) -> bool {
         let mut on = false; for f in [&mut self.swap, &mut self.full, &mut self.page, &mut self.menu, &mut self.ui, &mut self.out, &mut self.shake] { on |= f.step(dt); }
         if self.tab == 2 && m.media.is_none() { self.side(0); } if self.tab > 0 && self.shown != self.tab && self.page.x <= 0.0 { self.shown = self.tab; self.page.go(1.0, 65.0, 0.0); on = true; }
@@ -323,8 +327,11 @@ impl Lock {
 }
 #[test] fn wrong_passwords_make_you_wait() {
     assert_eq!([0, 2, 3, 4, 17, 99].map(wait), [0.0, 0.0, 2.0, 4.0, 30.0, 30.0]); let mut l = Lock::new(); let mut go = |l: &mut Lock, now: f64| { l.pw = "x".into(); l.enter(now) };
-    for _ in 0..3 { assert!(go(&mut l, 100.0).is_some() && l.say == Say::Checking); l.wrong(100.0); } assert!(go(&mut l, 101.9).is_none()); assert!(l.pw == "x" && l.say == Say::Wrong, "what you typed stays"); assert!(go(&mut l, 102.0).is_some()); l.wrong(102.0); assert!(go(&mut l, 105.9).is_none() && go(&mut l, 106.0).is_some());
+    for _ in 0..3 { assert!(go(&mut l, 100.0).is_some() && l.say == Say::Checking); l.answered(); l.wrong(100.0); } assert!(go(&mut l, 101.9).is_none()); assert!(l.pw == "x" && l.say == Say::Wrong, "what you typed stays"); assert!(go(&mut l, 102.0).is_some()); l.answered(); l.wrong(102.0); assert!(go(&mut l, 105.9).is_none() && go(&mut l, 106.0).is_some());
     l.pw.clear(); assert!(l.enter(200.0).is_none() && l.say == Say::Entry);
+    // Escape, or a click, while a password is checked: no second one goes out before the answer
+    let mut l = Lock::new(); assert!(go(&mut l, 1.0).is_some()); l.asked = 11.0; l.clear(1.1); assert!(l.say == Say::Checking); for t in [1.2, 5.0] { l.say = Say::Entry; assert!(go(&mut l, t).is_none(), "{t}"); } assert_eq!(l.pw, "x"); assert!(go(&mut l, 11.0).is_some(), "no answer ever came");
+    let mut l = Lock::new(); assert!(go(&mut l, 1.0).is_some()); l.answered(); l.wrong(1.2); l.clear(1.3); assert!(l.say == Say::Hint && go(&mut l, 1.4).is_some());
 }
 #[cfg(test)]
 #[test] fn the_cover_on_the_card_opens_the_artwork_page() {
