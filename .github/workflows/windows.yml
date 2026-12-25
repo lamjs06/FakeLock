@@ -44,6 +44,23 @@ jobs:
             if ($errors.Count) { throw "$($_.FullName): $($errors -join '; ')" }
           }
 
+  rust-tests:
+    name: Rust tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      # The Recycle Bin tests only move folders they made themselves in the temp folder.
+      - name: Run all tests
+        run: cargo test --locked
+      # This one needs a data folder of its own and skips itself when another test was first.
+      - name: Run the app test alone
+        run: cargo test --locked the_tools_work_together
+
   installer-build:
     name: Installer build (Windows 2022)
     runs-on: windows-2022
