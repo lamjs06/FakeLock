@@ -149,6 +149,15 @@ If something fails, look at `%LOCALAPPDATA%\FakeLock\log-rust.txt`.
 - New York cannot be shipped. Serif is Noto Serif and Slab is Roboto Slab, cut down to digits and letters (`rust/fonts/make.py`). Stencil and Rail are made from the SF fonts in code. On a PC without SF fonts Classic, Rounded, Stencil and Rail use Segoe UI.
 - The colour "Glass" (flat white) is gone: it now means the same as "Liquid Glass". "Mono" still works for those who have it, but is not offered.
 
+## Review fixes, 26 December 2026
+
+- **Old files, tested:** a bare SHA-256 and a pbkdf2-sha1 password are renewed in Rust, Settings and `lock.ps1` (`auth.rs`, `tests/hash.ps1`). `discord.json` and `discord-token.json`, the script in `tools.json` and `notes.txt` are encrypted, read back and then deleted (`discord.rs` and the app test in `app.rs`). The Discord files were made up; no real Discord app was used.
+- **Encrypted files open only for this Windows user.** If somebody else resets the Windows password, Windows can no longer open them. They are then put aside as `.bad`. The same was already true for pinned texts and reminders.
+- **Not changed, `restore()` in `remove.rs`:** it moves the folder back first and deletes the small `$I` file after. The other way round, a failed move would lose the old place.
+- **Not changed, the key for requests of Settings** (the content of `password.txt`): a random key encrypted with DPAPI opens for every program of the same user, so it would not stop the one that can read `password.txt`.
+- **Not changed, time zones in the calendar:** an event with another TZID is shown at its written time. Moving only its start would put weekly events on the wrong day when the day changes; the repeat rules would have to work in the zone of the event.
+- **Not changed, graphics cards in `glass.rs`:** the glass already uses the card that draws the island. wgpu opens the others only while it looks for that one, and has no way to open one by its id. Asking for the low-power card would open them all the same.
+
 ## KeyWipe when the app dies, tested on 26 December 2026
 
 - **Killed in the middle** (black screen, keys and mouse locked): during it a test key and the mouse did nothing. After the kill the black screen was gone in 3 ms, and key and mouse worked again. Windows takes hooks and windows away with their process.

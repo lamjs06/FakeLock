@@ -42,6 +42,12 @@
 - Better: pills (not volume and brightness) keep their middle free, as if a small camera sat there: the icon is on the left, the value on the right. Pages and tall messages keep the same margin on all sides.
 - Fixed: the camera and microphone dot works again on Windows 11 26H2. That version no longer writes the use of both to the registry, so the island now asks the camera and sound systems. This also finds WhatsApp and Discord calls again.
 - Fixed: Chrome and Edge downloads show on the island when the browser saves to another folder than Downloads. The percentage works again, and a cancelled download no longer says Downloaded.
+- Better: the password is stored with a much stronger hash (PBKDF2-SHA256, 600,000 rounds). An old one is renewed the next time you type the right password. If you go back to 2.0 after that, set the password again there.
+- New: after three wrong passwords the lock waits before the next try, 2 seconds longer each time and 30 at most. Face ID never waits.
+- Better: notes, the teleprompter script and the Discord secret and token are encrypted for your Windows user. Old files are changed over by themselves.
+- Better: Uninstall says when a folder holds app data, and when a folder is part of an app that goes as a whole. It leaves Windows folders on every drive and the folders of other users alone, never ends services, and counts what is already in the Recycle Bin. After Cancel in an uninstaller it stops waiting.
+- Better: Replace in Translate pastes only into the window the text came from.
+- Better: if PlayIsland hangs while KeyWipe shows its black screen, it ends itself and the screen comes back.
 
 # What is new in PlayIsland 2.0 (before: FakeLock)
 
