@@ -65,8 +65,8 @@ class Drop
         this.under = under; this.solid = solid; this.growX = growX; this.growY = growY; this.round = round;
         see = new VisualBrush(under.Child) { ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill };
         view = new System.Windows.Shapes.Rectangle { Fill = see, Effect = bend };
-        rim = new Border { BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)) };
-        rim.BorderBrush = new LinearGradientBrush(new GradientStopCollection { new GradientStop(Color.FromArgb(230, 255, 255, 255), 0), new GradientStop(Color.FromArgb(70, 255, 255, 255), 0.4), new GradientStop(Color.FromArgb(60, 160, 160, 170), 0.7), new GradientStop(Color.FromArgb(170, 255, 255, 255), 1) }, 90);
+        rim = new Border { BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromArgb(10, 255, 255, 255)) };
+        rim.BorderBrush = new LinearGradientBrush(new GradientStopCollection { new GradientStop(Color.FromArgb(90, 255, 255, 255), 0), new GradientStop(Color.FromArgb(30, 255, 255, 255), 0.4), new GradientStop(Color.FromArgb(40, 140, 140, 150), 0.7), new GradientStop(Color.FromArgb(70, 255, 255, 255), 1) }, 90);
         rim.Effect = new DropShadowEffect { BlurRadius = 8, ShadowDepth = 1, Opacity = 0.25 };
         glass = new Grid { IsHitTestVisible = false, Visibility = Visibility.Collapsed }; glass.Children.Add(view); front.Children.Add(glass); front.Children.Add(rim); rim.IsHitTestVisible = false; rim.Visibility = Visibility.Collapsed;
         solid.HorizontalAlignment = HorizontalAlignment.Left; solid.VerticalAlignment = VerticalAlignment.Top; solid.IsHitTestVisible = false;
@@ -99,6 +99,7 @@ class Drop
         bool show = c > 0.02; glass.Visibility = rim.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (show)
         {
+            if (Liquid.On != (view.Effect == bend)) view.Effect = Liquid.On ? (Effect)bend : new BlurEffect { Radius = 5 };
             see.Viewbox = q; view.Width = ww; view.Height = hh; bend.K = new Point4D(ww, hh, r, c);
             glass.Clip = new RectangleGeometry(new Rect(0, 0, ww, hh), r, r); Canvas.SetLeft(glass, q.X); Canvas.SetTop(glass, q.Y);
             rim.Width = ww; rim.Height = hh; rim.CornerRadius = new CornerRadius(r); rim.Opacity = c; Canvas.SetLeft(rim, q.X); Canvas.SetTop(rim, q.Y);
@@ -146,6 +147,8 @@ class Hand
 }
 static class Liquid
 {
+    // "Liquid glass" in Settings. Off: a drop blurs what lies under it and bends nothing
+    public static bool On = true;
     // a button swells while it is held and wobbles when it is let go
     public static void Buttons()
     {
@@ -175,6 +178,17 @@ static class Liquid
         var hand = new Hand(panel, drop, delegate { place(true); }); host.Tag = hand;
         panel.PreviewMouseLeftButtonDown += (o, e) => { if (hand.Near(e.GetPosition(panel)) != null) hand.Take(e.GetPosition(panel)); };
         return host;
+    }
+    // a plate of clear glass that stands still: it looks at `behind`, enlarges it a little and bends it at its edge. `deep`: how far the edge reaches in, `round`: its corner
+    public static FrameworkElement Plate(FrameworkElement behind, double deep, double round)
+    {
+        var see = new VisualBrush(behind) { ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill }; var bend = new Bend(); var v = new System.Windows.Shapes.Rectangle { Fill = see, Effect = On ? (Effect)bend : new BlurEffect { Radius = 6 }, IsHitTestVisible = false }; var g = new Grid { IsHitTestVisible = false, Children = { v } }; Rect was = Rect.Empty;
+        Action fit = () => {
+            if (!g.IsLoaded || g.ActualWidth < 1 || PresentationSource.FromVisual(behind) == null) return; var q = new Rect(g.TranslatePoint(new Point(0, 0), behind), new Size(g.ActualWidth, g.ActualHeight)); if (q == was) return; was = q;
+            see.Viewbox = q; double r = Math.Min(round, Math.Min(q.Width, q.Height) / 2); bend.K = new Point4D(q.Width, q.Height, Math.Min(deep, Math.Min(q.Width, q.Height) / 2), 1);
+            // a mask, because a clip does not cut the corners off what an effect draws
+            g.OpacityMask = new DrawingBrush(new GeometryDrawing(Brushes.Black, null, new RectangleGeometry(new Rect(0, 0, q.Width, q.Height), r, r))); };
+        g.Loaded += delegate { fit(); }; g.LayoutUpdated += delegate { fit(); }; return g;
     }
     // lets go when the mouse does, wherever that is
     static void Let(Drop d) { Frames.Add(dt => { if (Mouse.LeftButton == MouseButtonState.Pressed) return true; d.Release(); return false; }); }

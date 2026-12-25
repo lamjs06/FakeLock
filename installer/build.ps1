@@ -42,7 +42,7 @@ foreach ($b in $pngs) { $w.Write($b) }; $w.Flush(); [IO.File]::WriteAllBytes("$o
 # ---- app.zip: only the files the app needs (never user data) ----
 $stamp = Get-Date -Format 'yyyyMMddHHmm'
 Set-Content "$obj\version.txt" "$Version+$stamp" -NoNewline -Encoding ASCII
-$files = @('lock.ps1', 'winl.cs', 'facecam.cs','launcher.vbs', 'record-toggle.vbs', 'buds.png', 'LICENSE', 'agents\chime.wav', 'agents\timer-alert.wav', 'agents\agent-usage.ps1', 'tick.wav',
+$files = @('lock.ps1', 'winl.cs', 'facecam.cs','launcher.vbs', 'record-toggle.vbs', 'buds.png', 'LICENSE', 'rust\fonts\LICENSES.txt', 'agents\chime.wav', 'agents\timer-alert.wav', 'agents\agent-usage.ps1', 'tick.wav',
            'models\face_detection_yunet_2023mar.onnx', 'models\face_recognition_sface_2021dec.onnx', 'models\README.md')
 $budsDir = Join-Path $repo 'buds3d'
 if (Test-Path -LiteralPath $budsDir -PathType Container) {
@@ -67,13 +67,13 @@ public static byte[] Compile(byte[] src) { IntPtr c, e; if (D3DCompile(src, (Int
 
 # ---- compile ----
 $fw = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
-$tour = Get-ChildItem "$PSScriptRoot\tour" | % { "/resource:$($_.FullName),$($_.Name)" }
+$tour = @(Get-ChildItem "$PSScriptRoot\tour" | % { "/resource:$($_.FullName),$($_.Name)" }) + @(Get-ChildItem "$repo\rust\icons\*.png" | % { "/resource:$($_.FullName),icon-$($_.Name)" }) + @(Get-ChildItem "$repo\rust\fonts\*.ttf" | % { "/resource:$($_.FullName),font-$($_.Name)" })
 $out = & "$fw\csc.exe" /nologo /target:winexe /optimize "/out:$dist\PlayIsland.exe" "/win32icon:$obj\icon.ico" `
   "/resource:$zipPath,app.zip" "/resource:$obj\version.txt,version.txt" `
   "/resource:$PSScriptRoot\Settings.xaml,Settings.xaml" "/resource:$PSScriptRoot\Tour.xaml,Tour.xaml" $tour "/resource:$obj\icon.png,icon.png" "/resource:$obj\lens.ps,lens.ps" "/win32manifest:$PSScriptRoot\app.manifest" "/lib:$fw\WPF" `
   /r:System.Windows.Forms.dll /r:System.Management.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll `
   /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll /r:System.Xaml.dll /r:System.Xml.dll `
-  "$PSScriptRoot\FakeLock.cs" "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Liquid.cs" "$PSScriptRoot\Tour.cs"
+  "$PSScriptRoot\FakeLock.cs" "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Liquid.cs" "$PSScriptRoot\Tour.cs" "$PSScriptRoot\Lang.cs" "$PSScriptRoot\Hello.cs" "$PSScriptRoot\Home.cs" "$PSScriptRoot\Walls.cs" "$PSScriptRoot\Preview.cs" "$PSScriptRoot\Clock.cs" "$PSScriptRoot\Edit.cs" "$PSScriptRoot\News.cs"
 if ($LASTEXITCODE) { throw "csc failed:`n$out" }
 $exe = Get-Item "$dist\PlayIsland.exe"
 Copy-Item $exe.FullName (Join-Path $repo 'FakeLock.exe') -Force   # dev copy next to lock.ps1 (gitignored)

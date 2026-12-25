@@ -1,6 +1,6 @@
 //! What waits for a click: a login code to copy, a meeting to join, a reminder that is due, a program that hangs. One pill, and a
 //! small page where a click needs one. The pill never says anything private; the text of a reminder shows only after a click.
-use crate::{clip::What, events::*, gfx::*, model::*, util::*, views::*};
+use crate::{clip::What, events::*, gfx::*, lang::{self, tr}, model::*, util::*, views::*};
 use std::time::Duration;
 use windows::{core::*, Win32::Foundation::*, Win32::UI::WindowsAndMessaging::*};
 /// what the pill is about, the most urgent first
@@ -56,7 +56,7 @@ pub fn code(text: &str) -> Option<String> {
 // ---- reminders ----
 /// "call mom 6pm": what to say and when, in local seconds. None = there is no time in it, or it is over
 pub fn remind(text: &str, now: i64) -> Option<(String, i64)> {
-    let w: Vec<&str> = text.split_whitespace().collect(); let l: Vec<String> = w.iter().map(|s| s.trim_end_matches([',', '.', '!']).to_lowercase()).collect(); let mut used = vec![false; w.len()]; let today = now.div_euclid(86400);
+    let text = crate::lang::times(text, now.div_euclid(86400))?; let w: Vec<&str> = text.split_whitespace().collect(); let l: Vec<String> = w.iter().map(|s| s.trim_end_matches([',', '.', '!']).to_lowercase()).collect(); let mut used = vec![false; w.len()]; let today = now.div_euclid(86400);
     let g = |i: usize| l.get(i).map_or("", |s| s.as_str());
     let unit = |s: &str| Some(match s { "m" | "min" | "mins" | "minute" | "minutes" => 60, "h" | "hr" | "hrs" | "hour" | "hours" => 3600, "d" | "day" | "days" => 86400, _ => return None });
     let split = |s: &str| { let n = s.bytes().take_while(u8::is_ascii_digit).count(); (s[..n].parse::<i64>().ok(), s[n..].to_string()) };
@@ -88,7 +88,7 @@ pub fn remind(text: &str, now: i64) -> Option<(String, i64)> {
         (_, d, Some((t, half))) => { let base = (today + d.unwrap_or(0)) * 86400 + t; let late = half && t < 43200; if late && d.unwrap_or(0) > 0 { if t < 8 * 3600 { base + 43200 } else { base } } else if base > now { base } else if late && base + 43200 > now { base + 43200 } else if d.is_none() { base + 86400 } else { return None } }
     };
     if at <= now { return None; }
-    let s = w.iter().zip(&used).filter(|x| !x.1).map(|x| *x.0).collect::<Vec<_>>().join(" "); Some((if s.is_empty() { "Reminder".into() } else { s }, at))
+    let s = w.iter().zip(&used).filter(|x| !x.1).map(|x| *x.0).collect::<Vec<_>>().join(" "); Some((if s.is_empty() { tr("Reminder").into() } else { s }, at))
 }
 /// a time of day in seconds, whether am or pm is missing, and how many words it took
 fn clock(a: &str, b: &str, lead: bool) -> Option<((i64, bool), usize)> {
@@ -102,12 +102,12 @@ fn clock(a: &str, b: &str, lead: bool) -> Option<((i64, bool), usize)> {
 /// "18:00", "Tomorrow 09:00", "Fri 26, 09:00"
 pub fn when(at: i64, now: i64) -> String {
     let (d, t) = (at.div_euclid(86400), now.div_euclid(86400)); let hm = format!("{:02}:{:02}", at.rem_euclid(86400) / 3600, at.rem_euclid(3600) / 60);
-    if d == t { hm } else if d == t + 1 { format!("Tomorrow {hm}") } else { let (_, mo, day) = civil(d); if d > t && d < t + 7 { format!("{} {day}, {hm}", DAYS[(d + 3).rem_euclid(7) as usize]) } else { format!("{day} {}, {hm}", MONTHS[mo as usize - 1]) } }
+    if d == t { hm } else if d == t + 1 { format!("{} {hm}", tr("Tomorrow")) } else { let (_, mo, day) = civil(d); if d > t && d < t + 7 { { let w = lang::day((d + 3).rem_euclid(7) as usize); if lang::zh() { format!("{w} {hm}") } else { format!("{w} {day}, {hm}") } } } else { format!("{}{} {hm}", lang::date2(mo, day), if lang::zh() { "" } else { "," }) } }
 }
 
 // ---- kept on the disk ----
 /// pinned clips and reminders are private: only this Windows user can open the file
-fn guard(b: &[u8], lock: bool) -> Option<Vec<u8>> { unsafe {
+pub fn guard(b: &[u8], lock: bool) -> Option<Vec<u8>> { unsafe {
     use windows::Win32::Security::Cryptography::*; let i = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 }; let mut o = CRYPT_INTEGER_BLOB::default();
     if lock { CryptProtectData(&i, PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut o) } else { CryptUnprotectData(&i, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut o) }.ok()?;
     let v = std::slice::from_raw_parts(o.pbData, o.cbData as usize).to_vec(); let _ = LocalFree(HLOCAL(o.pbData as _)); Some(v)
@@ -119,13 +119,13 @@ pub fn save(m: &Model) {
 pub fn load(m: &mut Model) {
     let f = data_dir().join("kept.dat"); let Ok(b) = std::fs::read(&f) else { return };
     let Some(j) = guard(&b, false).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { log("pins and reminders could not be read; the file is now kept.bad"); let _ = std::fs::rename(&f, data_dir().join("kept.bad")); return };
-    for p in j["pins"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).take(crate::clip::PINS) { m.clips.push(crate::clip::Clip { what: What::Text(p.into()), small: None, pin: true }); }
+    for p in j["pins"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).take(crate::clip::PINS) { m.clips.push(crate::clip::Clip { pin: true, ..What::Text(p.into()).into() }); }
     m.reminders = j["reminders"].as_array().into_iter().flatten().filter_map(|r| Some(Reminder { at: r["at"].as_i64()?, text: r["text"].as_str()?.into() })).collect(); m.reminders.sort_by_key(|r| r.at);
 }
 
 // ---- programs that hang ----
 /// the name a program gives itself, else its file name
-fn program(path: &str) -> String { unsafe {
+pub(crate) fn program(path: &str) -> String { unsafe {
     use windows::Win32::Storage::FileSystem::*; let p = HSTRING::from(path); let stem = path.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string(); let n = GetFileVersionInfoSizeW(&p, None); if n == 0 { return stem; } let mut b = vec![0u8; n as usize]; if GetFileVersionInfoW(&p, 0, n, b.as_mut_ptr() as _).is_err() { return stem; }
     let (mut o, mut len) = (std::ptr::null_mut(), 0u32); if !VerQueryValueW(b.as_ptr() as _, w!("\\VarFileInfo\\Translation"), &mut o, &mut len).as_bool() || len < 4 { return stem; } let t = *(o as *const [u16; 2]);
     if !VerQueryValueW(b.as_ptr() as _, &HSTRING::from(format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", t[0], t[1])), &mut o, &mut len).as_bool() || len == 0 { return stem; }
@@ -159,7 +159,7 @@ pub fn idle() -> f64 { unsafe { use windows::Win32::UI::Input::KeyboardAndMouse:
 // ---- what the island shows ----
 /// a code for the camera of a phone: how many squares wide, and which are black
 pub fn qr(s: &str) -> Option<(usize, Vec<bool>)> { use qrcodegen::*; let q = QrCode::encode_text(s, QrCodeEcc::Low).ok()?; let n = q.size(); (n <= 57).then(|| (n as usize, (0..n * n).map(|i| q.get_module(i % n, i / n)).collect())) }
-fn short(s: &str, n: usize) -> String { if s.chars().count() <= n { s.into() } else { format!("{}…", s.chars().take(n - 1).collect::<String>().trim_end()) } }
+pub(crate) fn short(s: &str, n: usize) -> String { if s.chars().count() <= n { s.into() } else { format!("{}…", s.chars().take(n - 1).collect::<String>().trim_end()) } }
 impl Model {
     pub fn local(&self) -> i64 { let c = self.clock; self.today() * 86400 + (c.h * 3600 + c.mi * 60 + c.s) as i64 }
     /// local time minus UTC in seconds; the two clocks are read a moment apart, so it is rounded
@@ -168,12 +168,12 @@ impl Model {
     pub fn need(&self) -> Option<Need> { if self.code.is_some() { Some(Need::Code) } else if self.meet.is_some() { Some(Need::Meet) } else if self.due().is_some() { Some(Need::Remind) } else { self.hung.as_ref().map(|_| Need::Hung) } }
     /// icon, words, colour
     fn need_row(&self) -> (u32, String, C) { match self.need() {
-        Some(Need::Code) => (0xE8D7, "Copy code".into(), BLUE), Some(Need::Remind) => (0xEA8F, "Reminder".into(), AMBER), Some(Need::Hung) => (0xE7BA, self.hung.as_ref().map_or(String::new(), |h| short(&h.name, 20)), AMBER),
-        _ => { let left = self.meet.as_ref().map_or(0, |e| e.0 - self.local()); (0xE714, if left > 0 { format!("{} min", (left + 59) / 60) } else { "Join".into() }, GREEN) }
+        Some(Need::Code) => (0xE8D7, tr("Copy code").into(), BLUE), Some(Need::Remind) => (0xEA8F, tr("Reminder").into(), AMBER), Some(Need::Hung) => (0xE7BA, self.hung.as_ref().map_or(String::new(), |h| short(&h.name, 14)), AMBER),
+        _ => { let left = self.meet.as_ref().map_or(0, |e| e.0 - self.local()); (0xE714, if left > 0 { format!("{}{}", (left + 59) / 60, if lang::zh() { "分钟" } else { " min" }) } else { tr("Join").into() }, GREEN) }
     } }
-    pub fn need_size(&self) -> (f32, f32, f32) { let s = self.need_row().1; ((1.9 + 0.25 * s.chars().map(|c| if c as u32 > 0x2E80 { 1.7 } else { 1.0 }).sum::<f32>()).clamp(4.4, 8.0), 1.0, 0.5) }
+    pub fn need_size(&self) -> (f32, f32, f32) { let s = self.need_row().1; (trail(&s, 0.42, 1.0, 0.0).max(4.4), 1.0, 0.5) }
     /// a long reminder takes a second line
-    pub fn due_size(&self) -> (f32, f32, f32) { (9.45, if self.due().map_or(false, |d| long(&d.text)) { 3.65 } else { 3.1 }, 1.05) }
+    pub fn due_size(&self) -> (f32, f32, f32) { (9.45, if self.due().map_or(false, |d| long(&d.text)) { 3.95 } else { 3.4 }, 1.05) }
     /// the page to write a reminder: a line, what it means, and what already waits
     pub fn remind_size(&self) -> (f32, f32, f32) { (9.45, if self.reminders.is_empty() { 2.6 } else { 2.7 } + 0.72 * self.reminders.len().min(ROWS) as f32, 1.05) }
 }
@@ -181,28 +181,28 @@ const ROWS: usize = 4;
 fn long(s: &str) -> bool { s.chars().map(|c| if c as u32 > 0x2E80 { 0.42 } else { 0.22 }).sum::<f32>() > 7.0 }
 impl Ui<'_, '_> {
     pub(crate) fn need(&self, q: R) { if self.m.need().is_none() { return; } let (ic, s, c) = self.m.need_row(); self.p.icon(ic, q.x + q.h / 2.0, q.cy(), 0.46 * self.u, c); self.label(&s, q.x + q.w - self.end(q), q.cy(), 0.42, WHITE); }
-    /// buttons from the right, the usual one first
-    fn choices(&mut self, q: R, v: &[(Act, &str, C)]) {
-        let u = self.u; let h = 0.72 * u; let cy = q.y + q.h - EDGE * u - h / 2.0; let mut x = q.x + q.w - EDGE * u;
-        for (a, s, c) in v { let w = self.w(s, 0.36) + 0.8 * u; let b = r(x - w, cy - h / 2.0, w, h); self.p.squeezed(b, self.m.jelly(b), || { self.p.rr(b, h / 2.0, c.a(if *c == WHITE { 0.14 } else { 0.3 } + 0.08 * self.lit(*a))); self.t(s, b.x, cy, b.w, 0.36, 600, Al::M, *c); }); self.hit(b, *a); x -= w + 0.2 * u; }
+    /// the choices as buttons of one size, the usual one at the right end and in colour
+    pub(crate) fn choices(&mut self, q: R, v: &[(Act, &str, C)]) {
+        let u = self.u; let (e, g, h) = (EDGE * u, 0.24 * u, u); let n = v.len() as f32; let w = (q.w - 2.0 * e - g * (n - 1.0)) / n;
+        for (i, (a, s, c)) in v.iter().rev().enumerate() { self.cap(r(q.x + e + i as f32 * (w + g), q.y + q.h - e - h, w, h), *a, 0, s, if *c == WHITE { (WHITE.a(0.18), GREYS.1) } else { tinted(*c) }); }
     }
-    fn heading(&self, q: R, ic: u32, c: C, a: &str, b: &str) { let u = self.u; let x = q.x + (EDGE + 1.1) * u; let w = q.x + q.w - (EDGE + 0.1) * u - x; self.p.icon(ic, q.x + (EDGE + 0.42) * u, q.y + (EDGE + 0.42) * u, 0.72 * u, c); self.t(a, x, q.y + (EDGE + 0.2) * u, w, 0.42, 600, Al::L, WHITE); self.t(b, x, q.y + (EDGE + 0.74) * u, w, 0.35, 500, Al::L, GREY); }
+    pub(crate) fn heading(&self, q: R, ic: u32, c: C, a: &str, b: &str) { let u = self.u; let x = q.x + (EDGE + 1.26) * u; let w = q.x + q.w - (EDGE + 0.1) * u - x; let (cx, cy) = (q.x + (EDGE + 0.47) * u, q.y + (EDGE + 0.47) * u); self.p.dot(cx, cy, 0.47 * u, c); sign(self.p, ic, cx, cy, if ic == EYE { 0.6 } else { 0.52 } * u, C(0.05, 0.05, 0.07, 1.0), c); self.t(a, x, cy - 0.25 * u, w, 0.42, 600, Al::L, WHITE); self.t(b, x, cy + 0.27 * u, w, 0.42, 500, Al::L, C(0.72, 0.72, 0.74, 1.0)); }
     pub(crate) fn due_page(&mut self, q: R) { let m = self.m; let Some(d) = m.due() else { return }; let off = m.off(); let s = when(d.at + off, m.local());
-        if long(&d.text) { let u = self.u; let x = q.x + (EDGE + 1.1) * u; let w = q.x + q.w - (EDGE + 0.1) * u - x; self.heading(q, 0xEA8F, AMBER, "", ""); self.p.para(&d.text, r(x, q.y + (EDGE - 0.06) * u, w, 1.1 * u), Fam::Text, 0.42 * u, 600, Al::L, WHITE); self.t(&s, x, q.y + (EDGE + 1.3) * u, w, 0.35, 500, Al::L, GREY); } else { self.heading(q, 0xEA8F, AMBER, &d.text, &s); }
-        self.choices(q, &[(Act::Done, "Done", AMBER), (Act::Later, "In 10 min", WHITE)]); }
+        if long(&d.text) { let u = self.u; let x = q.x + (EDGE + 1.26) * u; let w = q.x + q.w - (EDGE + 0.1) * u - x; self.heading(q, 0xEA8F, AMBER, "", ""); self.p.para(&d.text, r(x, q.y + (EDGE - 0.06) * u, w, 1.1 * u), Fam::Text, 0.42 * u, 600, Al::L, WHITE); self.t(&s, x, q.y + (EDGE + 1.3) * u, w, 0.42, 500, Al::L, C(0.72, 0.72, 0.74, 1.0)); } else { self.heading(q, 0xEA8F, AMBER, &d.text, &s); }
+        self.choices(q, &[(Act::Done, tr("Done"), BLUE), (Act::Later, tr("Snooze"), WHITE)]); }
     pub(crate) fn hung_page(&mut self, q: R) {
         let m = self.m; let Some(h) = &m.hung else { return }; let n = short(&h.name, 20);
-        if m.hung_sure { self.heading(q, 0xE7BA, RED, &format!("Close {n}?"), "Unsaved work will be lost"); self.choices(q, &[(Act::Wait, "Cancel", WHITE), (Act::End, "Close App", RED)]); }
-        else { self.heading(q, 0xE7BA, AMBER, &n, "Not responding"); self.choices(q, &[(Act::Wait, "Wait", WHITE), (Act::End, "Close…", RED)]); }
+        if m.hung_sure { self.heading(q, 0xE7BA, RED, &if lang::zh() { format!("关闭“{n}”？") } else { format!("Close {n}?") }, tr("Unsaved work will be lost")); self.choices(q, &[(Act::Wait, tr("Cancel"), WHITE), (Act::End, tr("Close App"), RED)]); }
+        else { self.heading(q, 0xE7BA, AMBER, &n, tr("Not responding")); self.choices(q, &[(Act::Wait, tr("Wait"), WHITE), (Act::End, tr("Close…"), RED)]); }
     }
     pub(crate) fn remind_page(&mut self, q: R) {
         let (u, m, p) = (self.u, self.m, self.p); let e = EDGE * u; let k = r(q.x + e, q.y + e, q.w - 2.0 * e, 0.86 * u); let off = m.off(); p.rr(k, k.h / 2.0, WHITE.a(0.12)); p.icon(0xEA8F, k.x + 0.45 * u, k.cy(), 0.42 * u, AMBER);
-        let f = r(k.x + 0.9 * u, k.y, k.w - 1.3 * u, k.h); if m.typed.is_empty() { self.t("Call mom 6pm", f.x + 0.08 * u, k.cy(), f.w, 0.42, 500, Al::L, GREY); }
+        let f = r(k.x + 0.9 * u, k.y, k.w - 1.3 * u, k.h); if m.typed.is_empty() { self.t(tr("Call mom 6pm"), f.x + 0.08 * u, k.cy(), f.w, 0.42, 500, Al::L, GREY); }
         // a long line shows its end, where you write
         let w = p.g.text_w(&m.typed, Fam::Text, 0.42 * u, 500); let x = f.x - (w + 0.1 * u - f.w).max(0.0); p.clip(f, || { self.t(&m.typed, x, k.cy(), w + 4.0, 0.42, 500, Al::L, WHITE); p.rr(r(x + w + 0.03 * u, k.cy() - 0.25 * u, 0.05 * u, 0.5 * u), 0.02 * u, AMBER); });
-        let got = remind(&m.typed, m.local()); let (s, c) = match &got { Some(g) => (format!("{}  ·  Enter to save", when(g.1, m.local())), AMBER), None if m.typed.trim().is_empty() => ("6pm, in 20 min, tomorrow 9am".into(), GREY), None => ("Add a time: 6pm, in 20 min".into(), GREY) }; let y = k.y + k.h + 0.36 * u; self.t(&s, k.x + 0.3 * u, y, k.w - 0.6 * u, 0.36, 500, Al::L, c);
+        let got = remind(&m.typed, m.local()); let (s, c) = match &got { Some(g) => (format!("{}  ·  {}", when(g.1, m.local()), tr("Enter to save")), AMBER), None if m.typed.trim().is_empty() => (tr("6pm, in 20 min, tomorrow 9am").into(), GREY), None => (tr("Add a time: 6pm, in 20 min").into(), GREY) }; let y = k.y + k.h + 0.36 * u; self.t(&s, k.x + 0.3 * u, y, k.w - 0.6 * u, 0.42, 500, Al::L, c);
         for (i, d) in m.reminders.iter().take(ROWS).enumerate() {
-            let y = q.y + (2.46 + 0.72 * i as f32) * u; let s = when(d.at + off, m.local()); let x1 = k.x + k.w - 0.75 * u; let ws = self.w(&s, 0.35); self.t(&d.text, k.x + 0.3 * u, y, x1 - ws - 0.3 * u - k.x - 0.3 * u, 0.38, 500, Al::L, WHITE); self.t(&s, x1 - ws - 2.0, y, ws + 4.0, 0.35, 600, Al::L, GREY); self.button(k.x + k.w - 0.3 * u, y, 0.26 * u, Act::Forget(i), 0xE711, WHITE.a(0.14), WHITE);
+            let y = q.y + (2.46 + 0.72 * i as f32) * u; let s = when(d.at + off, m.local()); let x1 = k.x + k.w - 0.75 * u; let ws = self.w(&s, 0.42); self.t(&d.text, k.x + 0.3 * u, y, x1 - ws - 0.3 * u - k.x - 0.3 * u, 0.42, 500, Al::L, WHITE); self.t(&s, x1 - ws - 2.0, y, ws + 4.0, 0.42, 600, Al::L, GREY); self.button(k.x + k.w - 0.3 * u, y, 0.26 * u, Act::Forget(i), 0xE711, WHITE.a(0.14), WHITE);
         }
     }
     /// black on white with a wide edge and whole pixels: what a camera reads best

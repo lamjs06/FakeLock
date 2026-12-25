@@ -1,4 +1,4 @@
-// The welcome tour: six clean pages over the Settings window, each with a short demo; the island page is a film of the real island (art.ps1). Shown once, and again from Get started.
+// The welcome tour: six clean pages over the Settings window, each with a short demo; the island page is a film of the real island (art.ps1). Shown once, and again from General.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -21,8 +21,13 @@ partial class SettingsUi
         new[] { "Your island, your way", "PlayIsland was first made for WacOS, where a menu bar keeps the top free. On Windows, the island can slide away from your windows." },
         new[] { "A lock screen worth seeing", "Press Win + L. Click the cover for full-screen artwork and lyrics." },
         new[] { "Drop it on the island", "Keep a file close, or follow a Quick Share as it goes." },
-        new[] { "Make it yours", "All optional. Change it any time in Settings." } };
-    static readonly double[] TourLoop = { 0, 0, 6.6, 8.0, 6.4, 0 }, TourStill = { 0, 0, 1.6, 7.4, 2.7, 0 };   // length of a demo; the moment shown when animations are off
+        new[] { "Make it yours", "All optional. Change it any time in Settings." },
+        new[] { "Ten tools, one click away", "Translate, take notes, copy text from the screen and more. Click the grid below the island." },
+        new[] { "Answer without leaving", "Messages show in the island. Rest the pointer on one to write back, or click it to open the app." },
+        new[] { "Your own Home", "Choose up to four widgets for the page that opens first, in any size and order." } };
+    // the pages in the order they come; the numbers are the places above
+    static readonly int[] TourOrder = { 0, 1, 8, 6, 7, 3, 4, 2, 5 }; readonly Dictionary<int, Stage2> tourIsl = new Dictionary<int, Stage2>();
+    static readonly double[] TourLoop = { 0, 0, 6.6, 8.0, 6.4, 0, 0, 0, 0 }, TourStill = { 0, 0, 1.6, 7.4, 2.7, 0, 0, 0, 0 };   // length of a demo; the moment shown when animations are off
     Grid tour; int tourAt = -1; Storyboard tourPlay; Drop tourDot; MediaElement film; TimeSpan filmAt; bool tourLight; CheckBox tuckSw; EventHandler tourSwap;
     T U<T>(string n) where T : class { return tour.FindName(n) as T; }
 
@@ -32,19 +37,20 @@ partial class SettingsUi
         using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Tour.xaml")) tour = (Grid)XamlReader.Load(s);
         var host = (Grid)((Border)win.Content).Child; Grid.SetColumnSpan(tour, 9); Panel.SetZIndex(tour, 99); host.Children.Add(tour); tourAt = -1;
         KeyboardNavigation.SetTabNavigation(tour, KeyboardNavigationMode.Cycle);
+        foreach (int k in new[] { 6, 7, 8 }) { var sc = new Grid { Visibility = Visibility.Hidden }; tour.RegisterName("S" + k, sc); U<Grid>("Scenes").Children.Add(sc); tourIsl[k] = IslandOn(sc, 34); }
         TourLook(true); Look();
         U<Image>("Logo0").Source = win.Icon;
         for (int i = 0; i < TourText.Length; i++) { var dot = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(3.5), Margin = new Thickness(4.5, 0, 4.5, 0) }; dot.SetResourceReference(Border.BackgroundProperty, "TDot"); U<StackPanel>("Dots").Children.Add(dot); }
         tourDot = new Drop(U<Border>("DotsBack"), U<Canvas>("DotsFront"), U<Border>("Dot"), 6, 5, 0);
         U<Button>("Next").Click += delegate { if (tourAt == TourText.Length - 1) EndTour(null); else TourPage(tourAt + 1); };
-        U<Button>("Back").Click += delegate { TourPage(tourAt - 1); };
+        U<Button>("Back").Click += delegate { if (tourAt > 0) TourPage(tourAt - 1); else Hello(); };
         U<Button>("Skip").Click += delegate { EndTour(null); };
         U<Button>("TourClose").Click += delegate { win.Close(); }; U<Button>("TourMin").Click += delegate { win.WindowState = WindowState.Minimized; };
         U<Border>("Drag").MouseLeftButtonDown += (o, e) => { if (e.LeftButton == MouseButtonState.Pressed) win.DragMove(); };
-        tour.PreviewKeyDown += (o, e) => { if (e.Key == Key.Escape) { EndTour(null); e.Handled = true; } else if (e.Key == Key.Right && tourAt < TourText.Length - 1) { TourPage(tourAt + 1); e.Handled = true; } else if (e.Key == Key.Left && tourAt > 0) { TourPage(tourAt - 1); e.Handled = true; } };
-        TourRows();
+        tour.PreviewKeyDown += (o, e) => { if (hi != null) { if (hiEnd != null) { hiEnd(); e.Handled = true; } return; } if (e.Key == Key.Escape) { EndTour(null); e.Handled = true; } else if (e.Key == Key.Right && tourAt < TourText.Length - 1) { TourPage(tourAt + 1); e.Handled = true; } else if (e.Key == Key.Left && tourAt > 0) { TourPage(tourAt - 1); e.Handled = true; } };
+        TourRows(); Lang.Retext(tour);
         tour.Loaded += delegate {
-            TourPage(0); U<Button>("Next").Focus(); };
+            TourPage(0); Hello(); };
     }
     // the colours of the tour, light or dark. A change fades: the old picture lies on top and goes away
     void TourLook(bool first)
@@ -65,11 +71,11 @@ partial class SettingsUi
     // Auto, Light, Dark in the corner: a glass drop on a small track
     void Look()
     {
-        var w = new StackPanel { Orientation = Orientation.Horizontal }; w.Resources["Control"] = Brushes.Transparent; object v; string now = style.TryGetValue("look", out v) ? v as string : null;
-        foreach (var o in new[] { new[] { null, "Auto", "Same as Windows" }, new[] { "light", "\uE706", "Light" }, new[] { "dark", "\uE708", "Dark" } })
+        var w = new StackPanel { Orientation = Orientation.Horizontal }; w.Resources["SegInk"] = Brushes.White; object v; string now = style.TryGetValue("look", out v) ? v as string : null;
+        foreach (var o in new[] { new[] { null, "Auto", "Same as Windows" }, new[] { "light", "\uE706", "Light mode" }, new[] { "dark", "\uE708", "Dark mode" } })
         {
-            string pick = o[0]; var r = new RadioButton { Style = (Style)Res("Pill"), GroupName = "look", Content = o[1], IsChecked = pick == now, Margin = new Thickness(0), FontSize = 12.5, ToolTip = o[2] };
-            if (pick != null) { r.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"); r.FontSize = 14; } System.Windows.Automation.AutomationProperties.SetName(r, o[2]);
+            string pick = o[0]; var r = new RadioButton { Style = (Style)Res("Pill"), GroupName = "look", Content = Lang.T(o[1]), IsChecked = pick == now, Margin = new Thickness(0), FontSize = 12.5, ToolTip = Lang.T(o[2]) };
+            if (pick != null) { r.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"); r.FontSize = 14; } System.Windows.Automation.AutomationProperties.SetName(r, Lang.T(o[2]));
             r.Checked += delegate { if (pick == null) style.Remove("look"); else style["look"] = pick; Save(); Theme(); }; w.Children.Add(r);
         }
         U<Grid>("LookAt").Children.Add(Liquid.Choice(w, "TKnob", 0));
@@ -98,27 +104,27 @@ partial class SettingsUi
     {
         var host = U<Grid>("Pick"); host.Visibility = n == 2 ? Visibility.Visible : Visibility.Hidden; if (host.Children.Count > 0) return;
         var w = new StackPanel { Orientation = Orientation.Horizontal }; bool away = Slides();
-        foreach (bool b in new[] { false, true }) { bool v = b; var r = new RadioButton { Style = (Style)Res("Pill"), GroupName = "tuck", Content = b ? "Slide away" : "Always show", IsChecked = away == b, FontSize = 14 }; r.Checked += delegate { style["tuck"] = v; Save(); tuckSw.IsChecked = v; PlayDemo(2); }; w.Children.Add(r); }
-        host.Children.Add(Liquid.Choice(w, "Accent2", 0));
+        foreach (bool b in new[] { false, true }) { bool v = b; var r = new RadioButton { Style = (Style)Res("Pill"), GroupName = "tuck", Content = Lang.T(b ? "Slide away" : "Always show"), IsChecked = away == b, FontSize = 14 }; r.Checked += delegate { style["tuck"] = v; Save(); tuckSw.IsChecked = v; PlayDemo(2); }; w.Children.Add(r); }
+        host.Children.Add(Segment(w));
     }
     bool Slides() { object v; return style.TryGetValue("tuck", out v) && v is bool && (bool)v; }   // missing = off
 
-    void TourPage(int n)
+    void TourPage(int at)
     {
-        int old = tourAt; tourAt = n; bool move = Motion && old >= 0;
-        U<Button>("Back").Visibility = n > 0 ? Visibility.Visible : Visibility.Hidden; U<Button>("Skip").Visibility = n < TourText.Length - 1 ? Visibility.Visible : Visibility.Hidden;
+        int old = tourAt, n = TourOrder[at]; tourAt = at; bool move = Motion && old >= 0;
+        U<Button>("Skip").Visibility = at < TourText.Length - 1 ? Visibility.Visible : Visibility.Hidden;
         if (n == 0) U<Button>("Next").Focus();
-        var d = U<StackPanel>("Dots"); d.UpdateLayout(); var p = d.Children[n].TranslatePoint(new Point(0, 0), (UIElement)U<Border>("DotsBack").Parent); tourDot.Go(new Rect(p.X - 7, p.Y, 21, 7), move);
+        var d = U<StackPanel>("Dots"); d.UpdateLayout(); var p = d.Children[at].TranslatePoint(new Point(0, 0), (UIElement)U<Border>("DotsBack").Parent); tourDot.Go(new Rect(p.X - 7, p.Y, 21, 7), move);
         Action swap = () => {
             for (int i = 0; i < TourText.Length; i++) U<Grid>("S" + i).Visibility = i == n ? Visibility.Visible : Visibility.Hidden; U<Border>("List").Visibility = n == 5 ? Visibility.Visible : Visibility.Hidden; Pick(n);
             if (film != null) { if (n == 1) { film.Position = filmAt = TimeSpan.Zero; film.Play(); } else film.Pause(); }
-            U<TextBlock>("Title").Text = TourText[n][0]; U<TextBlock>("Text").Text = TourText[n][1]; U<Button>("Next").Content = n == TourText.Length - 1 ? "Get started" : "Continue";
-            PlayDemo(n); };
+            U<TextBlock>("Title").Text = Lang.T(TourText[n][0]); U<TextBlock>("Text").Text = Lang.T(TourText[n][1]); U<Button>("Next").Content = Lang.T(at == TourText.Length - 1 ? "Get started" : "Continue");
+            PlayDemo(n); if (n == 6) Opens(tourIsl[6], "tools", 520, 60); else if (n == 7) Opens(tourIsl[7], "reply", 560, 60); else if (n == 8) Opens(tourIsl[8], "home", 760, 60); };
         if (!move) { swap(); return; }
         // out through a blur, in through a blur, like a lens finding its focus
         foreach (string k in new[] { "Scenes", "List", "Words" }) Blur(U<FrameworkElement>(k), 20, 0, 170);
         U<FrameworkElement>("Cur").BeginAnimation(UIElement.OpacityProperty, null);
-        var wait = new DoubleAnimation(0, TimeSpan.FromMilliseconds(170)); int want = n; tourSwap = null;
+        var wait = new DoubleAnimation(0, TimeSpan.FromMilliseconds(170)); int want = at; tourSwap = null;
         tourSwap = delegate { if (tour == null || tourAt != want) return; swap(); foreach (string k in new[] { "Scenes", "List", "Words" }) Blur(U<FrameworkElement>(k), 0, 1, 420); var s = new ScaleTransform(1.06, 1.06); U<Grid>("Scenes").RenderTransform = s; var a = new DoubleAnimation(1, TimeSpan.FromMilliseconds(520)) { EasingFunction = new CubicEase() }; s.BeginAnimation(ScaleTransform.ScaleXProperty, a); s.BeginAnimation(ScaleTransform.ScaleYProperty, a); };
         wait.Completed += tourSwap; U<FrameworkElement>("Cur").BeginAnimation(UIElement.OpacityProperty, wait);
     }
@@ -186,7 +192,7 @@ partial class SettingsUi
     // ---- the last page: real switches and buttons ----
     void TourRows()
     {
-        Action<string, FrameworkElement> row = (text, ctl) => { var g = new DockPanel(); DockPanel.SetDock(ctl, Dock.Right); ctl.VerticalAlignment = VerticalAlignment.Center; AutomationProperties.SetName(ctl, text); g.Children.Add(ctl); g.Children.Add(new TextBlock { Text = text, FontSize = 15, VerticalAlignment = VerticalAlignment.Center }); var rows = U<StackPanel>("Rows"); var line = new Border { Height = 47, Child = g, BorderThickness = new Thickness(0, rows.Children.Count > 0 ? 1 : 0, 0, 0) }; line.SetResourceReference(Border.BorderBrushProperty, "TLine"); rows.Children.Add(line); };
+        Action<string, FrameworkElement> row = (text, ctl) => { var g = new DockPanel(); DockPanel.SetDock(ctl, Dock.Right); ctl.VerticalAlignment = VerticalAlignment.Center; AutomationProperties.SetName(ctl, Lang.T(text)); g.Children.Add(ctl); g.Children.Add(new TextBlock { Text = Lang.T(text), FontSize = 15, VerticalAlignment = VerticalAlignment.Center }); var rows = U<StackPanel>("Rows"); var line = new Border { Height = 47, Child = g, BorderThickness = new Thickness(0, rows.Children.Count > 0 ? 1 : 0, 0, 0) }; line.SetResourceReference(Border.BorderBrushProperty, "TLine"); rows.Children.Add(line); };
         Func<string, Action, Button> go = (text, act) => { var b = Btn(text, act); return b; };
         if (Sys.Off) { row("PlayIsland is switched off", go("Turn it on", () => EndTour("start"))); return; }
         row("Start with Windows", Switch(Sys.StartsWithWindows(), s => { bootSw.IsChecked = s.IsChecked; Sys.SetStartup(s.IsChecked == true); s.IsChecked = bootSw.IsChecked = Sys.StartsWithWindows(); }));
@@ -197,7 +203,7 @@ partial class SettingsUi
     }
     void EndTour(string page)
     {
-        if (tour == null || !tour.IsHitTestVisible) return; tour.IsHitTestVisible = false; style["tour"] = true; Save();
+        if (tour == null || !tour.IsHitTestVisible) return; tour.IsHitTestVisible = false; style["tour"] = true; style["news"] = NewsOf; Save();
         if (page != null) ShowPage(page); var gone = tour;
         Action end = () => { if (tourPlay != null) tourPlay.Remove(gone); tourPlay = null; if (film != null) film.Close(); film = null; ((Panel)gone.Parent).Children.Remove(gone); tour = null; if (!Sys.Off && Sys.LockPids().Count == 0) Sys.StartLock(); RefreshStatus(); };   // the search for a running copy is slow: after the fade
         if (!Motion) { end(); return; }

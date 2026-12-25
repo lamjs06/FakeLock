@@ -52,7 +52,7 @@ Batteries and the sound mode of Galaxy Buds, on a glass slider. Tested with Buds
 ### And the small things
 
 - **Files:** keep files on the island for a moment, or send them with Quick Share.
-- **Clipboard:** your last six copies. Pin two of them, or turn a link into a QR code for your phone.
+- **Clipboard:** your last 24 copies, sorted by kind, each with the app it came from. Pin two of them, or turn a link into a QR code for your phone.
 - **Calls:** who is calling on WhatsApp or Discord, and how long you have talked.
 - **Meetings and reminders:** join a Meet, Zoom or Teams call in one click. Write `call mom 6pm` and it reminds you.
 - **System:** volume, brightness, battery, Wi-Fi, VPN, keyboard language, downloads and copies, apps that stopped responding, and dots for camera, microphone, screen and location use.

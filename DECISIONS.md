@@ -127,3 +127,32 @@ Keep this order. The old hooks call two scripts that are deleted now, and Claude
 5. One WhatsApp call and one Discord call: incoming, timer, ended, then music comes back.
 
 If something fails, look at `%LOCALAPPDATA%\FakeLock\log-rust.txt`.
+
+## BitChord and the owner's chooser (24 December 2026)
+- BitChord keeps its list of songs in memory only. Its Connect feature sends it to a paired device, so `rust/src/connect.rs` is such a device on the same PC. It answers this PC only, and pairing works only for 5 minutes after Connect was pressed in Settings.
+- To test it with BitChord's own code: take `connect/{discovery,link,crypto}.ts` and `shared/connect/protocol.ts` out of the source map in its `app.asar`, run them with `node --experimental-transform-types`, and run `cargo test real_link -- --ignored` with `FAKELOCK_DATA` set to an empty folder.
+- The icons in `rust/icons` are our own drawings (`make.py`). The look follows other apps of this kind; their files are not used.
+- `owner.txt` beside the installed app is written by `rust/install.ps1` only. With it "Welcome tour" in Settings, General, asks which page to show. It no longer opens by itself after an install (25 December 2026: it came back after every build). Users never have it.
+
+## Page sizes and buttons (25 December 2026)
+- Large pages are drawn at 105 % of the pill's scale (`tools::PAGE`), small pages (timer, progress, reminders) at 100 %, as they were made. 135 % for everything stretched the small pages and was wider than the window. "Page size" in Settings still changes the large ones.
+- The window of the island is computed from the sizes of all views (`island::room`), with 17 % for the swing of the springs: a page that is closed and opened again at once swings about 12 % too far. The test `nothing_is_cut_off` runs every view at three page sizes with one to four widgets.
+- Shelf and clipboard are as wide as your Home (9.4 to 16.2). With a narrow Home the clipboard shows three cards, not six.
+- An open page bends the desktop behind it (owner's choice, a switch in Settings). The screen is read only while a page is open, stays in the graphics card and is never saved or sent.
+- Buttons follow the owner's pictures: one size in a set, one coloured button for the usual choice. Since 25 December 2026 (owner's wish) their body is the glass of `drop.rs` (`Ui::glass` in `views.rs`), not flat: it bends the desktop where the page is clear, is dark glass on black, and bends its words when pressed. It costs 0 to 0.4 ms a page. Tiles and cards are content and stay flat.
+- Signs in the island are solid white shapes from `icons/marks.py`. No coloured tiles there; blue = chosen or on, red = stop. Uninstall is only a place for a dragged file, not a tool in the grid (owner's wish).
+- Breather keeps up to 366 days of counts in `tools.json` ("past") for the week and the streak. Nothing of it leaves the PC.
+
+## The clock (25 December 2026)
+- Measured on the owner's pictures of macOS and iOS: the glass adds the same light to red, green and blue (0.23 on the Mac, 0.4 on a dark wallpaper), blurs little, bends only at the edge, and has a hairline of light and almost no shadow. `digits.rs` draws it, and `installer/Clock.cs` draws the same for the preview: change both together.
+- On battery the video lies below the page and cannot be read. There the light is added by Windows (colour without alpha), so nothing bends, but the picture still moves through the digits.
+- New York cannot be shipped. Serif is Noto Serif and Slab is Roboto Slab, cut down to digits and letters (`rust/fonts/make.py`). Stencil and Rail are made from the SF fonts in code. On a PC without SF fonts Classic, Rounded, Stencil and Rail use Segoe UI.
+- The colour "Glass" (flat white) is gone: it now means the same as "Liquid Glass". "Mono" still works for those who have it, but is not offered.
+
+## Uninstall and clipboard, 25 December 2026
+- An app in "Installed apps" is only ever removed by its own uninstaller. Its folder is never deleted instead. Exception: the uninstaller itself is missing (somebody deleted the app by hand). Then what is left is a plain folder.
+- A folder or file only goes to the Recycle Bin. Its size is compared with the limit of the bin before anything is asked (`bin_room` in `remove.rs`), because Windows itself says yes to a file of 15 TB. A drive without a bin is refused.
+- Not offered: Microsoft Store apps (they cannot be dragged as files; the page opens Installed apps instead), services, and ending programs of Windows itself.
+- The end of an uninstaller is read from the registry, because many of them start a copy of themselves and end at once.
+- The wheel over the clipboard cards moves the cards. Beside them it changes the tab, as on the other pages.
+- `APPLE_DESIGN_CHECK.md` compares the app with Apple's guidelines.

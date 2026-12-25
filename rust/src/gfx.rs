@@ -47,12 +47,21 @@ pub const BLUE: C = C::rgb(0x0A84FF);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Al { L, M, R }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Fam { Text, Display, Round, Icon, Serif, Mono }
+pub enum Fam { Text, Display, Round, Icon, Serif, Mono, Slab }
+/// the digits and letters of two free fonts for the clock (rust/fonts/make.py): nobody has to install them
+const CLOCK: [&[u8]; 12] = [include_bytes!("../fonts/serif-300.ttf"), include_bytes!("../fonts/serif-400.ttf"), include_bytes!("../fonts/serif-500.ttf"), include_bytes!("../fonts/serif-600.ttf"), include_bytes!("../fonts/serif-700.ttf"), include_bytes!("../fonts/serif-800.ttf"),
+    include_bytes!("../fonts/slab-300.ttf"), include_bytes!("../fonts/slab-400.ttf"), include_bytes!("../fonts/slab-500.ttf"), include_bytes!("../fonts/slab-600.ttf"), include_bytes!("../fonts/slab-700.ttf"), include_bytes!("../fonts/slab-800.ttf")];
 
 pub struct Gfx {
     pub d3d: ID3D11Device, pub f: ID2D1Factory1, pub dev: ID2D1Device, pub dw: IDWriteFactory, pub wic: IWICImagingFactory,
-    fonts: RefCell<HashMap<(Fam, u32, i32, Al, bool), IDWriteTextFormat>>, have_sf: bool,
+    fonts: RefCell<HashMap<(Fam, u32, i32, Al, bool), IDWriteTextFormat>>, have_sf: bool, own: Option<IDWriteFontCollection>, han: Option<IDWriteFontFallback>, /// colour runs already made: glass buttons ask for the same few in every frame, and each one is a small texture
+    runs: RefCell<HashMap<Vec<u32>, ID2D1GradientStopCollection1>>,
 }
+fn clock_fonts(dw: &IDWriteFactory) -> Result<IDWriteFontCollection> { unsafe {
+    let f = dw.cast::<IDWriteFactory5>()?; let mem = f.CreateInMemoryFontFileLoader()?; f.RegisterFontFileLoader(&mem)?; let set = f.CreateFontSetBuilder()?;
+    for d in CLOCK { let file = mem.CreateInMemoryFontFileReference(&f, d.as_ptr() as _, d.len() as u32, None)?; set.AddFontFile(&file)?; }
+    f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()
+} }
 impl Gfx {
     pub fn new() -> Result<Gfx> {
         unsafe {
@@ -67,7 +76,10 @@ impl Gfx {
             let wic = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let mut col = None; dw.GetSystemFontCollection(&mut col, false)?;
             let (mut i, mut ok) = (0, BOOL(0)); col.unwrap().FindFamilyName(w!("SF Pro Text"), &mut i, &mut ok)?;
-            Ok(Gfx { d3d, f, dev, dw, wic, fonts: Default::default(), have_sf: ok.as_bool() })
+            // Chinese is PingFang where it is installed, else the font of Windows; Latin letters keep their own font
+            let han = (|| -> Result<IDWriteFontFallback> { let f = dw.cast::<IDWriteFactory2>()?; let b = f.CreateFontFallbackBuilder()?; let r = |a, b| DWRITE_UNICODE_RANGE { first: a, last: b };
+                b.AddMapping(&[r(0x3000, 0x30FF), r(0x3400, 0x4DBF), r(0x4E00, 0x9FFF), r(0xFF00, 0xFFEF)], &[w!("PingFang UI SC").0, w!("PingFang SC").0, w!("Microsoft YaHei UI").0], None, None, None, 1.0)?; b.AddMappings(&f.GetSystemFontFallback()?)?; b.CreateFontFallback() })().ok();
+            Ok(Gfx { d3d, f, dev, wic, fonts: Default::default(), have_sf: ok.as_bool(), own: clock_fonts(&dw).map_err(|e| crate::util::log(&format!("clock fonts: {e}"))).ok(), dw, han, runs: Default::default() })
         }
     }
     pub fn ctx(&self) -> Result<ID2D1DeviceContext> {
@@ -76,11 +88,12 @@ impl Gfx {
     pub fn font(&self, fam: Fam, px: f32, weight: i32, al: Al, wrap: bool) -> IDWriteTextFormat {
         self.fonts.borrow_mut().entry((fam, (px * 4.0) as u32, weight, al, wrap)).or_insert_with(|| unsafe {
             let n = match (fam, self.have_sf) {
-                (Fam::Icon, _) => w!("Segoe Fluent Icons"), (Fam::Serif, true) => w!("New York"), (Fam::Serif, _) => w!("Georgia"), (Fam::Mono, true) => w!("SF Mono"), (Fam::Mono, _) => w!("Cascadia Mono"),
+                (Fam::Icon, _) => w!("Segoe Fluent Icons"), (Fam::Serif, _) => w!("PlayIsland Serif"), (Fam::Slab, _) => w!("PlayIsland Slab"), (Fam::Mono, true) => w!("SF Mono"), (Fam::Mono, _) => w!("Cascadia Mono"),
                 (Fam::Text, true) => w!("SF Pro Text"), (Fam::Display, true) => w!("SF Pro Display"), (Fam::Round, true) => w!("SF Pro Rounded"),
                 (Fam::Text, _) => w!("Segoe UI Variable Text"), _ => w!("Segoe UI Variable Display"),
             };
-            let t = self.dw.CreateTextFormat(n, None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.max(1.0), w!("en-us")).unwrap();
+            let t = self.dw.CreateTextFormat(n, self.own.as_ref().filter(|_| matches!(fam, Fam::Serif | Fam::Slab)), DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.max(1.0), w!("en-us")).unwrap();
+            if let (Some(h), Ok(t)) = (&self.han, t.cast::<IDWriteTextFormat1>()) { let _ = t.SetFontFallback(h); }
             let _ = t.SetTextAlignment(match al { Al::L => DWRITE_TEXT_ALIGNMENT_LEADING, Al::M => DWRITE_TEXT_ALIGNMENT_CENTER, Al::R => DWRITE_TEXT_ALIGNMENT_TRAILING });
             if wrap { let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR); }
             else {
@@ -169,7 +182,9 @@ impl Gfx {
 }
 const PF: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
 
-pub struct Surface { pub ctx: ID2D1DeviceContext, swap: IDXGISwapChain1, _bb: Bmp, dc: IDCompositionDevice, _t: IDCompositionTarget, root: IDCompositionVisual, v: IDCompositionVisual, under: Option<Under>, video: Option<crate::video::Video> }
+pub struct Surface { pub ctx: ID2D1DeviceContext, swap: IDXGISwapChain1, _bb: Bmp, dc: IDCompositionDevice, _t: IDCompositionTarget, root: IDCompositionVisual, v: IDCompositionVisual, under: Option<Under>, video: Option<crate::video::Video>, /// the video that takes over as soon as it has a picture, and whether the page should draw the frames
+    next: Option<crate::video::Video>, pub film: Option<bool>, /// the video before it, and for how many more frames it stays
+    old: Option<crate::video::Video>, settle: u8 }
 /// a picture below the window's own drawing: moving it costs one call and no drawing
 struct Under { v: IDCompositionVisual, key: usize, warm: u8, cold: u8 }
 impl Surface {
@@ -185,12 +200,26 @@ impl Surface {
             let bb = ctx.CreateBitmapFromDxgiSurface(&swap.GetBuffer::<IDXGISurface>(0)?, Some(&p))?; ctx.SetTarget(&bb);
             let dc: IDCompositionDevice = DCompositionCreateDevice(&g.d3d.cast::<IDXGIDevice>()?)?;
             let t = dc.CreateTargetForHwnd(hwnd, true)?; let root = dc.CreateVisual()?; let v = dc.CreateVisual()?; v.SetContent(&swap)?; root.AddVisual(&v, true, None)?; t.SetRoot(&root)?; dc.Commit()?;
-            Ok(Surface { ctx, swap, _bb: bb, dc, _t: t, root, v, under: None, video: None })
+            Ok(Surface { ctx, swap, _bb: bb, dc, _t: t, root, v, under: None, video: None, next: None, film: None, old: None, settle: 0 })
         }
     }
-    /// plays a video at the very bottom of the window
-    pub fn play(&mut self, file: &std::path::Path, size: (u32, u32)) { unsafe { let r = (|| { let v = self.dc.CreateVisual()?; self.root.AddVisual(&v, false, &self.v)?; let p = crate::video::Video::new(file, &self.dc, &v, size)?; self.dc.Commit()?; Ok::<_, Error>(p) })(); match r { Ok(p) => self.video = Some(p), Err(e) => crate::util::log(&format!("video wallpaper: {e}")) } } }
-    pub fn video(&mut self, alpha: f32, pause: bool) -> bool { let dc = &self.dc; self.video.as_mut().map_or(false, |v| v.step(dc, alpha, pause)) }
+    /// plays a video at the very bottom of the window, or for the page to draw (`film`). One that plays already goes on until the new one has a picture
+    pub fn play(&mut self, g: &Gfx, file: &std::path::Path, size: (u32, u32), film: bool) { unsafe {
+        if let Some(v) = self.next.take() { let _ = self.root.RemoveVisual(&v.layer); } if self.video.as_ref().map_or(false, |v| v.is_film() == film) { return; }
+        let v = match self.dc.CreateVisual() { Ok(v) => v, Err(e) => return crate::util::log(&format!("video wallpaper: {e}")) }; let top = self.under.as_ref().map_or(&self.v, |u| &u.v); let at = self.video.as_ref().map_or(0.0, |v| v.time());
+        match self.root.AddVisual(&v, false, top).and_then(|_| crate::video::Video::new(g, file, &self.dc, v.clone(), size, film, at)) { Ok(p) => self.next = Some(p), Err(e) => { let _ = self.root.RemoveVisual(&v); crate::util::log(&format!("video wallpaper: {e}")) } } let _ = self.dc.Commit();
+    } }
+    /// true while the video covers the screen from below the page
+    pub fn video(&mut self, alpha: f32, pause: bool) -> bool {
+        self.take_over(); let dc = &self.dc; let live = self.video.as_mut().map_or(false, |v| v.step(dc, alpha, pause));
+        // both stay on screen for a few frames, so what is behind the window never shows
+        if self.settle > 0 { self.settle -= 1; if self.settle == 0 { self.drop_old(); } } live && self.settle == 0
+    }
+    fn drop_old(&mut self) { if let Some(v) = self.old.take() { unsafe { let _ = self.root.RemoveVisual(&v.layer); let _ = self.dc.Commit(); } } }
+    fn take_over(&mut self) -> bool { if !self.next.as_mut().map_or(false, |v| v.can_show()) { return false; } self.drop_old(); self.old = std::mem::replace(&mut self.video, self.next.take()); self.settle = 6; true }
+    /// looks for a new frame for the page: is there one, and will there be more
+    pub fn roll(&mut self) -> (bool, bool) { let new = self.take_over() | (self.settle > 0) | self.video.as_mut().map_or(false, |v| v.grab()); (new, self.settle > 0 || self.video.as_ref().map_or(false, |v| v.rolls()) || self.next.as_ref().map_or(false, |v| v.rolls())) }
+    pub fn film_frame(&self) -> Option<(Bmp, u64)> { self.video.as_ref().and_then(|v| v.frame()).or_else(|| self.old.as_ref()?.frame()) }
     /// puts `art`, `w` x `h` px and `y` px down, below the drawing. True once it is surely on screen, so the drawing above may leave it out
     pub fn put_under(&mut self, g: &Gfx, art: &Bmp, (w, h, y): (u32, u32, f32), x: f32) -> Result<bool> { unsafe {
         let key = art.as_raw() as usize; if self.under.as_ref().map_or(true, |u| u.key != key) {
@@ -284,6 +313,11 @@ impl<'a> Pen<'a> {
         unsafe { self.c.DrawText(&t, f, &q.f(), self.b(c), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL) }
     }
     pub fn lay(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: C) { unsafe { self.c.DrawTextLayout(D2D_POINT_2F { x, y }, l, self.b(c), D2D1_DRAW_TEXT_OPTIONS_NONE) } }
+    /// a program text with its colours, at most `q.w` wide: a longer line ends with "…"
+    pub fn code(&self, s: &str, q: R, px: f32, c: C, cs: [C; 4]) { unsafe {
+        let Some(l) = self.g.layout(s, Fam::Mono, px, 500, q.w, false) else { return }; let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR); let b: Vec<_> = cs.iter().map(|c| self.c.CreateSolidColorBrush(&c.d(), None).ok()).collect();
+        for (at, n, k) in crate::clip::paint(s) { if let Some(b) = &b[k] { let _ = l.SetDrawingEffect(b, DWRITE_TEXT_RANGE { startPosition: at, length: n }); } } self.clip(q, || self.lay(&l, q.x, q.y, c));
+    } }
     pub fn icon(&self, code: u32, x: f32, y: f32, px: f32, c: C) {
         self.text(&char::from_u32(code).unwrap_or(' ').to_string(), r(x - px, y - px, px * 2.0, px * 2.0), Fam::Icon, px, 400, Al::M, c)
     }
@@ -314,8 +348,12 @@ impl<'a> Pen<'a> {
     pub fn grad_over(&self, area: R, rad: f32, q: R, stops: &[(f32, C)]) { if let Some(b) = self.grad_brush(q, stops, false) { unsafe { self.c.FillRoundedRectangle(&rrect(area, rad), &b) } } }
     fn grad_brush(&self, q: R, stops: &[(f32, C)], horizontal: bool) -> Option<ID2D1LinearGradientBrush> {
         unsafe {
-            let st: Vec<_> = stops.iter().map(|s| D2D1_GRADIENT_STOP { position: s.0, color: s.1.d() }).collect();
-            let Ok(col) = self.c.CreateGradientStopCollection(&st, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED) else { return None };
+            let key: Vec<u32> = stops.iter().flat_map(|s| [s.0, s.1.0, s.1.1, s.1.2, s.1.3].map(f32::to_bits)).collect(); let old = self.g.runs.borrow().get(&key).cloned();
+            let col = match old { Some(c) => c, None => {
+                let st: Vec<_> = stops.iter().map(|s| D2D1_GRADIENT_STOP { position: s.0, color: s.1.d() }).collect();
+                let c = self.c.CreateGradientStopCollection(&st, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED).ok()?;
+                // a fading page makes many that are used once
+                let mut m = self.g.runs.borrow_mut(); if m.len() > 160 { m.clear(); } m.insert(key, c.clone()); c } };
             let e = if horizontal { (q.x + q.w, q.y) } else { (q.x, q.y + q.h) };
             let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: D2D_POINT_2F { x: q.x, y: q.y }, endPoint: D2D_POINT_2F { x: e.0, y: e.1 } };
             self.c.CreateLinearGradientBrush(&p, None, &col).ok()
@@ -459,16 +497,6 @@ impl Pen<'_> {
 pub fn layout_h(l: &IDWriteTextLayout) -> f32 { let mut m = DWRITE_TEXT_METRICS::default(); unsafe { let _ = l.GetMetrics(&mut m); } m.height }
 
 impl Pen<'_> {
-    /// digits of glass: the blurred wallpaper shows through, a little brighter
-    pub fn glass_text(&self, s: &str, q: R, fam: Fam, px: f32, weight: i32, behind: &Bmp, screen: R, a: f32) {
-        let f = self.g.font(fam, px, weight, Al::M, false); let t: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            let z = behind.GetSize(); let m = Matrix3x2 { M11: screen.w / z.width, M12: 0.0, M21: 0.0, M22: screen.h / z.height, M31: screen.x, M32: screen.y };
-            let Ok(br) = self.c.CreateBitmapBrush(behind, Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR }), Some(&D2D1_BRUSH_PROPERTIES { opacity: a, transform: m })) else { return };
-            self.c.DrawText(&t, &f, &q.f(), &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-        }
-        self.text(s, q, fam, px, weight, Al::M, WHITE.a(0.34 * a));
-    }
 }
 /// how bright a picture is on average, 0 to 1
 fn brightness(g: &Gfx, b: &Bmp) -> f32 { (|| -> Result<f32> { let c = g.ctx()?; let t = g.target(&c, 12, 12)?; unsafe { c.SetTarget(&t); c.BeginDraw(); Pen::new(g, &c).image(b, r(0.0, 0.0, 12.0, 12.0), 0.0, 1.0); c.EndDraw(None, None)?; } let (_, _, px) = g.pixels(&c, &t)?; Ok(px.chunks_exact(4).map(|p| 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.3 * p[2] as f32).sum::<f32>() / (px.len() as f32 / 4.0) / 255.0) })().unwrap_or(0.5) }

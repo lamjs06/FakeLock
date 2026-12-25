@@ -15,6 +15,16 @@ pub struct Island { /// where the glass lies behind the open page and its tab ba
     pub slide: f32, /// how many tabs the bar has
     pub n: usize, pub hits: Vec<Hit>, pub hover: Option<Act>, pub over: bool, pub shown: Fade }
 fn round(h: f64) -> f64 { (h / 2.0).min(1.05) }
+/// the window the island needs, in P: the largest page or pill, the swing of its springs, what grows under the mouse, the balls beside it and the tab bar below
+pub fn room(m: &Model) -> (f32, f32) {
+    let (mut w, mut h) = (0f32, 0f32); for v in View::ALL { if *v == View::Enroll && m.enroll.is_none() { continue; } let z = v.size(m); let pill = !v.big() && !v.page() && !matches!(v, View::Idle | View::Lock | View::Enroll);
+        w = w.max(z.0 * SWING + if v.big() { 0.0 } else { 0.8 } + if pill { 2.0 * crate::balls::SIDE } else { 0.0 }); h = h.max(z.1 * SWING + if v.tabs() { 1.9 * bar_zoom(m) } else { 0.6 }); }
+    // a message can be as wide as an open one
+    (w.max(View::Msg.size(m).0 * SWING + 0.8 + 2.0 * crate::balls::SIDE), h)
+}
+/// how much larger than its size a page is at the top of its swing, also when it was stopped half way
+const SWING: f32 = 1.17;
+pub fn bar_zoom(m: &Model) -> f32 { 1.0 + 0.7 * (m.x.zoom - 1.0) }
 impl Island {
     pub fn new() -> Self { Island { glass: Default::default(), cur: View::Idle, prev: None, w: Spring::at(BLOB as f64), h: Spring::at(1.0), rad: Spring::at(0.5), fin: Fade::at(1.0), fout: Fade::at(0.0), tabs: Fade::at(0.0), drip: Spring::at(0.0), tab: Knob::at(0.0), bar: r(0.0, 0.0, 0.0, 0.0), held: false, film: false, lift: Spring::at(0.0), then: None, flow: None, note: None, gone: None, scan: Scan::Rest, balls: Balls::default(), came: -9.0, went: -9.0, slide: 0.0, n: 3, hits: vec![], hover: None, over: false, shown: Fade::at(1.0) } }
     pub fn busy_view(&self) -> View { self.then.unwrap_or(self.cur) }
@@ -43,7 +53,7 @@ impl Island {
     fn message(&mut self, m: &Model) -> bool {
         let Some(n) = &m.note else { return false }; if self.note.as_ref() == Some(n) { return false; } if self.then.is_some() { self.note = Some(n.clone()); return true; }
         if self.note.as_ref().map_or(false, |o| o.at == n.at) {
-            let quiet = n.n.level().is_some(); self.note = Some(n.clone()); if quiet { return true; } let (w, h) = n.n.size(); let (w, h) = (w as f64, h as f64);
+            let quiet = n.n.level().is_some(); self.note = Some(n.clone()); if quiet { return true; } let (w, h) = n.n.size(); let k = n.n.zoom(m); let (w, h) = ((w * k) as f64, (h * k) as f64);
             self.play(vec![(90.0, w * 1.02, Out), (420.0, w, Pop)], vec![(90.0, h * 1.06, Out), (420.0, h, Pop)], vec![(0.0, 1.0, Lin)], vec![(0.0, 0.0, Lin)]);
         } else { let via = self.note.as_ref().map_or(false, |o| o.n.hud() != n.n.hud()); self.gone = self.note.replace(n.clone()); self.prev = Some(View::Note); self.morph(View::Note.size(m), false, false, via); }
         true
@@ -94,7 +104,7 @@ impl Island {
     /// needs steady redraws although nothing changes size
     pub fn alive(&self, m: &Model) -> bool {
         let play = m.media.as_ref().map_or(false, |k| k.playing);
-        self.balls.alive(m) || match self.cur { View::Music | View::Player | View::Home | View::Lyrics => play, View::Agent | View::Agents => m.agent().map_or(false, |a| a.work == Work::Working), View::Prog | View::ProgX => m.prog_moves(), View::Rec => true, View::Tray => m.drag, View::Timer | View::TimerX => m.timer_done.is_some(), _ => false }
+        self.balls.alive(m) || crate::tools::alive(self.cur, m) || match self.cur { View::Music | View::Player | View::Home | View::Lyrics => play, View::Agent | View::Agents => m.agent().map_or(false, |a| a.work == Work::Working), View::Prog | View::ProgX => m.prog_moves(), View::Rec => true, View::Tray => m.drag, View::Drop => m.now - m.x.zone_at < 0.8, View::Timer | View::TimerX => m.timer_done.is_some(), _ => false }
     }
     pub fn rect(&self, cx: f32, top: f32, u: f32) -> R {
         let l = self.lift.x as f32; let (w, h) = ((self.w.x as f32 + 0.47 * l + self.balls.swell()) * u, (self.h.x as f32 + 0.13 * l) * u);
@@ -103,28 +113,33 @@ impl Island {
     pub fn draw(&mut self, p: &Pen, m: &Model, cx: f32, top: f32, u: f32) {
         let q = self.rect(cx, top, u); let rad = (self.rad.x as f32 * u).min(q.h / 2.0).max(if self.h.x < 1.4 { q.h / 2.0 } else { 0.0 }); let mut hits = vec![];
         let a = self.shown.x as f32; self.glass = Default::default(); if a <= 0.0 { self.hits.clear(); return; }
-        let mut ui = Ui { p, m, u, hits: &mut hits, hover: self.hover, note: None, age: 9999.0 }; let flow = self.flow.is_some();
-        self.balls.draw(p, m, cx, top, u, self.w.x / 2.0, a, ui.hits); let d = self.drip.x as f32; let see = if self.cur == View::Enroll || self.prev == Some(View::Enroll) { 0.0 } else { smooth(3.2, 4.2, self.h.x as f32) }; let low = 1.0 - m.clear * see;
+        let mut ui = Ui { page: None, p, m, u, hits: &mut hits, hover: self.hover, note: None, age: 9999.0 }; let flow = self.flow.is_some();
+        self.balls.draw(p, m, cx, top, u, self.w.x / 2.0, a, ui.hits); let d = self.drip.x as f32; let see = if self.cur == View::Enroll || self.prev == Some(View::Enroll) { 0.0 } else if m.behind.is_some() && (self.cur.page() || self.prev.map_or(false, |v| v.page())) { smooth(1.3, 1.85, self.h.x as f32) } else { smooth(3.2, 4.2, self.h.x as f32) }; let low = 1.0 - m.clear * see;
         // a drop leaves the bottom of the island, hangs on by a neck, lets go and spreads into the bar
-        let end = q.y + q.h; let wide = (self.n - 1) as f32 * crate::views::TAB + 0.26; let (w, y, n, soft) = if self.film { (0.93 + wide * smooth(0.66, 1.0, d) + (d - 1.0).max(0.0) * 1.8, 1.42 * d - 0.95, (0.98 - d).max(0.0) * 1.1, smooth(0.9, 1.0, d)) } else { (0.9 + wide * smooth(0.35, 0.95, d) + (d - 1.0).max(0.0), 1.42 * d - 0.95, (0.62 - 0.9 * d).max(0.0) * 1.4, smooth(0.7, 0.98, d)) };
+        let big = u; let u = u * bar_zoom(m); let end = q.y + q.h; let wide = (self.n - 1) as f32 * crate::views::TAB + 0.26; let (w, y, n, soft) = if self.film { (0.93 + wide * smooth(0.66, 1.0, d) + (d - 1.0).max(0.0) * 1.8, 1.42 * d - 0.95, (0.98 - d).max(0.0) * 1.1, smooth(0.9, 1.0, d)) } else { (0.9 + wide * smooth(0.35, 0.95, d) + (d - 1.0).max(0.0), 1.42 * d - 0.95, (0.62 - 0.9 * d).max(0.0) * 1.4, smooth(0.7, 0.98, d)) };
         self.bar = r(cx - w * u / 2.0, end + y * u, w * u, 0.93 * u); let n = n * u; let neck = r(cx - n / 2.0, end - 0.3 * u, n, (self.bar.y + 0.4 * u - end + 0.3 * u).max(0.0));
         if m.clear > 0.0 { let (b, k) = (self.bar.inset(1.0), a * see); self.glass = [(q.inset(1.0), rad - 1.0, k), (b, b.h / 2.0, k * soft)]; }
-        material::island(p, q, rad, a, low, (d > 0.01).then_some((self.bar, neck, 0.2 * u * (1.0 - soft))));
+        // the desktop seen through the page and the tab bar: clear glass with a round edge, a little out of focus as on the lock screen
+        if let Some(b) = m.behind.as_ref().filter(|_| see > 0.0) { let s = unsafe { b.GetSize() }; let all = r(0.0, 0.0, s.width, s.height); self.glass = Default::default();
+            for (q, rad, k) in [(q, rad, a * see), (self.bar, self.bar.h / 2.0, a * see * soft)] { if k > 0.01 { p.layer(q, rad, k, || p.bent(q, rad, 1.0, 0.1, |p| p.blurred(0.08 * u, |p| p.image(b, all, 0.0, 1.0)))); } } }
+        ui.page = Some((q, low)); material::island(p, q, rad, a, low, m.behind.is_some(), (d > 0.01).then_some((self.bar, neck, 0.2 * u * (1.0 - soft)))); let u = big;
+        // its signs stay readable over a white window
+        if m.behind.is_some() && d > 0.01 { p.rr(self.bar, self.bar.h / 2.0, BLACK.a((0.42 + 1.4 * (low - 0.05) - low).max(0.0) * a * see * soft)); }
         let show = |v: View, n: Option<&Shown>, f: f32, coming: bool, ui: &mut Ui| {
-            if f <= 0.0 { return; } let z = match n { Some(n) if v == View::Note => n.n.size(), _ => { let z = v.size(m); (z.0, z.1) } }; let l = self.lift.x as f32;
+            if f <= 0.0 { return; } let z = match n { Some(n) if v == View::Note => { let (z, k) = (n.n.size(), n.n.zoom(m)); (z.0 * k, z.1 * k) } _ => { let z = v.size(m); (z.0, z.1) } }; let l = self.lift.x as f32; let big = u * n.filter(|_| v == View::Note).map_or_else(|| v.zoom(m), |n| n.n.zoom(m));
             // pills keep their two ends at the ends of the island, whatever its size is now; pages are drawn at full size and cut
             let full = if matches!(v, View::Lock | View::Enroll) || (!v.big() && l > 0.0) { q } else { r(q.cx() - z.0 * u / 2.0, top + if v.big() { 0.0 } else { (q.h - z.1 * u) / 2.0 }, z.0 * u, z.1 * u) }; let note = n; let age = (m.now - if coming { self.came } else { self.went }) * 1000.0;
-            if f >= 1.0 && a >= 1.0 && !flow && self.w.x == self.w.to && self.h.x == self.h.to { Ui { p, m, u, hits: &mut *ui.hits, hover: ui.hover, note, age }.draw(v, full); return; }
-            p.layer(q, rad, f * a, || { let blur = if coming && f < 1.0 && !flow { (1.0 - f) * 0.22 * u } else { 0.0 }; p.blurred(blur, |bp| { let mut b = Ui { p: bp, m, u, hits: &mut *ui.hits, hover: None, note, age }; let ms = (m.now - self.came) * 1000.0; let dx = self.slide * u / 31.0 * if coming { anim::atf(ms, &[(0.0, 24.0, Lin), (420.0, 0.0, E::Spring)]) } else { anim::atf(ms, &[(0.0, 0.0, Lin), (220.0, -24.0, Out)]) }; if dx == 0.0 { b.draw(v, full) } else { bp.moved(dx, 0.0, || b.draw(v, full)) } }) });
+            if f >= 1.0 && a >= 1.0 && !flow && self.w.x == self.w.to && self.h.x == self.h.to { Ui { page: ui.page, p, m, u: big, hits: &mut *ui.hits, hover: ui.hover, note, age }.draw(v, full); return; }
+            p.layer(q, rad, f * a, || { let blur = if coming && f < 1.0 && !flow { (1.0 - f) * 0.22 * u } else { 0.0 }; p.blurred(blur, |bp| { let mut b = Ui { page: None, p: bp, m, u: big, hits: &mut *ui.hits, hover: None, note, age }; let ms = (m.now - self.came) * 1000.0; let dx = self.slide * u / 31.0 * if coming { anim::atf(ms, &[(0.0, 24.0, Lin), (420.0, 0.0, E::Spring)]) } else { anim::atf(ms, &[(0.0, 0.0, Lin), (220.0, -24.0, Out)]) }; if dx == 0.0 { b.draw(v, full) } else { bp.moved(dx, 0.0, || b.draw(v, full)) } }) });
         };
         if let Some(v) = self.prev { show(v, self.gone.as_ref(), self.fout.x as f32, false, &mut ui); ui.hits.retain(|h| matches!(h.act, Act::Ball(_))); }
         if self.then.is_none() { show(self.cur, self.note.as_ref(), self.fin.x as f32, true, &mut ui); }
         if let (View::Note, Some(n), None) = (self.cur, &self.note, self.then) { if let Some(g) = if matches!(n.n, Note::Toast(..)) { Some(Glow { c: Some(m.toast_c), ms: 1100.0, blur: 10.0, passes: 1.0 }) } else { n.n.glow() } { let t = (m.now - n.at) * 1000.0; if t < g.end() + 300.0 { p.edge(q, rad, &g, t, u / 31.0); } } }
-        if self.cur.tabs() || d > 0.0 { let s = if self.film { smooth(0.84, 1.0, d) } else { smooth(0.55, 0.95, d) }; if s > 0.0 { ui.tab_bar(self.bar, self.n, &self.tab, s * a); } }
+        if self.cur.tabs() || d > 0.0 { let s = if self.film { smooth(0.84, 1.0, d) } else { smooth(0.55, 0.95, d) }; if s > 0.0 { ui.u = u * bar_zoom(m); ui.tab_bar(self.bar, self.n, &self.tab, s * a); } }
         self.hits = hits;
     }
     /// the place between the tabs under `x`: 0 to the last
-    pub fn tab_at(&self, x: f32, u: f32) -> f32 { ((x - self.bar.cx()) / (crate::views::TAB * u) + (self.n - 1) as f32 / 2.0).clamp(0.0, (self.n - 1) as f32) }
+    pub fn tab_at(&self, x: f32) -> f32 { let u = (self.bar.h / 0.93).max(1.0); ((x - self.bar.cx()) / (crate::views::TAB * u) + (self.n - 1) as f32 / 2.0).clamp(0.0, (self.n - 1) as f32) }
     /// left and right end with the balls, from the middle
     pub fn reach(&self) -> (f32, f32) { self.balls.reach() }
     pub fn at(&self, x: f32, y: f32) -> Option<&Hit> { self.hits.iter().find(|h| h.q.has(x, y)) }
@@ -134,6 +149,18 @@ mod tests {
     use super::*;
     /// an open page that nobody touches costs nothing
     #[test] fn an_open_page_comes_to_rest() { let mut m = Model::default(); let mut i = Island::new(); i.go(View::Home, &m); run(&mut i, &mut m, 3.0); assert!(!i.step(1.0 / 144.0, &m), "drip {} tab {} {}", i.drip.x, i.tab.pos.x, i.tab.lift.x); i.go(View::Grid, &m); run(&mut i, &mut m, 3.0); assert!(!i.step(1.0 / 144.0, &m)); assert_eq!(i.tab.pos.x, tab_of(View::Grid) as f64); }
+    /// the lists grow after the window was made: that does not happen in `room`. Pages, pills and messages, also when they are stopped half way, with all balls beside them, the swell under the mouse and the tab bar: all of it stays inside the window
+    /// without animations every page is there within a few frames
+    #[test] fn calm_opens_at_once() { for v in [View::Home, View::Clips, View::Remove, View::Grid] { let m = Model::default(); let (mut a, mut b) = (Island::new(), Island::new()); a.go(v, &m); b.go(v, &m); for _ in 0..4 { a.step(10.0, &m); } for _ in 0..600 { b.step(1.0 / 144.0, &m); } let (p, q) = (a.rect(0.0, 0.0, 1.0), b.rect(0.0, 0.0, 1.0)); assert!((p.w - q.w).abs() < 0.01 && (p.h - q.h).abs() < 0.01, "{v:?} {} {}", p.w, q.w); } }
+    #[test] fn nothing_is_cut_off() {
+        use crate::tools::{home_size, W, PAGE, WIDGETS}; assert_eq!(View::ALL.len(), View::Pause as usize + 1, "a view is missing in ALL"); let mut most = (0f32, View::Idle);
+        for zoom in [1.0, PAGE, 1.7] { for (cal, home) in [(false, vec![(W::Player, 1.0)]), (true, vec![(W::Player, 1.0), (W::Calendar, 1.0)]), (true, vec![(W::Stats, 0.85)]), (false, WIDGETS[..3].iter().map(|w| (w.0, 1.0)).collect()), (true, WIDGETS[..4].iter().map(|w| (w.0, 1.25)).collect())] {
+            let mut m = Model::default(); m.x.zoom = zoom; m.cal_on = cal; m.x.home = home; m.buds_mode = None; m.enroll = Some(Default::default()); m.track(&[Live::Rec, Live::Prog, Live::Timer, Live::Media]); m.private = Some((RED, 0.0)); m.toast = Some(9e9); m.x.file = Some("a.jpg".into()); m.progs = vec![Prog { id: "qs".into(), title: String::new(), sub: String::new(), t: Some(1.0), done: true, at: 0.0, from: 0.0 }];
+            let (w, h) = room(&m); assert!(w > home_size(&m.x.home).0 * zoom); m.tray = vec!["a".into(); 12]; m.clips = (0..12).map(|n| crate::clip::What::Text(format!("{n}")).into()).collect(); let mut i = Island::new(); let mut look = |i: &mut Island, m: &mut Model, v: View, n: usize| { m.note = (v == View::Note).then(|| Shown::new(Note::Toast("Chat".into(), "Sam".into(), String::new()), m.now, 99.0)); i.go(v, m); for _ in 0..n { m.now += 1.0 / 72.0; i.step(1.0 / 72.0, m);
+                let q = i.rect(0.0, 0.0, 1.0); let (l, r) = i.reach(); let side = (-q.x).max(q.x + q.w).max(l).max(r); let low = q.y + q.h + if v.tabs() { 1.42 * bar_zoom(m) * i.drip.x.max(0.0) as f32 } else { 0.0 }; if side / w > most.0 { most = (side / w, v); } assert!(side <= w / 2.0 && low <= h, "{v:?} at zoom {zoom}: {side} of {}, {low} of {h}", w / 2.0); } };
+            for v in View::ALL { i.set_over(true); look(&mut i, &mut m, *v, 110); for n in [4, 6, 9, 13] { look(&mut i, &mut m, View::Music, n); look(&mut i, &mut m, *v, 60); } look(&mut i, &mut m, View::Calendar, 7); look(&mut i, &mut m, *v, 60); i.set_over(false); look(&mut i, &mut m, View::Idle, 40); }
+        } } println!("most: {most:?} of 0.5"); assert!(most.0 > 0.4, "the window is far too large: {most:?}");
+    }
     #[test] fn closing_passes_the_blob_then_grows() {
         let m = Model::default(); let mut i = Island::new(); i.go(View::Player, &m); for _ in 0..288 { i.step(1.0 / 144.0, &m); } assert!((i.w.x - 9.4).abs() < 0.01);
         i.go(View::Music, &m); let mut low = 99.0f64; for _ in 0..288 { i.step(1.0 / 144.0, &m); low = low.min(i.w.x); } assert!(low < 2.1, "{low}"); assert!((i.w.x - 4.4).abs() < 0.01);
@@ -145,9 +172,10 @@ mod tests {
     fn note(m: &mut Model, n: Note) { m.note = Some(Shown::new(n, m.now, 3.0)); }
     fn run(i: &mut Island, m: &mut Model, s: f64) -> f64 { let mut peak = 0.0f64; for _ in 0..(s * 144.0) as i32 { m.now += 1.0 / 144.0; i.step(1.0 / 144.0, m); peak = peak.max(i.w.x); } peak }
     #[test] fn a_message_opens_with_a_small_overshoot_and_closes_to_rest() {
-        let mut m = Model::default(); let mut i = Island::new(); note(&mut m, Note::Num(true)); i.go(View::Note, &m); let p = run(&mut i, &mut m, 0.7); assert!(p > 5.25 && p < 5.45, "{p}"); assert_eq!((i.w.x, i.h.x), (5.17f32 as f64, 1.6f32 as f64));
+        let mut m = Model::default(); let mut i = Island::new(); note(&mut m, Note::Silent(false)); i.go(View::Note, &m); let p = run(&mut i, &mut m, 0.7); assert!(p > 5.25 && p < 5.45, "{p}"); assert_eq!((i.w.x, i.h.x), (5.17f32 as f64, 1.6f32 as f64));
         m.note = None; i.go(View::Idle, &m); run(&mut i, &mut m, 0.6); assert!((i.w.x - 1.95).abs() < 0.001 && i.h.x == 1.0 && i.gone.is_none());
     }
+    #[test] fn hello_moves_until_it_is_written() { let mut m = Model::default(); let mut i = Island::new(); note(&mut m, Note::Hello); i.go(View::Note, &m); run(&mut i, &mut m, 1.7); assert!(i.step(1.0 / 144.0, &m)); run(&mut i, &mut m, 0.5); assert!(!i.step(1.0 / 144.0, &m)); }
     #[test] fn volume_over_music_folds_first() { let mut m = Model::default(); let mut i = Island::new(); i.go(View::Music, &m); run(&mut i, &mut m, 1.0); note(&mut m, Note::Volume(0.4, false)); i.go(View::Note, &m); run(&mut i, &mut m, 0.26); assert!(i.w.x < 2.1, "{}", i.w.x); run(&mut i, &mut m, 1.0); assert!((i.w.x - 6.3).abs() < 0.001); }
     #[test] fn another_message_replaces_the_first() { let mut m = Model::default(); let mut i = Island::new(); note(&mut m, Note::Caps(true)); i.go(View::Note, &m); run(&mut i, &mut m, 1.0); note(&mut m, Note::Light(2)); assert!(i.go(View::Note, &m)); assert_eq!(i.gone.as_ref().unwrap().n, Note::Caps(true)); run(&mut i, &mut m, 1.0); assert!((i.w.x - 7.49).abs() < 0.001); assert!(!i.go(View::Note, &m)); }
     #[test] fn a_password_plays_like_face_id() { let mut m = Model::default(); let mut i = Island::new(); i.go(View::Lock, &m); run(&mut i, &mut m, 1.0); m.scan(Scan::Yes); i.go(View::Lock, &m); run(&mut i, &mut m, 1.1); assert!((i.w.x - 5.17).abs() < 0.001 && (i.h.x - 1.6).abs() < 0.001, "{} {}", i.w.x, i.h.x); m.scan(Scan::Open); i.go(View::Lock, &m); run(&mut i, &mut m, 0.6); assert!((i.w.x - 1.95).abs() < 0.001 && i.h.x == 1.0); }

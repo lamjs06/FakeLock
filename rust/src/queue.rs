@@ -1,4 +1,4 @@
-//! "Playing Next". ytm-rs saves its song list in data/app.ron about every 30 s while it plays; this reads it and never writes. Other music apps have no list to read.
+//! "Playing Next". ytm-rs saves its song list in data/app.ron about every 30 s while it plays; this reads it and never writes. BitChord tells it over its Connect feature (connect.rs). Other music apps have no list to read.
 use crate::{events::*, util::*};
 use std::{hash::*, io::Read, path::Path};
 #[derive(Clone, PartialEq, Debug)]
@@ -29,6 +29,10 @@ fn cover(dir: &Path, url: &str) -> Option<Vec<u8>> {
 }
 /// reads the list on its own thread: first the names, then once more with the covers
 pub fn look(app: &str, title: &str) {
+    if app.to_lowercase().contains("bitchord") {
+        let v = crate::connect::after(title).unwrap_or_default(); let title = title.to_string();
+        return small_thread("queue", move || { send(Ev::Queue(title.clone(), v.iter().map(|r| (r.clone(), None)).collect())); if v.is_empty() { return; } let v = v.into_iter().map(|r| { let c = cover(Path::new(""), &r.cover); (r, c) }).collect(); send(Ev::Queue(title, v)); });
+    }
     let Some((_, exe)) = crate::sys::window_of(app).filter(|_| app.eq_ignore_ascii_case("ytm-rs.exe")) else { return send(Ev::Queue(title.into(), vec![])) }; let title = title.to_string();
     small_thread("queue", move || {
         let dir = Path::new(&exe).with_file_name("data"); let v = std::fs::read_to_string(dir.join("app.ron")).ok().and_then(|s| after(&s, &title)).unwrap_or_default();

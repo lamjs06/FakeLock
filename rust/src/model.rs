@@ -1,5 +1,5 @@
 //! Everything the views show. Sources fill it in from events; `now` is seconds since start, so captures are repeatable.
-use crate::gfx::{Bmp, C, WHITE};
+use crate::{gfx::{Bmp, C, WHITE}, lang::tr};
 #[derive(Clone, Default)]
 pub struct Media { pub app: String, /// its name in the start menu, empty = not known
     pub player: String, pub title: String, pub artist: String, pub album: String, pub playing: bool, pub pos: f64, pub end: f64, pub at: f64, pub rate: f64, /// None = the app does not offer it. repeat: 0 off, 1 this song, 2 the list
@@ -49,7 +49,8 @@ pub enum Note {
     Net(bool, bool, String), /// the internet is there again, or gone although the PC is connected
     Online(bool), Mode(u32), /// from, to
     Refresh(u32, u32), Light(u8), Text(u32, C, String, String), /// an agent finished
-    Done(String), /// the recording is in the Videos folder
+    Done(String), /// the word "hello" writes itself, after Windows started
+    Hello, /// the recording is in the Videos folder
     Saved, /// app, title, text
     Toast(String, String, String) }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -62,7 +63,7 @@ pub struct Glow { pub c: Option<C>, pub ms: f64, pub blur: f32, pub passes: f64 
 impl Glow { pub fn end(&self) -> f64 { if self.c.is_none() { 1800.0 } else { 120.0 + self.ms * self.passes } } }
 /// name and colour of the keyboard light profiles (4 to 6 are guesses, as before)
 pub const LIGHTS: [(&str, Option<C>); 6] = [("Aurora", None), ("Purple", Some(C::rgb(0xBF5AF2))), ("Off", Some(C::rgb(0x8E8E93))), ("Blue", Some(C::rgb(0x0A84FF))), ("Cyan", Some(C::rgb(0x64D2FF))), ("Orange", Some(C::rgb(0xFF9F0A)))];
-pub fn power_mode(m: u32) -> (String, u32, C) { let r = |n: &str, i, c| (n.to_string(), i, C::rgb(c)); match m { 1 => r("Quiet", 0xEC48, 0x0A84FF), 2 => r("Balance", 0xEC49, 0xFFFFFF), 3 => r("Performance", 0xEC4A, 0xFF453A), 224 => r("Extreme", 0xEC4A, 0xFF453A), 255 => r("Custom", 0xE9F5, 0xBF5AF2), _ => (format!("Mode {m}"), 0xEC49, WHITE) } }
+pub fn power_mode(m: u32) -> (String, u32, C) { let r = |n: &str, i, c| (tr(n).to_string(), i, C::rgb(c)); match m { 1 => r("Quiet", 0xEC48, 0x0A84FF), 2 => r("Balance", 0xEC49, 0xFFFFFF), 3 => r("Performance", 0xEC4A, 0xFF453A), 224 => r("Extreme", 0xEC4A, 0xFF453A), 255 => r("Custom", 0xE9F5, 0xBF5AF2), _ => (format!("{} {m}", if crate::lang::zh() { "模式" } else { "Mode" }), 0xEC49, WHITE) } }
 /// 0 at 60 Hz, 1 at 144 Hz
 pub fn rate_t(hz: u32) -> f64 { ((hz as f64 - 60.0) / 84.0).clamp(0.0, 1.0) }
 pub fn rate_c(hz: u32) -> C { let t = rate_t(hz); if t < 0.1 { WHITE } else if t < 0.55 { C::rgb(0x64D2FF) } else { C::rgb(0x30D158) } }
@@ -72,13 +73,22 @@ impl Note {
     pub fn level(&self) -> Option<f32> { match self { Note::Volume(v, m) => Some(if *m { 0.0 } else { *v }), Note::Brightness(v) => Some(*v), _ => None } }
     /// short messages that fold a live activity away and then give it back
     pub fn hud(&self) -> bool { matches!(self, Note::Volume(..) | Note::Brightness(_) | Note::Refresh(..) | Note::Mode(_) | Note::Light(_) | Note::Copied(_)) }
-    /// width and height in P (MOTION_SPEC.md, old island animations)
-    pub fn size(&self) -> (f32, f32) { match self {
-        // volume and brightness: the 3.96 : 1 capsule of the reference; everything else keeps its old size
-        Note::Volume(..) | Note::Brightness(_) => (6.3, 1.6), Note::Buds(..) => (7.2, 2.0), Note::Hear(_, k, b) => crate::ears::size(*k, b.is_some()), Note::Battery(..) | Note::MouseLow(_) => (7.56, 1.0), Note::Copied(c) => (if *c == Copied::Screenshot { 7.02 } else { 6.59 }, 1.3), Note::Light(_) => (7.49, 1.6), Note::Touchpad(_) | Note::Silent(_) => (6.72, 1.6), Note::Net(..) => (7.83, 1.0), Note::Online(_) => (6.6, 1.0),
-        Note::Done(_) => (6.86, 1.0), Note::Saved => (5.67, 1.0), Note::Toast(a, ..) => ((2.5 + 0.27 * a.chars().map(|c| if c as u32 > 0x2E80 { 1.7 } else { 1.0 }).sum::<f32>()).clamp(5.17, 9.0), 1.3),
-        Note::Input(_, l) => ((1.9 + 0.25 * l.chars().map(|c| if c as u32 > 0x2E80 { 1.7 } else { 1.0 }).sum::<f32>()).max(7.02), 1.0), Note::Text(_, _, a, b) => (if b.is_empty() && a.chars().count() < 14 { 5.6 } else { 8.4 }, if b.is_empty() { 1.3 } else { 1.75 }), _ => (5.17, 1.6) } }
-    pub fn hold(&self) -> f64 { match self { Note::Battery(_, Power::Low) | Note::MouseLow(_) => 3.5, Note::Battery(..) => 2.2, Note::Net(..) | Note::Online(_) => 2.5, Note::Input(..) => 1.6, Note::Done(_) => 10.0, Note::Saved => 0.9, _ => 3.0 } }
+    /// the row of a simple message: what stands right of the camera
+    pub fn words(&self) -> &str { tr(match self { Note::Caps(true) => "Caps On", Note::Caps(_) => "Caps Off", Note::Num(true) => "Numbers", Note::Num(_) => "Arrows", Note::FnLock(true) => "F1 – F12", Note::FnLock(_) => "Shortcuts", Note::Touchpad(true) => "Touchpad on", Note::Touchpad(_) => "Touchpad off", Note::Silent(true) => "Silent", Note::Silent(_) => "Ring",
+        Note::Cam(true) => "Camera On", Note::Cam(_) => "Camera Off", Note::Mic(true) => "Mic Off", Note::Mic(_) => "Mic On", Note::Copied(_) => "Copied", Note::Online(true) => "Back online", Note::Online(_) => "No internet", Note::Done(_) => "Done", Note::Saved => "Saved", Note::Battery(..) => "Low Battery", Note::MouseLow(_) => "Mouse Battery",
+        Note::Toast(a, ..) | Note::Text(_, _, a, _) | Note::Input(_, a) => return a, _ => "" }) }
+    /// width and height in P: the heights of the old island animations (MOTION_SPEC.md), as wide as the words beside the camera need
+    pub fn size(&self) -> (f32, f32) { use crate::views::{em, trail, CAM}; let row = |k: f32, h: f32, more: f32, min: f32| (trail(self.words(), k, h, more).max(min), h); let (w, h) = match self {
+        // volume and brightness: the 3.96 : 1 capsule of the reference
+        Note::Volume(..) | Note::Brightness(_) => (6.3, 1.6), Note::Buds(..) => (7.2, 2.0), Note::Hear(_, k, b) => crate::ears::size(*k, b.is_some()), Note::Hello => (3.52, 2.15),
+        Note::Battery(_, Power::Low) | Note::MouseLow(_) => ((2.0 * (0.4 + em(self.words(), 0.42) + CAM)).max(6.4), 1.0), Note::Battery(..) => (7.56, 1.0),
+        Note::Net(vpn, up, n) => ((2.0 * (1.05 + em(if !*vpn && *up && !n.is_empty() { n } else { "Wi-Fi" }, 0.42) + CAM)).clamp(6.2, 9.6), 1.0), Note::Copied(_) => row(0.42, 1.3, 0.0, 5.17), Note::Light(_) => (7.49, 1.6),
+        Note::Num(_) => row(0.44, 1.6, 0.88, 5.17), Note::FnLock(_) => row(0.44, 1.6, 0.77, 5.17), Note::Mode(m) => (trail(&power_mode(*m).0, 0.48, 1.6, 0.0).max(5.17), 1.6),
+        Note::Online(_) => row(0.42, 1.0, 0.0, 5.17), Note::Done(_) => (6.86, 1.0), Note::Saved => (5.67, 1.0), Note::Toast(..) => (10.4, 1.95),
+        Note::Input(..) => row(0.42, 1.0, 0.0, 7.02), Note::Text(_, _, _, b) => if b.is_empty() { row(0.42, 1.3, 0.0, 5.6) } else { (8.4, 1.75) }, _ => row(0.48, 1.6, 0.0, 5.17) }; (w, h) }
+    /// a message with a text in it is read, the others are only seen
+    pub fn zoom(&self, m: &Model) -> f32 { if matches!(self, Note::Toast(..)) { (1.0 + m.x.zoom) / 2.0 } else { 1.0 } }
+    pub fn hold(&self) -> f64 { match self { Note::Battery(_, Power::Low) | Note::MouseLow(_) => 3.5, Note::Battery(..) => 2.2, Note::Net(..) | Note::Online(_) => 2.5, Note::Input(..) => 1.6, Note::Done(_) => 10.0, Note::Saved => 0.9, Note::Hello => 2.8, _ => 3.0 } }
     pub fn glow(&self) -> Option<Glow> { let g = |c| Some(Glow { c: Some(c), ms: 1100.0, blur: 10.0, passes: 1.0 }); match self {
         Note::Battery(_, Power::Charging) => g(C::rgb(0x30D158)), Note::Battery(_, Power::Low) | Note::MouseLow(_) => g(C::rgb(0xFF453A)), Note::Net(vpn, true, _) => g(C::rgb(if *vpn { 0x30D158 } else { 0x0A84FF })), Note::Mode(m) => g(power_mode(*m).2),
         Note::Refresh(_, hz) => { let t = rate_t(*hz); Some(Glow { c: Some(rate_c(*hz)), ms: 1300.0 - 650.0 * t, blur: 6.0 + 10.0 * t as f32, passes: if t >= 0.75 { 2.0 } else { 1.0 } }) }
@@ -95,7 +105,7 @@ impl Shown {
     pub fn bar(&self, now: f64) -> f32 { use crate::anim::*; let v = self.n.level().unwrap_or(0.0) as f64; let (ms, e) = if self.fresh() { (380.0, E::Spring) } else { (110.0, E::Out) }; atf((now - self.again) * 1000.0, &[(0.0, self.from as f64, E::Lin), (ms, v, e)]) }
     pub fn update(&mut self, n: Note, now: f64, hold: f64) { self.from = self.bar(now); self.old = Some(std::mem::replace(&mut self.n, n)); self.again = now; self.until = now + hold; }
     /// something inside still moves
-    pub fn busy(&self, now: f64) -> bool { let t = (now - self.at) * 1000.0; t < if matches!(self.n, Note::Hear(..)) { 1450.0 } else { 950.0f64 }.max(self.n.glow().map_or(0.0, |g| g.end() + 320.0)) || (now - self.again) < if matches!(self.n, Note::Buds(..) | Note::Hear(..)) { 1.45 } else { 0.45 } }
+    pub fn busy(&self, now: f64) -> bool { let t = (now - self.at) * 1000.0; t < match self.n { Note::Hear(..) => 1450.0, Note::Hello => 2000.0, _ => 950.0f64 }.max(self.n.glow().map_or(0.0, |g| g.end() + 320.0)) || (now - self.again) < if matches!(self.n, Note::Buds(..) | Note::Hear(..)) { 1.45 } else { 0.45 } }
 }
 /// the Face ID island of the lock screen
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -124,7 +134,9 @@ impl Press { pub fn new(x: f32, y: f32, at: f64) -> Self { Press { x, y, at, up:
 pub const WOBBLE: f64 = 0.8;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask { pub id: u32, pub tool: String, pub what: String }
-pub struct Model {
+pub struct Model { /// the tools and the widgets of Home
+    pub x: crate::tools::Tools, /// the desktop under the island's window, while its glass bends it
+    pub behind: Option<crate::gfx::Bmp>,
     /// the last click and when: the button under it wobbles like jelly
     pub press: Option<Press>, /// the drop of glass on the slider in your hand, and where you hold it
     pub knob: crate::drop::Knob, pub seek: Option<f32>, /// how see-through the bottom of an open page is: 0 black, 1 nothing left
@@ -139,7 +151,9 @@ pub struct Model {
     pub buds_power: Option<(String, crate::buds::Power)>, /// their sound mode, the one before, when it changed
     pub buds_mode: Option<(String, u8, Option<u8>, f64)>, /// battery of the mouse
     pub mouse: Option<u8>, /// what was copied, newest first
-    pub clips: Vec<crate::clip::Clip>, /// what the empty island shows, what it showed before, and since when
+    pub clips: Vec<crate::clip::Clip>, /// the pictures of programs by their file; none = asked for, or it has none
+    pub icons: std::collections::HashMap<String, Option<Bmp>>, /// what the shelf shows of a file: its picture, and its size in words
+    pub files: std::collections::HashMap<std::path::PathBuf, (Option<Bmp>, String)>, /// what the empty island shows, what it showed before, and since when
     pub glance: Option<(crate::glance::Glance, Option<crate::glance::Glance>, f64)>, /// the drop of glass on the mode slider, and whether you hold it
     pub ear: crate::drop::Knob, pub ear_held: bool, /// when the buds last did not take a mode: they only do in the ear
     pub ear_no: f64, pub asks: Vec<Ask>, pub enroll: Option<Enroll>, pub light: Option<(u8, u8)>, pub rec: Option<f64>, pub cam: bool, pub mic: bool, pub tray: Vec<std::path::PathBuf>,
@@ -157,7 +171,7 @@ pub struct Model {
     pub typed: String, pub hung: Option<crate::needs::Hung>, /// Close was pressed once
     pub hung_sure: bool, pub qr: Option<(usize, Vec<bool>)>,
 }
-impl Default for Model { fn default() -> Self { Model { was_call: None, press: None, knob: Default::default(), seek: None, clear: 0.0, now: 0.0, clock: Clock::default(), media: None, art: None, old_art: None, flip_at: -9.0, accent: WHITE, lines: vec![], agents: vec![], call: None, progs: vec![],
+impl Default for Model { fn default() -> Self { Model { behind: None, icons: Default::default(), files: Default::default(), x: Default::default(), was_call: None, press: None, knob: Default::default(), seek: None, clear: 0.0, now: 0.0, clock: Clock::default(), media: None, art: None, old_art: None, flip_at: -9.0, accent: WHITE, lines: vec![], agents: vec![], call: None, progs: vec![],
     timer: None, timer_paused: None, awake: None, weather: None, events: vec![], cal_on: false, day: None, month: 0, battery: None, note: None, scan: (Scan::Rest, 0.0, Scan::Rest, 0.0), buds: None, buds_on: None, buds_power: None, buds_mode: None, mouse: None, clips: vec![], glance: None, ear: Default::default(), ear_held: false, ear_no: -9.0, asks: vec![], enroll: None, light: None, rec: None, cam: false, mic: false, tray: vec![], live: vec![], pinned: None, fold: None, timer_done: None, timer_total: 0.0, ruler: Ruler { p: 15.0, to: 15.0, shown: 15, ..Default::default() }, toast: None, queue: vec![], toast_app: String::new(), toast_c: WHITE, ready: false, toast_icon: None, drag: false, private: None, vpn: false, unix: 0, code: None, meet: None, reminders: vec![], rem_on: true, typed: String::new(), hung: None, hung_sure: false, qr: None } } }
 impl Model {
     pub fn enroll_end(&self) -> Option<(bool, f64)> { self.enroll.as_ref().and_then(|e| e.end) }
@@ -177,6 +191,8 @@ impl Model {
         let Some(p) = self.press.filter(|p| q.has(p.x, p.y)) else { return (1.0, 1.0) }; let grown = |t: f64| 1.0 - (-22.0 * t.max(0.0) as f32).exp();
         match p.up.filter(|u| self.now > *u) { None => { let k = 1.0 + 0.14 * grown(self.now - p.at); (k, k) } Some(u) => { let t = (self.now - u) as f32; if t > WOBBLE as f32 { return (1.0, 1.0); } let a = 0.15 * grown(u - p.at) * (-7.0 * t).exp(); (1.0 + a * (19.0 * t).cos(), 1.0 + a * (19.0 * t + 1.1).cos()) } }
     }
+    /// how far a button is pressed: 1 while it is held, and it sinks back after
+    pub fn push(&self, q: crate::gfx::R) -> f32 { let Some(p) = self.press.filter(|p| q.has(p.x, p.y)) else { return 0.0 }; let up = |t: f64| 1.0 - (-22.0 * t.max(0.0) as f32).exp(); match p.up.filter(|u| self.now > *u) { None => up(self.now - p.at), Some(u) => { let k = up(u - p.at) * (-9.0 * (self.now - u) as f32).exp(); if k < 0.03 { 0.0 } else { k } } } }
     pub fn order(&self) -> Vec<Live> { let mut v: Vec<Live> = self.live.iter().filter(|l| l.1.is_none()).map(|l| l.0).collect(); if let Some(i) = self.pinned.and_then(|p| v.iter().position(|k| *k == p)) { let k = v.remove(i); v.insert(0, k); } v }
     /// the running copy or download that is furthest
     pub fn prog(&self) -> Option<&Prog> { self.progs.iter().filter(|p| !p.done).max_by(|a, b| a.t.unwrap_or(-1.0).total_cmp(&b.t.unwrap_or(-1.0))) }
@@ -199,8 +215,8 @@ impl Model {
 }
 impl Agent {
     /// the small line of its page: how long, how many tokens, how many work
-    pub fn facts(&self, m: &Model) -> String { let mut v = vec![]; if self.work != Work::Done { v.push(mmss(m.now - self.since)); } if let Some(n) = self.tokens { v.push(format!("{} tokens", short_count(n))); }
-        let n = m.agents.iter().filter(|a| a.work == Work::Working).count(); if n > 1 { v.push(format!("{n} agents")); } if v.is_empty() { "Progress".into() } else { v.join("  ·  ") } }
+    pub fn facts(&self, m: &Model) -> String { let mut v = vec![]; if self.work != Work::Done { v.push(mmss(m.now - self.since)); } if let Some(n) = self.tokens { v.push(format!("{} {}", short_count(n), if crate::lang::zh() { "个 token" } else { "tokens" })); }
+        let n = m.agents.iter().filter(|a| a.work == Work::Working).count(); if n > 1 { v.push(if crate::lang::zh() { format!("{n} 个智能体") } else { format!("{n} agents") }); } if v.is_empty() { tr("Progress").into() } else { v.join("  ·  ") } }
 }
 /// 940, 85K, 3.1M, 31M
 pub fn short_count(n: u64) -> String { match n { 0..=999 => n.to_string(), 1_000..=999_499 => format!("{}K", (n + 500) / 1000), 999_500..=9_949_999 => format!("{:.1}M", n as f64 / 1e6), _ => format!("{}M", (n + 500_000) / 1_000_000) } }

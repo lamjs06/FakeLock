@@ -1,3 +1,48 @@
+# Next big version (not released yet)
+
+- New: Uninstall. Drag an app, a shortcut or a folder to the island and let it go on Uninstall. It shows what still runs from it and ends it: first it asks the program to close, so you can save. An app is removed by its own uninstaller. A folder goes to the Recycle Bin, and Put Back returns it. Folders of Windows and your own main folders are refused. Turn it off in Settings, Activities.
+- New: the clipboard page is tidy. Every card is built the same: what you copied, and below it the app and the time. Links, colours, pictures and code have their own look. Choose All, Colors, Links, Images or Code above the cards, and turn the wheel over them to see older ones: three cards stand in front, the others wait as thin strips at the side and open as they come. It keeps the last 24. The buttons of a card appear under the mouse.
+- Better: one family of solid white signs in the island. Blue means chosen or on, red means stop. Awake, Record, Lock and Edit are four equal glass capsules.
+- Better: every button in a page is real glass. It bends the desktop behind it where the page is clear, and its own words while you press it.
+- New: the shelf shows a preview, the name and the size of every file. Press a file to choose it, press twice to open it, or take a single one off with its x. Quick Share, the bin and dragging work on the chosen files.
+- New: the signs move while a file hangs over them: the bin opens its lid, the rings of Quick Share go out, a sheet drops into the shelf. The places have the same margin on every side.
+- Better: Claude is the monster of Claude Code again. It walks while it works.
+- Better: with Animation effects off in Windows the island changes at once, without growing and sliding.
+- New: the island writes "hello" once after you sign in to Windows. Turn it off in Settings.
+- New: the first page of the welcome tour asks for English or Simplified Chinese. The island writes hello or 你好 by hand as you switch. Continue starts the opening animation, and Back returns to the languages. You can change the language later in Settings, General.
+- New: Settings is redesigned. One black island stands at the top and shows what the page is about: point at an activity and the island plays it, change the height and it grows. Plain colours, no gradients. Long explanations open with the small i.
+- New: wallpaper folders for the lock screen. Add a folder in Settings, Lock Screen: every picture and video in it is shown, and one click puts it on the lock. Your files stay where they are. Videos can be .mov too. A 240 fps video of macOS gets one 60 fps copy, made without loss and replaced by the next pick.
+- Better: the lock screen in Settings is a small display on its own blurred wallpaper. It gets smaller as you scroll, and a new wallpaper fades in. The top of every page ends softly, without a line, and the island glides from page to page.
+- Better: every row of choices in Settings is one glass bar, like in the Home editor. Drag the drop or click a word.
+- New: the clock of the lock screen is real liquid glass, measured on the one of macOS: it lets the wallpaper through, bends it at the edge and adds light instead of white. It follows a video wallpaper.
+- Better: the password box of the lock is made of the same glass, with a caret and your letters from the left, like on the Mac. The line below takes a light colour from the wallpaper.
+- Fixed: Space hides everything while it looks for your face, the cards and the status row too. Only the Face ID sign stays.
+- New: Clock in Settings, Lock Screen, like the Mac: six styles (Classic with softly rounded corners, Rounded, Stencil, Serif, Slab, Rail), a weight slider, coloured glass, and the large clock can be turned off. The date takes a light colour from the wallpaper.
+- New: your own Home page. Up to four widgets: now playing, calendar, focus timer, notes, system stats, breather, files, tools. Open the grid in the island and press Edit Home.
+- New: notifications show the sender, the message and the picture for 5 seconds. Rest the pointer on one to answer, if the app allows it. Click it to open the app.
+- New: drag a file to the island and let it go on Shelf or on Quick Share. The island shows the progress, then the name and the picture of the file.
+- New tools: Teleprompter, Translate (Ctrl + Alt + T, with Google Translate), Text Capture (Ctrl + Alt + O), Notes, KeyWipe, Breather, System Stats, and Focus and Break in the timer. Each can be turned off in Settings, Activities.
+- New: pages of the island are slightly larger (105 %). Settings, Dynamic Island, Page size changes them (100 to 170 %). No page can be cut off at the sides any more. Buttons in a page are flat and calm; glass is kept for what floats or slides. Every tool has its own icon, and the glass in the icons really bends the picture behind it.
+- New: the Home editor shows your wallpaper, four places, three widths for every widget, a gallery with a search and ready-made pages. Its tabs, its buttons and the handle of a widget are real liquid glass.
+- New: Focus and Break, the languages, the cleaning time and Plain / MD are sets of choices with a drop of glass. Click one or drag the drop.
+- New: the Calendar icon shows the date of today.
+- New: the bottom of an open page melts into real glass that bends the windows behind it. Settings, Dynamic Island, Bend the desktop turns it off. The island is in your screenshots (PrintScreen, Win + Shift + S, Ctrl or Win + Shift + 3, 4 or 5). Other screen recorders do not see it while a page is open.
+- New: Liquid glass in Settings, Dynamic Island turns all glass off. A soft blur takes its place.
+- Better: the lock screen always shows the Playing Next button. Without a list the page says why, for example that BitChord is not paired yet.
+- New: Text Capture can show and copy the text as Markdown. Its Copy button floats over the text on a soft blur.
+- New: the Teleprompter shows how many words and minutes your script has, and greys out the lines you have read.
+- New: Breather shows the next break, your day as three rings, the last seven days and your streak. A break asks with two equal buttons, Snooze (5 minutes) and Done. One button pauses all breaks.
+- New: Playing Next works with BitChord. Press Connect in Settings, Lock Screen, Music, then choose PlayIsland in BitChord. Both show the same number.
+- Better: the lock screen looks up a large cover when the player gives only a small one (BitChord list first, then Apple's music search). It also finds the cover when your version of the song has another length.
+- New: three pages in the welcome tour for new users. After an update Settings shows only what is new.
+- Fixed: the island could stay stuck after a full-screen window (such as the Home editor) had covered it.
+- New: click the cover of a song to open its music app. Lines of the lyrics that are not sung are out of focus.
+- Fixed: Continue and the languages on the first page did not take clicks.
+- New: Chinese text uses PingFang if the PC has it, and Microsoft YaHei if not.
+- Better: pills (not volume and brightness) keep their middle free, as if a small camera sat there: the icon is on the left, the value on the right. Pages and tall messages keep the same margin on all sides.
+- Fixed: the camera and microphone dot works again on Windows 11 26H2. That version no longer writes the use of both to the registry, so the island now asks the camera and sound systems. This also finds WhatsApp and Discord calls again.
+- Fixed: Chrome and Edge downloads show on the island when the browser saves to another folder than Downloads. The percentage works again, and a cancelled download no longer says Downloaded.
+
 # What is new in PlayIsland 2.0 (before: FakeLock)
 
 Compared with version 1.8, the PowerShell app. "New" was not there before. "Better" was there and is redrawn or extended.

@@ -6,14 +6,20 @@ use windows::{core::*, Win32::Foundation::*, Win32::Graphics::Gdi::*, Win32::Sys
 pub struct Opts { pub logon: bool, pub demo: Option<f64>, pub bench: Option<String> }
 struct Geo { mon: RECT, u: f32, top: f32 }
 /// how long the tick of a finished copy stays, s
-const DONE: f64 = 1.6;
+/// how long a finished one stays
+fn done(p: &Prog) -> f64 { if p.id == "qs" { 3.4 } else { 1.6 } }
 /// The island slides off the top edge while a window lies under it, so a tab or a title is never covered. It comes back for news, for the
 /// mouse resting at the top edge and for a dragged file. With a menu bar (WacOS) no window gets there.
 /// `under`: a window lies there; `out`: stay visible until then; `check`: look again then; `peek`: the mouse came to the edge, show it then
 struct Tuck { up: Spring, under: bool, out: f64, check: Option<f64>, peek: Option<f64>, last: (View, String) }
-struct App {
+struct App { /// a code of BitChord is on the island; the song whose cover was looked up
+    pair: bool, asked: String, /// drawing time of each frame, for the benchmark
+    slow: Vec<f32>, /// the tools are saved then; the reply on its way; the black window of KeyWipe; the numbers are read; our own copy, no message for it
+    keep: Option<f64>, sending: Option<String>, dark: Option<HWND>, look_on: bool, hush: f64, /// what was on the clipboard before we copied; the notes could not be read, so they are not written; a share that never starts is forgotten then
+    held: Option<crate::clip::What>, no_notes: bool, sent_at: Option<f64>,
     g: Gfx, rx: Receiver<Ev>, t0: Instant, m: Model, i: Island, l: Lock, style: serde_json::Value, geo: Geo,
-    vis: HWND, inp: HWND, lockw: HWND, blanks: Vec<HWND>, isurf: Option<Surface>, /// the blur behind an open page; Some(None) = this Windows cannot
+    vis: HWND, inp: HWND, lockw: HWND, blanks: Vec<HWND>, isurf: Option<Surface>, see: Option<crate::behind::Behind>, /// no new try before this
+    see_at: f64, shot_at: f64, /// the blur behind an open page; Some(None) = this Windows cannot
     blur: Option<Option<crate::blur::Blur>>, lsurf: Option<Surface>, engine: Option<crate::glass::Engine>, /// the glass of this lock, and since when
     glass: Option<(crate::glass::Glass, f64)>, rect: RECT, moving: bool, last: Instant, dirty: bool,
     locked: bool, full: bool, leave: Option<f64>, down: Option<(f32, f32)>, /// how clear the bottom of an open page should be, and when to look again
@@ -27,6 +33,8 @@ struct App {
     back: Option<isize>, half: u16, /// the second of the last look, since when you work without a break, the last reminder that rang
     look_s: f64, work: f64, rang: i64, /// meetings that were opened or put away
     joined: Vec<(i64, String)>,
+    /// when the island writes hello after Windows started; never while locked
+    hello: Option<f64>,
 }
 /// the lock window is on screen, also while it opens
 static COVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -67,12 +75,13 @@ fn files(d: &windows::Win32::System::Com::IDataObject) -> Vec<PathBuf> { unsafe 
     let f = windows::Win32::System::Com::FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: 1, lindex: -1, tymed: 1 }; let Ok(mut s) = d.GetData(&f) else { return vec![] }; let h = HDROP(s.u.hGlobal.0);
     let n = DragQueryFileW(h, u32::MAX, None); let v = (0..n).map(|i| { let mut b = [0u16; 1024]; let k = DragQueryFileW(h, i, Some(&mut b)); PathBuf::from(String::from_utf16_lossy(&b[..k as usize])) }).collect(); ReleaseStgMedium(&mut s); v } }
 impl IDropTarget_Impl for Drop__Impl {
-    fn DragEnter(&self, _: Option<&windows::Win32::System::Com::IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = DROPEFFECT_COPY; } with(|a| { a.leave = None; a.m.drag = true; a.open(View::Tray); }); Ok(()) }
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = DROPEFFECT_COPY; } Ok(()) }
+    fn DragEnter(&self, d: Option<&windows::Win32::System::Com::IDataObject>, _: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> { let some = d.map_or(false, |d| !files(d).is_empty()); unsafe { *e = if some { DROPEFFECT_COPY } else { DROPEFFECT_NONE }; } if some { let at = *at; with(|a| { a.leave = None; a.m.drag = true; a.m.x.zone = None; a.open(View::Drop); a.over_zone(at); }); } Ok(()) }
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> { let at = *at; unsafe { *e = if with(|a| { a.over_zone(at); a.m.drag }).unwrap_or(true) { DROPEFFECT_COPY } else { DROPEFFECT_NONE }; } Ok(()) }
     fn DragLeave(&self) -> Result<()> { with(|a| { a.m.drag = false; a.leave = Some(a.m.now + 0.6) }); Ok(()) }
-    fn Drop(&self, d: Option<&windows::Win32::System::Com::IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = DROPEFFECT_COPY; } if let Some(d) = d { let f = files(d); with(|a| { a.m.drag = false; for p in f { a.m.tray.retain(|x| *x != p); a.m.tray.push(p); } a.dirty = true; a.leave = Some(a.m.now + 2.0); }); } Ok(()) }
+    fn Drop(&self, d: Option<&windows::Win32::System::Com::IDataObject>, _: MODIFIERKEYS_FLAGS, at: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = DROPEFFECT_COPY; } if let Some(d) = d { let (f, at) = (files(d), *at); with(|a| { a.over_zone(at); a.m.drag = false; a.dirty = true; let z = a.m.x.zone.take(); if z == Some(1) { a.share(&f); a.opened = None; } else if z == Some(2) { a.remove(&f); } else { for p in f { a.m.tray.retain(|x| *x != p); a.m.tray.push(p); } a.open(View::Tray); a.leave = Some(a.m.now + 2.0); } }); } Ok(()) }
 }
-fn drag(p: &std::path::Path) { unsafe { let r = (|| -> Result<()> { let it: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(p), None)?; let d: windows::Win32::System::Com::IDataObject = it.BindToHandler(None, &BHID_DataObject)?; SHDoDragDrop(None, &d, None, DROPEFFECT_COPY | DROPEFFECT_LINK)?; Ok(()) })(); if let Err(e) = r { log(&format!("drag out: {e}")); } } }
+fn drag(files: &[PathBuf]) { unsafe { let r = (|| -> Result<()> { let ids: Vec<_> = files.iter().filter_map(|p| id_list(p)).collect(); let v: Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST> = ids.iter().map(|p| *p as _).collect(); let got = SHCreateShellItemArrayFromIDLists(&v).and_then(|a| a.BindToHandler::<_, windows::Win32::System::Com::IDataObject>(None, &BHID_DataObject)); for p in &ids { windows::Win32::System::Com::CoTaskMemFree(Some(*p as _)); } SHDoDragDrop(None, &got?, None, DROPEFFECT_COPY | DROPEFFECT_LINK)?; Ok(()) })(); if let Err(e) = r { log(&format!("drag out: {e}")); } } }
+unsafe fn id_list(p: &std::path::Path) -> Option<*mut windows::Win32::UI::Shell::Common::ITEMIDLIST> { let mut id = std::ptr::null_mut(); SHParseDisplayName(&HSTRING::from(p), None, &mut id, 0, None).ok()?; (!id.is_null()).then_some(id) }
 
 pub fn run(o: Opts) -> Result<()> { unsafe {
     let t0 = Instant::now(); let _ = START.set(t0); let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); let _ = OleInitialize(None);
@@ -83,13 +92,14 @@ pub fn run(o: Opts) -> Result<()> { unsafe {
     // no input method on the lock: a Chinese keyboard would keep the letters for itself
     let _ = windows::Win32::UI::Input::Ime::ImmAssociateContext(lockw, windows::Win32::UI::Input::Ime::HIMC::default());
     SetLayeredWindowAttributes(vis, COLORREF(0), 255, LWA_ALPHA)?; SetLayeredWindowAttributes(inp, COLORREF(0), 1, LWA_ALPHA)?; MAIN.store(vis.0 as isize, Relaxed);
-    let g = Gfx::new()?; let style = read_json(&data_dir().join("style.json")).unwrap_or_default(); let geo = geometry(&style);
-    let mut a = App { g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo: o.demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![] };
+    let g = Gfx::new()?; let style = read_json(&data_dir().join("style.json")).unwrap_or_default(); crate::lang::set(&style); let geo = geometry(&style);
+    let mut a = App::new(g, rx, t0, style, geo, (vis, inp, lockw), o.demo);
     a.clock(); let mut sp = SYSTEM_POWER_STATUS::default(); if GetSystemPowerStatus(&mut sp).is_ok() && sp.BatteryLifePercent <= 100 { a.m.battery = Some((sp.BatteryLifePercent, sp.ACLineStatus == 1)); }
-    a.m.weather = online::saved_weather(online::place(&a.style)); a.m.cal_on = online::calendar_on(); crate::needs::load(&mut a.m); a.m.rem_on = a.on("reminders", true); sys::REMIND.store(a.m.rem_on, Relaxed);
+    a.m.weather = online::saved_weather(online::place(&a.style)); a.m.cal_on = online::calendar_on(); crate::needs::load(&mut a.m); a.m.rem_on = a.on("reminders", true); sys::REMIND.store(a.m.rem_on, Relaxed); a.load_tools();
     // the lock comes first; everything else starts after its first frame is on screen
     if (o.logon && a.on("logonLock", false) && a.on("lockScreen", true)) || o.demo.is_some() { a.lock("start"); log(&format!("lock on screen after {} ms", t0.elapsed().as_millis())); }
-    a.place(); a.watchdog(); if a.on("glass", true) && o.bench.is_none() { crate::glass::load(&a.g); }
+    if o.logon { a.hello = Some(if a.locked { f64::INFINITY } else { 1.5 }); }
+    sys::ISLAND.store(a.on("notch", true), Relaxed); a.place(); a.watchdog(); if a.on("glass", true) && o.bench.is_none() { crate::glass::load(&a.g); }
     for id in [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS] { let _ = RegisterPowerSettingNotification(vis, &id, DEVICE_NOTIFY_WINDOW_HANDLE); }
     let _ = WTSRegisterSessionNotification(vis, NOTIFY_FOR_THIS_SESSION); let _ = windows::Win32::System::DataExchange::AddClipboardFormatListener(vis); let _ = RegisterDragDrop(inp, &IDropTarget::from(Drop_));
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS); follow(GetForegroundWindow());
@@ -99,11 +109,11 @@ pub fn run(o: Opts) -> Result<()> { unsafe {
     watch_dir(data_dir(), false, 120, || { if data_dir().join("request.txt").exists() || STYLE.swap(style_time(), Relaxed) != style_time() { send(Ev::Key(Key::Saved)); } }); STYLE.store(style_time(), Relaxed);
     log(&format!("ready after {} ms", t0.elapsed().as_millis()));
     if let Some(k) = std::env::var_os("FAKELOCK_HANG") { if k == "panic" { panic!("test: crash on purpose"); } log("test: hanging on purpose"); loop { std::thread::sleep(Duration::from_secs(60)); } }
-    let mut bench = o.bench.map(|b| Bench { out: b, at: 1.5, step: 0 });
+    let mut bench = o.bench.map(|b| Bench { out: b, at: 2.5, step: 0, rows: String::new() });
     loop {
         let mut msg = MSG::default(); while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() { if msg.message == WM_QUIT { return Ok(()); } let _ = TranslateMessage(&msg); DispatchMessageW(&msg); }
         for (h, m, w, l) in LATE.with(|q| std::mem::take(&mut *q.borrow_mut())) { with(|a| a.message(h, m, w, l)); }
-        let wait = with(|a| { if let Some(b) = &mut bench { b.run(a); } a.turn() }).unwrap_or(0.01); if wait < 0.0 { return Ok(()); }
+        let wait = with(|a| { if let Some(b) = &mut bench { b.run(a); } let w = a.turn(); if a.see.is_some() && w > 0.0 { w.min(1.0 / 60.0) } else { w } }).unwrap_or(0.01); if wait < 0.0 { return Ok(()); }
         if wait > 0.0 { MsgWaitForMultipleObjectsEx(None, (wait * 1000.0).ceil().min(60_000.0) as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
     }
 } }
@@ -123,14 +133,20 @@ fn geometry(st: &serde_json::Value) -> Geo { unsafe {
     let h = match FindWindowW(w!("ShellBarraDeMenus"), None) { Ok(b) if GetWindowRect(b, &mut r).is_ok() && r.bottom - r.top > 10 && r.bottom - r.top < 120 => (r.bottom - r.top) as f32, _ => 32.0 * sc };
     let gap = (h * 0.11).round(); let u = ((h - 2.0 * gap) * st["islandHeight"].as_f64().unwrap_or(100.0) as f32 / 100.0).round(); Geo { mon, u, top: gap + st["islandOffset"].as_f64().unwrap_or(0.0) as f32 * sc }
 } }
-struct Bench { out: String, at: f64, step: usize }
+struct Bench { out: String, at: f64, step: usize, rows: String }
 impl Bench { fn run(&mut self, a: &mut App) {
-    // self-driven open/close, for the frame-time check
-    if a.m.now < self.at { return; } let v = [View::Player, View::Music, View::Agents, View::Music, View::Calendar, View::Music, View::Grid, View::Music]; if self.step == 0 { a.frames.clear(); }
-    if self.step < v.len() { a.i.go(v[self.step], &a.m); a.opened = v[self.step].big().then_some(v[self.step]); a.dirty = true; a.leave = None; self.step += 1; self.at = a.m.now + 0.9; }
-    else { let mut f = a.frames.clone(); f.sort_by(f32::total_cmp); let n = f.len().max(1); let _ = std::fs::write(&self.out, format!("frames {}\nmean {:.2} ms\np50 {:.2}\np99 {:.2}\nmax {:.2}\nover 10.4 ms {}\n", f.len(), f.iter().sum::<f32>() / n as f32, f[n / 2], f[n * 99 / 100], f[n - 1], f.iter().filter(|x| **x > 10.4).count())); unsafe { PostQuitMessage(0); } self.at = 1e9; }
+    // self-driven open/close, for the frame-time check; the second round comes after the Home page was changed and the island was away for a moment
+    if a.m.now < self.at { return; } let v = [View::Home, View::Music, View::Grid, View::Music, View::Stats, View::Music, View::Calendar, View::Music]; let n = v.len() + 1; let (round, k) = (self.step / n, self.step % n);
+    if k == 0 { a.frames.clear(); a.slow.clear(); if round == 1 { if data_dir().join("FakeLock.exe").exists() { a.act(Act::EditHome, 0.0); self.at = a.m.now + 6.0; self.step += 1; return; } let _ = std::fs::write(data_dir().join("style.json"), r#"{"home":["player","stats","notes"]}"#); a.settings(); a.show_island(false); a.full = true; } }
+    if k == 0 && round == 1 && a.full { a.full = false; a.show_island(true); self.at = a.m.now + 0.5; self.step += 1; return; }
+    if round > 1 { let _ = std::fs::write(&self.out, &self.rows); unsafe { PostQuitMessage(0); } self.at = 1e9; return; }
+    if k < v.len() { a.i.go(v[k], &a.m); a.opened = v[k].big().then_some(v[k]); a.dirty = true; a.leave = None; self.step += 1; self.at = a.m.now + 0.9; }
+    else { let mut f = a.frames.clone(); f.sort_by(f32::total_cmp); let n = f.len().max(1); let mut w = a.slow.clone(); w.sort_by(f32::total_cmp); if f.is_empty() { f.push(0.0); w.push(0.0); } self.rows += &format!("round {round}: frames {} mean {:.2} p50 {:.2} p99 {:.2} max {:.2} over 10.4 ms {} | drawing alone p50 {:.2} p99 {:.2} max {:.2}\n", f.len(), f.iter().sum::<f32>() / n as f32, f[n / 2], f[n * 99 / 100], f[n - 1], f.iter().filter(|x| **x > 10.4).count(), w[n / 2], w[n * 99 / 100], w[n - 1]); self.step += 1; }
 } }
 impl App {
+    fn new(g: Gfx, rx: std::sync::mpsc::Receiver<Ev>, t0: Instant, style: serde_json::Value, geo: Geo, (vis, inp, lockw): (HWND, HWND, HWND), demo: Option<f64>) -> App {
+        App { pair: false, asked: String::new(), slow: vec![], keep: None, sending: None, dark: None, look_on: false, hush: 0.0, held: None, no_notes: false, sent_at: None, g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, see: None, see_at: 0.0, shot_at: 0.0, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![], hello: None }
+    }
     fn on(&self, k: &str, d: bool) -> bool { self.style["enabled"].as_bool().unwrap_or(true) && self.style[k].as_bool().unwrap_or(d) }
     fn clock(&mut self) { let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; self.m.clock = Clock { y: t.wYear as i32, mo: t.wMonth as u32, d: t.wDay as u32, h: t.wHour as u32, mi: t.wMinute as u32, s: t.wSecond as u32, wd: (t.wDayOfWeek as u32 + 6) % 7 }; self.m.unix = unix() as i64; }
     /// one pass: events, deadlines, drawing. Returns how long to sleep (0 = draw again now, below 0 = quit)
@@ -142,17 +158,20 @@ impl App {
         let dt = if self.moving { self.last.elapsed().as_secs_f64().min(0.034) } else { 1.0 / 144.0 }; let was = self.moving;
         if self.i.cur == View::TimerSet { let r = &mut self.m.ruler; let on = r.step(dt); let n = r.minute(); if n != r.shown { r.shown = n; crate::sys::tick(); } if on { self.dirty = true; } }
         // an open page is darker over something bright, so its text stays readable
-        if !self.on("glass", true) { self.clear = 0.0 } else if self.i.cur.big() && now >= self.look_at { self.look_at = now + 0.95; if self.blur.is_none() { self.blur = Some(crate::blur::Blur::new(self.vis).map_err(|e| log(&format!("island glass: {e}"))).ok()); }
+        self.look_behind(now);
+        if self.i.cur.glassy() && now >= self.look_at { self.look_at = now + 0.95; if self.blur.is_none() { self.blur = Some(crate::blur::Blur::new(self.vis).map(|b| { log("island glass ready"); b }).map_err(|e| log(&format!("island glass failed: {e}"))).ok()); }
             // without the blur the text behind would shine through, so the page is black
-            if !matches!(self.blur, Some(Some(_))) || !crate::blur::allowed() { self.clear = 0.0; } else { let q = self.i.cur.size(&self.m); let (u, r) = (self.geo.u, self.rect); let (c, y) = ((r.left + r.right) / 2, r.top + (self.geo.top + q.1 * u * 0.6) as i32); let (w, h) = ((q.0 * u / 2.0) as i32 + 6, (q.1 * u * 0.4) as i32); std::thread::spawn(move || send(Ev::Behind(sys::bright(c - w - 24, y, 24, h).max(sys::bright(c + w, y, 24, h))))); } }
-        let tick = if self.locked { self.l.tick(&self.m) } else if self.i.alive(&self.m) { if matches!(self.i.cur, View::Lyrics) { 1.0 / 60.0 } else { 1.0 / 30.0 } } else if matches!(self.i.cur, View::Timer | View::TimerX | View::Rec) || self.i.cur.big() || matches!(self.i.cur, View::Call) { 1.0 - (now.fract()) } else { 60.0 - self.m.clock.s as f64 };
+            if self.see.is_none() && (!matches!(self.blur, Some(Some(_))) || !crate::blur::allowed()) { self.clear = 0.0; } else { let q = self.i.cur.size(&self.m); let (u, r) = (self.geo.u, self.rect); let (c, y) = ((r.left + r.right) / 2, r.top + (self.geo.top + q.1 * u * 0.6) as i32); let (w, h) = ((q.0 * u / 2.0) as i32 + 6, (q.1 * u * 0.4) as i32); std::thread::spawn(move || send(Ev::Behind(sys::bright(c - w - 24, y, 24, h).max(sys::bright(c + w, y, 24, h))))); } }
+        let tick = if self.locked { self.l.tick(&self.m) } else if self.i.alive(&self.m) { if matches!(self.i.cur, View::Lyrics | View::Prompt) { 1.0 / 60.0 } else { 1.0 / 30.0 } } else if matches!(self.i.cur, View::Timer | View::TimerX | View::Rec) || self.i.cur.big() || matches!(self.i.cur, View::Call) { 1.0 - (now.fract()) } else { 60.0 - self.m.clock.s as f64 };
+        // a video under glass: each of its frames is a new page
+        let film = if self.locked { self.lsurf.as_mut().map_or((false, false), |s| s.roll()) } else { (false, false) }; self.dirty |= film.0; let tick = if film.1 { tick.min(self.last.elapsed().as_secs_f64() + 1.0 / 120.0) } else { tick };
         // the resting artwork page: only the picture moves, 12 times a second
         if !was && !self.dirty && self.locked && self.l.under { let (x, go) = self.l.sway(&self.m, self.geo.mon.right as f32); let left = tick - self.last.elapsed().as_secs_f64(); if go && left > 0.001 { if let Some(s) = &self.lsurf { s.slide_under(x); } return self.next(now, left.min(1.0 / 12.0)); } }
         if !was && !self.dirty && self.last.elapsed().as_secs_f64() + 0.001 < tick { return self.next(now, tick - self.last.elapsed().as_secs_f64()); }
-        if let Some((c, _)) = &mut self.stat { c[2] += 1; } self.last = Instant::now(); let mut on = self.i.step(dt, &self.m) | self.tuck.up.step(dt) | self.m.knob.step(dt) | self.m.ear.step(dt) | (self.i.cur == View::TimerSet && self.m.ruler.v != 0.0); if self.i.cur.big() { let d = self.clear - self.m.clear; if d.abs() > 0.004 { self.m.clear += d * (1.0 - (-7.0 * dt as f32).exp()); on = true; } } else { self.m.clear = self.clear; } if self.locked { on |= self.l.step(dt, &self.m); } if let Some(c) = self.m.press { if c.moves(self.m.now) { on = true } else if c.up.is_some() { self.m.press = None } } self.dirty = false; let ft = Instant::now();
+        if let Some((c, _)) = &mut self.stat { c[2] += 1; } self.last = Instant::now(); let quick = if sys::calm() { 10.0 } else { dt }; let mut on = self.i.step(quick, &self.m) | self.tuck.up.step(quick) | self.m.knob.step(dt) | self.m.ear.step(dt) | self.m.x.step(quick, self.i.cur) | (self.i.cur == View::TimerSet && self.m.ruler.v != 0.0); if self.i.cur.big() { let d = self.clear - self.m.clear; if d.abs() > 0.004 { self.m.clear += d * (1.0 - (-7.0 * dt as f32).exp()); on = true; } } else { self.m.clear = self.clear; } if self.locked { on |= self.l.step(dt, &self.m); } if let Some(c) = self.m.press { if c.moves(self.m.now) { on = true } else if c.up.is_some() { self.m.press = None } } if (self.i.cur == View::Clips && self.m.x.roll.v != 0.0 || self.i.cur == View::Tray && self.m.x.shelf.v != 0.0) && self.track { let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); } self.i.hover = self.i.at((p.x - self.rect.left) as f32, (p.y - self.rect.top) as f32).map(|h| h.act); } self.dirty = false; let ft = Instant::now();
         if self.locked { self.draw_lock(); if self.l.unlocking && self.l.out.x <= 0.0 { self.end_lock(); on = true; } } else { self.draw_island(); }
-        if was && on { let f = ft.elapsed().as_secs_f32() * 1000.0; if self.frames.len() < 20_000 { self.frames.push(f.max(dt as f32 * 1000.0)); } }
-        self.moving = on; self.input_rect(); if on { 0.0 } else { self.next(now, tick) }
+        if was && on { let f = ft.elapsed().as_secs_f32() * 1000.0; if self.frames.len() < 20_000 { self.frames.push(f.max(dt as f32 * 1000.0)); self.slow.push(f); } }
+        self.moving = on; self.input_rect(); if on { 0.0 } else { self.next(now, if film.1 { 1.0 / 120.0 } else { tick }) }
     }
     fn tuck(&mut self, v: View, now: f64) {
         if self.locked || self.full { self.tuck.peek = None; if self.tuck.check.map_or(false, |t| now >= t) { self.tuck.check = Some(now + 10.0); } return; }
@@ -168,29 +187,35 @@ impl App {
     }
     /// where the top of the pill is now; the balls beside it go along
     fn top(&self) -> f32 { self.geo.top - self.tuck.up.x as f32 * (self.geo.top + 1.6 * self.geo.u) }
-    fn next(&self, now: f64, tick: f64) -> f64 { let mut t = tick; for d in [self.leave, self.m.code.as_ref().map(|c| c.1), self.m.reminders.iter().find(|r| r.at > self.m.unix).map(|r| now + r.at as f64 - unix() + 0.01), self.relook, self.tuck.check, self.tuck.peek.map(|_| now + 0.05), (self.tuck.under && self.tuck.up.to == 0.0 && self.tuck.out > now).then_some(self.tuck.out), self.m.note.as_ref().map(|n| n.until), self.trim, self.grab, self.goal.as_ref().map(|g| g.2), self.unlocked(), self.quiet, self.demo, self.face.as_ref().map(|f| f.1), self.m.enroll.as_ref().map(|e| e.end.map_or(e.at + 45.0, |x| { let t = x.1 + if x.0 { 2.5 } else { 1.3 }; if self.m.now < t { t } else { t + 0.8 } } + 0.001)), self.m.timer.map(|t| t.0), self.m.call.as_ref().filter(|c| c.phase != Phase::Active).map(|c| c.since + if c.phase == Phase::Ended { 2.2 } else { 45.0 }), self.m.progs.iter().filter(|p| p.done).map(|p| p.at + DONE).reduce(f64::min), self.m.progs.iter().filter(|p| p.done).map(|p| p.at + 0.52).filter(|t| *t > now).reduce(f64::min), self.m.fold, self.m.toast, self.m.glance.filter(|_| self.glancing()).map(|g| g.2 + crate::glance::STAY), self.rest, self.m.timer_done.map(|_| self.chime)].into_iter().flatten() { t = t.min(d - now); } t.max(0.002) }
+    fn next(&self, now: f64, tick: f64) -> f64 { let mut t = tick; for d in [self.leave, self.keep, self.sent_at, self.m.x.wipe.end, (self.m.x.tr.grab > 0.0).then_some(self.m.x.tr.grab), self.m.code.as_ref().map(|c| c.1), self.m.reminders.iter().find(|r| r.at > self.m.unix).map(|r| now + r.at as f64 - unix() + 0.01), self.relook, self.tuck.check, self.tuck.peek.map(|_| now + 0.05), (self.tuck.under && self.tuck.up.to == 0.0 && self.tuck.out > now).then_some(self.tuck.out), self.m.note.as_ref().map(|n| n.until), self.trim, self.grab, self.goal.as_ref().map(|g| g.2), self.unlocked(), self.quiet, self.demo, self.face.as_ref().map(|f| f.1), self.m.enroll.as_ref().map(|e| e.end.map_or(e.at + 45.0, |x| { let t = x.1 + if x.0 { 2.5 } else { 1.3 }; if self.m.now < t { t } else { t + 0.8 } } + 0.001)), self.m.timer.map(|t| t.0), self.m.call.as_ref().filter(|c| c.phase != Phase::Active).map(|c| c.since + if c.phase == Phase::Ended { 2.2 } else { 45.0 }), self.m.progs.iter().filter(|p| p.done).map(|p| p.at + done(p)).reduce(f64::min), self.m.progs.iter().filter(|p| p.done).map(|p| p.at + 0.52).filter(|t| *t > now).reduce(f64::min), self.m.fold, self.m.toast, self.m.glance.filter(|_| self.glancing()).map(|g| g.2 + crate::glance::STAY), self.rest, self.hello, self.m.timer_done.map(|_| self.chime)].into_iter().flatten() { t = t.min(d - now); } t.max(0.002) }
     /// the small facts are on screen, so it is worth to change them
     fn glancing(&self) -> bool { self.i.cur == View::Glance && !self.locked && !self.full && self.tuck.up.to == 0.0 }
     fn deadlines(&mut self, now: f64) {
         if !self.on("glance", true) { if self.m.glance.take().is_some() { self.dirty = true; } } else { let late = self.glancing() && self.m.glance.map_or(false, |g| now >= g.2 + crate::glance::STAY); if self.m.next_glance(late, (now * 1000.0) as usize / 7) { self.dirty = true; } }
         self.needs(now); let due = |x: Option<f64>| x.map_or(false, |t| now >= t);
+        let see = self.opened == Some(View::Stats) || self.opened == Some(View::Home) && self.m.x.home.iter().any(|w| w.0 == crate::tools::W::Stats); if see != self.look_on { self.look_on = see; if see { crate::work::stats(); } else { crate::work::stats_end(); } }
+        if due(self.keep) { self.save_tools(); } if due(self.sent_at) { self.sent_at = None; if !self.m.progs.iter().any(|p| p.id == "qs") { self.m.x.file = None; self.m.x.thumb = None; } } if due(self.m.x.wipe.end) { self.wipe_over(); }
+        // nothing was selected: the page asks for the words
+        if self.m.x.tr.grab > 0.0 && now >= self.m.x.tr.grab { self.m.x.tr.grab = 0.0; self.m.x.tr.from = Default::default(); self.m.x.tr.out.clear(); self.open(View::Trans); self.write_in(); }
         // still playing after the end of the song: the player did not say what comes now, ask it
         if self.m.media.as_ref().map_or(false, |k| k.playing && k.end > 0.0 && k.pos + (now - k.at) * k.rate > k.end + 1.0) && now > self.ask { self.ask = now + 2.0; media::cmd(media::Cmd::Refresh); }
         if due(self.goal.as_ref().map(|g| g.2)) { self.goal = None; self.l.picked = None; self.find_queue(); }
         if due(self.relook) { self.relook = None; if self.locked && !self.l.unlocking && self.face.is_none() && !self.m.ready { self.look(false); } }
         if due(self.grab) { self.grab = None; self.focus_lock(); }
+        // once after Windows started: on the desktop, not over the lock or another message
+        if due(self.hello) { self.hello = if self.locked { Some(f64::INFINITY) } else if let Some(n) = &self.m.note { Some(n.until.max(now) + 0.4) } else { self.note(Note::Hello, Note::Hello.hold()); None }; }
         if self.m.enroll.is_some() { self.leave = None; self.enroll_step(now); }
-        if due(self.leave) { self.leave = None; self.opened = None; } if due(self.m.note.as_ref().map(|n| n.until)) { self.m.note = None; } if due(self.quiet) { self.quiet = None; } if due(self.demo) { self.demo = None; self.start_unlock("demo"); }
+        if due(self.leave) { self.leave = None; self.opened = None; } if due(self.m.note.as_ref().map(|n| n.until)) { self.m.note = None; self.pair = false; } if due(self.quiet) { self.quiet = None; } if due(self.demo) { self.demo = None; self.start_unlock("demo"); }
         if due(self.m.toast) { self.m.toast = None; self.dirty = true; } if due(self.m.fold) { self.m.fold = None; if let Some(k) = self.m.pinned { self.expand(k); } self.dirty = true; }
         // the mouse rests on a pill for a second: it opens
-        if due(self.rest) { self.rest = None; if self.i.over && self.opened.is_none() { if let Some(k) = self.i.cur.live() { self.expand(k); } else if matches!(self.m.note.as_ref().map(|n| &n.n), Some(Note::Light(_))) { self.click_pill(); } } }
+        if due(self.rest) { self.rest = None; if self.i.over && self.opened.is_none() { if let Some(k) = self.i.cur.live() { self.expand(k); } else if matches!(self.m.note.as_ref().map(|n| &n.n), Some(Note::Light(_))) { self.click_pill(); } else if matches!(self.m.note.as_ref().map(|n| &n.n), Some(Note::Toast(..))) { self.m.note = None; self.m.x.draft = Default::default(); self.m.x.sent = None; self.open(View::Msg); } } }
         if self.m.timer_done.is_some() && now >= self.chime { if self.m.timer_done.map_or(false, |t| now - t > 60.0) { self.act(Act::TimerStop, 0.0); } else { sound("timer-alert.wav"); self.chime = now + 2.4; } }
         if due(self.face.as_ref().map(|f| f.1)) { self.face = None; self.l.close_big(now, true); if self.l.say == Say::Face { self.l.say = Say::Hint; self.dirty = true; } if self.locked && !self.l.unlocking { self.m.scan(Scan::Rest); } }
         if due(self.trim) { self.trim = None; unsafe { if let Ok(d) = self.g.d3d.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() { d.Trim(); } let _ = windows::Win32::System::Threading::SetProcessWorkingSetSize(windows::Win32::System::Threading::GetCurrentProcess(), usize::MAX, usize::MAX); } }
         // ran out: it takes the island and rings until it is stopped, at most a minute
-        if self.m.timer.map_or(false, |t| now >= t.0) { self.m.timer = None; self.m.timer_done = Some(now); self.chime = now; self.m.live.retain(|l| l.0 != Live::Timer); self.m.pinned = None; if self.opened == Some(View::TimerSet) { self.opened = None; } self.dirty = true; log("timer: done"); return self.deadlines(now); }
+        if self.m.timer.map_or(false, |t| now >= t.0) { self.m.timer = None; self.m.timer_done = Some(now); self.m.x.rest = !self.m.x.rest; self.chime = now; self.m.live.retain(|l| l.0 != Live::Timer); self.m.pinned = None; if self.opened == Some(View::TimerSet) { self.opened = None; } self.dirty = true; log("timer: done"); return self.deadlines(now); }
         if let Some(c) = &self.m.call { if (c.phase == Phase::Ended && now >= c.since + 2.2) || (c.phase == Phase::Ringing && now >= c.since + 45.0) { self.m.was_call = self.m.call.take(); if self.opened == Some(View::CallCard) { self.opened = None; } } }
-        let n = self.m.progs.len(); self.m.progs.retain(|p| !p.done || now < p.at + DONE); if n != self.m.progs.len() { self.dirty = true; }
+        let n = self.m.progs.len(); if self.m.progs.iter().any(|p| p.done && p.id == "qs" && now >= p.at + done(p)) { self.m.x.file = None; self.m.x.thumb = None; } self.m.progs.retain(|p| !p.done || now < p.at + done(p)); if n != self.m.progs.len() { self.dirty = true; }
         if self.m.progs.is_empty() && self.opened == Some(View::ProgX) || !self.m.timing() && self.opened == Some(View::TimerX) { self.opened = None; self.dirty = true; }
         let mut on = vec![]; if self.m.rec.is_some() { on.push(Live::Rec); } if self.on("agents", true) && self.m.agent().map_or(false, |a| a.work != Work::Done) { on.push(Live::Ai); } if self.on("progress", true) && self.m.prog().is_some() { on.push(Live::Prog); } if self.m.timing() { on.push(Live::Timer); }
         if self.on("media", true) && self.m.media.as_ref().map_or(false, |k| k.playing || now - self.paused_at < 20.0) { on.push(Live::Media); } let was = self.m.order(); self.m.track(&on); if was != self.m.order() { self.dirty = true; if !was.is_empty() && self.i.slide == 0.0 { self.i.slide = 1.0; } }
@@ -199,25 +224,74 @@ impl App {
     fn needs(&mut self, now: f64) {
         if self.m.code.as_ref().map_or(false, |c| now >= c.1) { self.m.code = None; self.dirty = true; }
         // the keyboard goes back to where you were
-        if self.opened != Some(View::Remind) { if let Some(h) = self.back.take() { unsafe { if GetForegroundWindow() == self.inp { let _ = SetForegroundWindow(HWND(h as _)); } } } }
+        if self.opened != Some(View::Remind) && !(self.m.x.typing && matches!(self.opened, Some(View::Msg | View::Trans | View::Notes))) { self.m.x.typing = false; if let Some(h) = self.back.take() { unsafe { if GetForegroundWindow() == self.inp { let _ = SetForegroundWindow(HWND(h as _)); } } } }
         if now - self.look_s < 1.0 { return; } let slept = now - self.look_s > 300.0; self.look_s = now; let t = self.m.local();
         let meet = if !self.on("meetings", true) { None } else { let j = &self.joined; self.m.events.iter().filter(|e| !e.all_day && e.start - crate::needs::MEET <= t && t < e.start + crate::needs::MEET).find_map(|e| Some((e.start, e.link.clone()?)).filter(|x| !j.contains(x))) }; if meet != self.m.meet { self.m.meet = meet; self.dirty = true; }
         if let Some(at) = self.m.reminders.iter().take_while(|r| r.at <= self.m.unix).map(|r| r.at).last().filter(|at| *at > self.rang && !self.locked && !self.full && self.m.rem_on) { self.rang = at; self.dirty = true; sound("timer-alert.wav"); }
-        // five minutes without a key or the mouse are a break
-        if self.locked || slept || crate::needs::idle() > 300.0 { self.work = now; }
-        if now - self.work > 3000.0 && !self.full && self.m.call.is_none() { self.work = now; if self.on("breaks", false) { self.note(Note::Text(0xEC32, GREEN, "Take a break".into(), String::new()), 5.0); } }
+        // breaks; five minutes without a key or the mouse are one
+        let rest = self.locked || slept || crate::needs::idle() > 300.0; let busy = self.full || self.locked || self.m.call.is_some() || self.opened.is_some(); let day = self.m.today(); self.m.x.care.today(day);
+        if self.on("breather", true) { if self.m.x.care.due(now, rest, busy).is_some() && self.on("notch", true) { self.open(View::Pause); self.leave = Some(now + 15.0); } }
     }
     /// the reminder page needs the keyboard, which the island never takes otherwise
-    fn write(&mut self) { unsafe {
-        if self.locked || self.full || !self.m.rem_on || !self.on("notch", true) || self.opened == Some(View::Remind) { return; } let h = GetForegroundWindow(); self.leave = None; self.half = 0; self.input_rect();
-        let _ = SetForegroundWindow(self.inp);
+    fn write(&mut self) { if self.locked || self.full || !self.m.rem_on || !self.on("notch", true) || self.opened == Some(View::Remind) { return; } self.leave = None; if self.take_keys() { self.m.x.typing = false; self.opened = Some(View::Remind); self.dirty = true; } }
+    /// the same for a text field of the page that is open
+    fn write_in(&mut self) { if !self.m.x.typing && self.take_keys() { self.m.x.typing = true; self.leave = None; } self.dirty = true; }
+    fn take_keys(&mut self) -> bool { unsafe {
+        let h = GetForegroundWindow(); self.half = 0; self.input_rect(); let _ = SetForegroundWindow(self.inp);
         // after a click Windows allows it, after a shortcut only with a tap on Alt
         if GetForegroundWindow() != self.inp { keybd_event(0x12, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0); let _ = SetForegroundWindow(self.inp); }
-        let _ = SetFocus(self.inp); if GetForegroundWindow() != self.inp { return log("reminder: Windows did not give the keyboard"); }
-        self.back = Some(h.0 as isize).filter(|_| h != self.inp); self.opened = Some(View::Remind); self.dirty = true;
+        let _ = SetFocus(self.inp); if GetForegroundWindow() != self.inp { log("text field: Windows did not give the keyboard"); return false; }
+        if h != self.inp { self.back = Some(h.0 as isize); } true
     } }
+    /// a letter for a note, a reply or a text to translate
+    fn typed_in(&mut self, c: u16) {
+        self.dirty = true; let v = self.opened; let x = &mut self.m.x; let (e, most) = match v { Some(View::Msg) => (&mut x.draft, 1000), Some(View::Trans) => (&mut x.tr.from, 4500), Some(View::Notes) => (&mut x.notes, 20_000), _ => return };
+        match c {
+            8 => e.back(), 127 => e.back_word(), 27 => { self.opened = None; return; }
+            22 => if let Some(crate::clip::What::Text(t)) = crate::clip::read() { e.put(&if v == Some(View::Msg) { t.replace(['\r', '\n'], " ") } else { t }, most) },
+            13 if v == Some(View::Notes) => e.put("\n", most), 13 => return if v == Some(View::Msg) { self.act(Act::Send, 0.0) } else { self.translate() },
+            0..=31 => {} 0xD800..=0xDBFF => self.half = c, _ => { let u = if (0xDC00..=0xDFFF).contains(&c) { vec![self.half, c] } else { vec![c] }; e.put(&String::from_utf16_lossy(&u), most); }
+        }
+        if v == Some(View::Notes) { self.keep = Some(self.m.now + 1.0); }
+    }
+    fn arrow(&mut self, vk: u16) {
+        self.dirty = true; let v = self.opened; let x = &mut self.m.x; let e = match v { Some(View::Msg) => &mut x.draft, Some(View::Trans) => &mut x.tr.from, Some(View::Notes) => &mut x.notes, _ => return }; let was = e.s.len(); if e.go(vk) { if e.s.len() != was && v == Some(View::Notes) { self.keep = Some(self.m.now + 1.0); } return; }
+        if v == Some(View::Notes) && matches!(vk, 0x26 | 0x28) { self.caret(|_, y, h| (None, y + if vk == 0x26 { -0.5 * h } else { 1.5 * h })); }
+    }
+    /// puts the caret of the note where `to` says; it gets the place of the caret and the height of a line
+    fn caret(&mut self, to: impl FnOnce(f32, f32, f32) -> (Option<f32>, f32)) {
+        let z = View::Notes.base(&self.m); let u = self.geo.u * View::Notes.zoom(&self.m); let e = &mut self.m.x.notes; let Some(l) = self.g.layout(&e.s, Fam::Text, 0.44 * u, 400, (z.0 - 2.0 * EDGE) * u, true) else { return };
+        unsafe { let (mut x, mut y) = (0.0, 0.0); let mut h = windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default(); let n = e.s[..e.at].encode_utf16().count() as u32; if l.HitTestTextPosition(n, false, &mut x, &mut y, &mut h).is_err() { return; } let off = (y + h.height - (z.1 - 2.0 * EDGE - 0.95) * u).max(0.0); let (a, b) = to(x, y, h.height); let b = if a.is_some() { b + if self.m.x.typing { off } else { 0.0 } } else { b };
+            let (mut t, mut i) = (BOOL(0), BOOL(0)); if l.HitTestPoint(a.unwrap_or(x), b.max(0.0), &mut t, &mut i, &mut h).is_ok() { e.from_utf16(h.textPosition + if t.as_bool() { h.length } else { 0 }); } } self.dirty = true;
+    }
+    fn translate(&mut self) { let t = &mut self.m.x.tr; let s: String = t.from.s.trim().chars().take(4500).collect(); if s.is_empty() { return; } t.n += 1; t.busy = true; t.bad = false; t.pick = false; crate::work::translate(s, t.to.clone(), t.n); self.dirty = true; self.moving = true; }
+    /// the drop zone under the file
+    fn over_zone(&mut self, at: POINTL) { let (x, y) = ((at.x - self.rect.left) as f32, (at.y - self.rect.top) as f32); let z = self.i.hits.iter().find(|h| matches!(h.act, Act::Zone(_)) && h.q.has(x, y)).and_then(|h| if let Act::Zone(i) = h.act { Some(i) } else { None }); if z != self.m.x.zone { self.m.x.zone_was = self.m.x.zone; self.m.x.zone_at = self.m.now; self.m.x.zone = z; self.dirty = true; self.moving = true; } }
+    /// the Uninstall page looks at what you dropped or chose. Nothing goes before you press its button
+    fn remove(&mut self, f: &[PathBuf]) {
+        let r = &mut self.m.x.remove; if !r.busy() || r.step == crate::remove::Step::Open { r.n += 1; let [p] = f else { r.item = crate::remove::Item { name: crate::lang::tr("More than one").into(), ..Default::default() }; r.step = crate::remove::Step::No("Drop one app or folder at a time"); return self.open(View::Remove) }; r.step = crate::remove::Step::Looking; r.item = crate::remove::Item { path: p.clone(), name: crate::remove::name(p), ..Default::default() }; let n = r.n; self.icon(p.to_string_lossy().into()); crate::remove::look(p.clone(), n); }
+        self.open(View::Remove); self.leave = Some(self.m.now + 12.0); self.moving = true;
+    }
+    /// hands files to Quick Share; there you choose the device
+    fn share(&mut self, f: &[PathBuf]) { let q = quick_share_exe(); if f.is_empty() || !q.exists() { return; } match std::process::Command::new(q).args(f).spawn() { Ok(_) => { self.sent_at = Some(self.m.now + 180.0); self.m.x.file = f.first().cloned(); self.m.x.thumb = None; crate::work::thumb(f[0].clone()); } Err(e) => log(&format!("Quick Share: {e}")) } }
+    fn load_tools(&mut self) {
+        // a file that is there but cannot be read is put aside, never written over
+        let get = |n: &str| match std::fs::read(data_dir().join(n)) { Ok(b) => String::from_utf8(b).map_err(|_| "not UTF-8".to_string()).map(Some), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e.to_string()) }; let aside = |n: &str, e: &str| { let ok = std::fs::rename(data_dir().join(n), data_dir().join(format!("{n}.bad"))).is_ok(); log(&format!("{n} could not be read ({e}); {}", if ok { "it is now .bad" } else { "it stays as it is" })); ok };
+        let j = match get("tools.json").and_then(|s| s.map_or(Ok(None), |s| serde_json::from_str(&s).map(Some).map_err(|e| e.to_string()))) { Ok(j) => j, Err(e) => { aside("tools.json", &e); None } }; if j.is_none() { self.m.x.care.on[1] = self.on("breaks", false); } self.m.x.load(&j.unwrap_or(serde_json::Value::Null));
+        match get("notes.txt") { Ok(Some(s)) => self.m.x.notes.set(s.trim_start_matches('\u{feff}')), Ok(None) => {} Err(e) => self.no_notes = !aside("notes.txt", &e) } self.m.x.prompt.wpm = self.m.x.prompt.wpm.max(60); self.set_tools();
+    }
+    /// what style.json says about them
+    fn set_tools(&mut self) {
+        crate::drop::glass_off(!self.on("glass", true)); self.m.x.off = ["teleprompter", "keywipe", "translate", "notes", "breather", "ocr", "stats", "reminders", "uninstall"].into_iter().filter(|k| !self.on(k, true)).collect(); sys::TRANSLATE.store(self.m.x.has("translate"), Relaxed); sys::SCAN.store(self.m.x.has("ocr"), Relaxed);
+        let old = self.m.x.zoom; self.m.x.zoom = self.style["pageSize"].as_f64().map_or(crate::tools::PAGE, |n| n as f32 / 100.0).clamp(1.0, 1.7); let room = ((self.geo.mon.right - self.geo.mon.left) as f32 / self.geo.u.max(1.0) - 1.5) / self.m.x.zoom; if self.m.x.icons.is_empty() || old != self.m.x.zoom { if let Ok(c) = self.g.ctx() { self.m.x.icons = crate::tools::icons(&self.g, &c, self.geo.u * self.m.x.zoom); self.m.x.own_cal = data_dir().join("icons/calendar.png").exists(); } } self.m.x.home = crate::tools::home(&self.style, self.m.cal_on, room);
+    }
+    fn save_tools(&mut self) {
+        self.keep = None; let put = |n: &str, s: String| { let (f, t) = (data_dir().join(n), data_dir().join(format!("{n}.tmp"))); if std::fs::write(&t, s).and_then(|_| std::fs::rename(&t, &f)).is_err() { log(&format!("{n} could not be saved")); } };
+        put("tools.json", self.m.x.save().to_string()); if !self.no_notes && (data_dir().join("notes.txt").exists() || !self.m.x.notes.s.is_empty()) { put("notes.txt", self.m.x.notes.s.clone()); }
+    }
+    fn wipe_over(&mut self) { crate::work::wipe_end(); self.m.x.wipe.end = None; if let Some(h) = self.dark.take() { unsafe { let _ = DestroyWindow(h); } } if self.opened == Some(View::Wipe) { self.opened = None; } self.dirty = true; }
     fn typed(&mut self, c: u16) {
-        if self.opened != Some(View::Remind) { return; } self.dirty = true;
+        if self.m.x.typing { return self.typed_in(c); } if self.opened != Some(View::Remind) { return; } self.dirty = true;
         match c {
             8 => { self.m.typed.pop(); } 127 => { let s = self.m.typed.trim_end(); let n = s.rfind(' ').map_or(0, |i| i + 1); self.m.typed.truncate(n); }
             27 => { self.m.typed.clear(); self.opened = None; }
@@ -237,7 +311,7 @@ impl App {
         self.m.order().first().map_or(if self.m.glance.is_some() { View::Glance } else { View::Idle }, |k| match k { Live::Rec => View::Rec, Live::Ai => View::Agent, Live::Prog => View::Prog, Live::Timer => View::Timer, Live::Media => View::Music })
     }
     fn home(&self) -> View { let busy = self.m.agent().map_or(false, |a| a.work != Work::Done); if busy && !self.m.media.as_ref().map_or(false, |k| k.playing) { View::Agents } else { View::Home } }
-    fn open(&mut self, v: View) { if self.locked { return; } if v == View::Remind { return self.write(); } if v == View::Agents { crate::agents::refresh_usage(); } if v == View::Clips { self.small_clips(); } if v == View::Calendar { self.m.day = None; self.m.month = 0; } if let (View::Buds, Some(b)) = (v, &self.m.buds_mode) { crate::buds::battery(&b.0); } self.opened = Some(v); self.dirty = true; }
+    fn open(&mut self, v: View) { if self.locked { return; } if v == View::Remind { return self.write(); } if v == View::Notes { self.opened = Some(v); self.dirty = true; return self.write_in(); } if v == View::Agents { crate::agents::refresh_usage(); } if v == View::Clips { self.small_clips(); self.m.x.sort = 0; self.m.x.roll = crate::spring::Spring::at(0.0); } if matches!(v, View::Tray | View::Home) { for f in self.m.tray.clone() { if v == View::Home { self.icon(f.to_string_lossy().into()); } else if !self.m.files.contains_key(&f) { self.m.files.insert(f.clone(), (None, String::new())); crate::work::file(f); } } if v == View::Tray { self.m.x.shelf = crate::spring::Spring::at(0.0); } } if v == View::Breathe { self.m.x.care.look = None; } if v == View::Calendar { self.m.day = None; self.m.month = 0; } if let (View::Buds, Some(b)) = (v, &self.m.buds_mode) { crate::buds::battery(&b.0); } self.opened = Some(v); self.dirty = true; }
     /// a live activity opens into its page; an agent and a recording have none, they only take the middle
     fn expand(&mut self, k: Live) { match k { Live::Media => { let v = self.home(); self.open(v) } Live::Timer => self.open(View::TimerX), Live::Prog => self.open(View::ProgX), Live::Ai | Live::Rec => {} } }
     /// Face ID setup, in the island
@@ -256,16 +330,21 @@ impl App {
     }
     /// the mode is not known any more: its page goes too
     /// the small pictures of the shelf, made only when the page is there to show them
-    fn small_clips(&mut self) { let Ok(c) = self.g.ctx() else { return }; for k in self.m.clips.iter_mut().filter(|k| k.small.is_none()) { if let crate::clip::What::Picture(d) = &k.what { k.small = crate::clip::bmp(d).and_then(|b| self.g.decode(&c, &b, Some((480, 480))).ok()); } } }
+    fn small_clips(&mut self) { let Ok(c) = self.g.ctx() else { return }; for k in self.m.clips.iter_mut().filter(|k| k.small.is_none()) { if let crate::clip::What::Picture(d) = &k.what { k.small = crate::clip::bmp(d).and_then(|b| self.g.decode(&c, &b, Some((480, 480))).ok()); } }
+        for f in self.m.clips.iter().map(|k| k.exe.clone()).filter(|f| !f.is_empty()).collect::<Vec<_>>() { self.icon(f); } }
+    /// asks once for the picture of a program or a file
+    fn icon(&mut self, f: String) { if !self.m.icons.contains_key(&f) { self.m.icons.insert(f.clone(), None); crate::work::icon(f); } }
     fn no_mode(&mut self) { self.m.buds_mode = None; self.m.ear_held = false; if self.opened == Some(View::Buds) { self.opened = Some(View::Home); } self.moving = true; }
     fn buds_picture(&mut self) { if self.m.buds.is_none() { self.m.buds = self.g.ctx().ok().and_then(|c| self.g.load(&c, &data_dir().join("buds.png"), Some((160, 160))).ok()); } }
     fn note(&mut self, n: Note, s: f64) {
         // the switches of the Settings app
-        let k = match &n { Note::Volume(..) | Note::Brightness(_) | Note::Silent(_) | Note::Mic(_) => "volume", Note::Buds(..) | Note::Hear(..) | Note::Text(0xE702, ..) | Note::MouseLow(_) => "devices", Note::Battery(..) | Note::Mode(_) | Note::Refresh(..) => "battery", Note::Net(..) | Note::Online(_) => "network", Note::Copied(_) => "clipboard", Note::Toast(..) => "notifications", Note::Done(_) => "agents", Note::Text(..) => "notch", _ => "keyboard" };
+        let k = match &n { Note::Volume(..) | Note::Brightness(_) | Note::Silent(_) | Note::Mic(_) => "volume", Note::Buds(..) | Note::Hear(..) | Note::Text(0xE702, ..) | Note::MouseLow(_) => "devices", Note::Battery(..) | Note::Mode(_) | Note::Refresh(..) => "battery", Note::Net(..) | Note::Online(_) => "network", Note::Copied(_) => "clipboard", Note::Toast(..) => "notifications", Note::Done(_) => "agents", Note::Hello => "hello", Note::Text(..) => "notch", _ => "keyboard" };
         if let Note::Buds(n, b, on) = &n { let since = self.m.buds_on.as_ref().filter(|o| o.0 == *n).map_or(self.m.now, |o| o.2); self.m.buds_on = (*on && self.on("devices", true)).then(|| (n.clone(), self.m.buds_power.as_ref().filter(|o| o.0 == *n).and_then(|o| crate::ears::low(&o.1)).or(*b), since)); if *on { self.buds_picture(); } else { self.m.buds_power.take_if(|o| o.0 == *n); if self.m.buds_mode.as_ref().map_or(false, |o| o.0 == *n) { self.no_mode(); } } }
+        // the network always comes up while the hello is written
+        if matches!(n, Note::Net(..) | Note::Online(_)) && self.m.note.as_ref().map_or(false, |o| o.n == Note::Hello) { return; }
         // Quick Share changes the Wi-Fi by itself; its progress matters more
         if matches!(n, Note::Net(..) | Note::Online(_)) && self.m.progs.iter().any(|p| p.id == "qs") { return; }
-        if !self.on("notch", true) || !self.on(k, true) { return; } self.dirty = true; let now = self.m.now;
+        if !self.on("notch", true) || !self.on(k, true) || self.pair { return; } self.dirty = true; let now = self.m.now;
         match &mut self.m.note { Some(o) if o.n.same(&n) => o.update(n, now, s), _ => self.m.note = Some(Shown::new(n, now, s)) }
     }
     fn event(&mut self, e: Ev) {
@@ -273,12 +352,19 @@ impl App {
         match e {
             Ev::Media(x, new) => { let was = self.m.media.as_ref().map_or(false, |k| k.playing); if was && !x.as_ref().map_or(false, |k| k.playing) { self.paused_at = now; }
                 if new { self.m.lines.clear(); if let Some(k) = x.clone() { small_thread("lyrics", move || { let l = crate::lyrics::find(&k.title, &k.artist, &k.album, k.end); send(Ev::Lines(format!("{}|{}", k.title, k.artist), l)); }); } } if x.is_none() { self.m.art = None; self.art = None; self.l.set_art(None); } self.m.media = x;
+                if new && self.m.media.as_ref().map_or(false, |k| k.app.to_lowercase().contains("bitchord")) { crate::connect::song(); }
                 if new { let t = self.m.media.as_ref().map_or(String::new(), |k| k.title.clone()); match self.goal.take() { Some((g, n, _)) if g != t && n > 0 => { self.goal = Some((g, n - 1, now + 10.0)); media::cmd(media::Cmd::Next) } _ => self.find_queue() } } }
             Ev::Video => self.dirty = true,
             Ev::Glass => { self.engine = crate::glass::take(); if self.locked { self.make_glass(self.m.now); } }
             Ev::Queue(t, v) => if self.locked && self.m.media.as_ref().map_or(false, |k| k.title == t) { let c = self.g.ctx().ok(); let old = std::mem::take(&mut self.m.queue);
                 let new: Vec<Next> = v.into_iter().map(|(k, b)| { let art = b.and_then(|b| self.g.decode(c.as_ref()?, &b, Some((128, 128))).ok()).or_else(|| old.iter().find(|o| o.title == k.title && o.artist == k.artist)?.art.clone()); Next { title: k.title, artist: k.artist, art } }).collect(); self.l.set_queue(old, &new); self.m.queue = new; self.moving = true; }
-            Ev::Art(b) => { self.art = b; let Ok(c) = self.g.ctx() else { return }; self.m.old_art = self.m.art.take(); self.m.art = self.art.as_ref().and_then(|b| self.g.cover(&c, b, (256, 256)).ok()); self.m.flip_at = now; self.m.accent = self.m.art.as_ref().map_or(WHITE, |b| accent(&self.g, b)); self.moving = true; if self.locked { self.lock_art(); } }
+            Ev::Art(b) => { self.art = b; self.asked.clear(); let Ok(c) = self.g.ctx() else { return }; self.m.old_art = self.m.art.take(); self.m.art = self.art.as_ref().and_then(|b| self.g.cover(&c, b, (256, 256)).ok()); self.m.flip_at = now; self.m.accent = self.m.art.as_ref().map_or(WHITE, |b| accent(&self.g, b)); self.moving = true; if self.locked { self.lock_art(); }
+                // a thumbnail is a blur on the whole screen: look for the real one, once for each song
+                self.large_art(); }
+            Ev::Cover(key, b) => if self.m.media.as_ref().map_or(false, |k| format!("{}|{}", k.title, k.artist) == key) { let Ok(c) = self.g.ctx() else { return }; if let Ok(a) = self.g.cover(&c, &b, (256, 256)) { self.m.art = Some(a); self.art = Some(b); if self.locked { self.lock_art(); } self.moving = true; } }
+            Ev::Upcoming => { self.find_queue(); self.large_art(); }
+            Ev::Pair(Some(c)) => { self.pair = true; self.m.note = Some(Shown::new(Note::Text(0xE8D6, C::rgb(0xFF375F), format!("{} {}", &c[..3], &c[3..]), crate::lang::tr("Same number in BitChord? Click").into()), now, 85.0)); }
+            Ev::Pair(None) => { if std::mem::take(&mut self.pair) { self.m.note = None; } if crate::connect::paired() { self.note(Note::Text(0xE73E, GREEN, crate::lang::tr("BitChord is connected").into(), String::new()), 3.0); } }
             Ev::Lines(k, l) => if self.m.media.as_ref().map_or(false, |m| format!("{}|{}", m.title, m.artist) == k) { self.m.lines = l; },
             Ev::Agents(mut a) => { let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()); for x in &mut a { x.since = now - (unix - x.since).max(0.0); } let find = |v: &[Agent], id: &str| v.iter().find(|x| x.id == id).map(|x| x.work); for n in &a { let old = find(&self.m.agents, &n.id); if old.is_some() && old != Some(n.work) { match n.work { Work::Done => { self.note(Note::Done(n.id.clone()), 10.0); sound("chime.wav"); } Work::Approval | Work::Input => sound("chime.wav"), _ => {} } } } self.m.agents = a; }
             Ev::Hear(n, h) => {
@@ -300,15 +386,34 @@ impl App {
                 let b = self.m.buds_on.as_ref().filter(|o| o.0 == n).and_then(|o| o.1); self.note(Note::Hear(n, k, b), 3.0);
             }
             Ev::Mouse(b) => { let b = b.filter(|_| self.on("devices", true)); let old = std::mem::replace(&mut self.m.mouse, b.map(|b| b.0)); if let Some((b, c)) = b { if crate::mouse::runs_low(old, b, c) { self.note(Note::MouseLow(b), 3.5); } } }
-            Ev::Clip(w) => if self.on("clipboard", true) { crate::clip::push(&mut self.m.clips, w); if self.opened == Some(View::Clips) { self.small_clips(); } }
+            // our own copies: a picture to read, a text to translate
+            Ev::Clip(crate::clip::What::Picture(d), ..) if now < self.m.x.ocr_wait => { self.m.x.ocr_wait = 0.0; self.m.x.reading = true; self.m.x.ocr.clear(); crate::work::ocr(d); self.open(View::Ocr); }
+            Ev::Clip(crate::clip::What::Text(s), ..) if self.m.x.tr.grab > 0.0 => { self.m.x.tr.grab = 0.0; let old = self.held.take(); self.m.x.tr.from.set(&s.chars().take(4500).collect::<String>()); self.m.x.tr.out.clear(); if let Some(w) = old { self.hush = now + 0.6; crate::clip::put(&w, self.inp, true); } self.open(View::Trans); self.leave = Some(now + 12.0); self.translate(); }
+            Ev::Icon(f, h) => { let b = self.g.ctx().ok().and_then(|c| self.g.from_hbitmap(&c, h).ok()); self.m.icons.insert(f, b); }
+            Ev::File(f, h, s) => { let b = self.g.ctx().ok().filter(|_| h != 0).and_then(|c| self.g.from_hbitmap(&c, h).ok()); if self.m.tray.contains(&f) { self.m.files.insert(f, (b, s)); } }
+            Ev::Chosen(p) => self.remove(&[p]),
+            Ev::Remove(n, step, item) => { use crate::remove::Step::*; if n != self.m.x.remove.n { return; } if let Some(i) = item { self.icon(i.path.to_string_lossy().into()); self.m.x.remove.item = *i; } self.m.x.remove.step = step; self.moving = true; let name = self.m.x.remove.item.name.clone();
+                // the page is closed: a short message instead
+                if self.opened != Some(View::Remove) { let tr = |s: &str| crate::lang::tr(s).to_string(); let ok = C::rgb(0x30D158); let k = match &self.m.x.remove.step { Gone => Some((0xE73E, ok, "Uninstalled")), Moved(_) => Some((0xE73E, ok, "In the Recycle Bin")), Stuck => Some((0xE7BA, ORANGE, "Did not close")), No(_) => Some((0xE7BA, ORANGE, "Not removed")), NoBack(_) => Some((0xE7BA, ORANGE, "Not put back")), _ => None }; if let Some((i, c, s)) = k { self.note(Note::Text(i, c, tr(s), name), 3.0); } } }
+            Ev::Clip(w, exe, name) => if self.on("clipboard", true) { let at = self.m.local(); crate::clip::push(&mut self.m.clips, crate::clip::Clip { exe, name, at, ..w.into() }); if self.opened == Some(View::Clips) { self.small_clips(); } }
             Ev::Hung(h) => { self.m.hung = h.filter(|_| self.on("frozen", true)); self.m.hung_sure = false; if self.opened == Some(View::Hung) { self.opened = None; } self.dirty = true; }
-            Ev::Weather(w) => self.m.weather = Some(w), Ev::Events(v) => { self.m.events = v; self.m.cal_on = true; }
+            Ev::Weather(w) => self.m.weather = Some(w), Ev::Events(v) => { self.m.events = v; if !self.m.cal_on { self.m.cal_on = true; self.set_tools(); self.place(); } }
             Ev::Note(n, s) => { if matches!(&n, Note::Text(_, _, a, _) if a.starts_with("Claude ·")) { return; } if let Note::Net(true, up, _) = &n { self.m.vpn = *up; } self.note(n, s) }
-            Ev::Toast(app, title, text, icon, pic) => { let c = self.g.ctx().ok(); let pic = c.as_ref().filter(|_| pic != 0).and_then(|c| self.g.from_hbitmap(c, pic).ok()); if self.locked || app.is_empty() || app == "Claude" { return; } if let Some(c) = crate::needs::code(&format!("{title}\n{text}")).filter(|_| self.on("codes", true)) { self.m.code = Some((c, now + crate::needs::CODE)); self.dirty = true; return; } self.m.toast_icon = pic.or_else(|| self.g.decode(c.as_ref()?, &icon?, Some((96, 96))).ok());
+            Ev::Toast(app, title, text, icon, pic, back) => { let c = self.g.ctx().ok(); let pic = c.as_ref().filter(|_| pic != 0).and_then(|c| self.g.from_hbitmap(c, pic).ok()); if self.locked || app.is_empty() || app == "Claude" { return; } if let Some(c) = crate::needs::code(&format!("{title}\n{text}")).filter(|_| self.on("codes", true)) { self.m.code = Some((c, now + crate::needs::CODE)); self.dirty = true; return; } self.m.toast_icon = pic.or_else(|| self.g.decode(c.as_ref()?, &icon?, Some((96, 96))).ok());
                 self.m.toast_app = app.clone(); let hues = [0x30D158, 0x0A84FF, 0xFF9F0A, 0xFF375F, 0xBF5AF2, 0x64D2FF]; self.m.toast_c = self.m.toast_icon.as_ref().map_or_else(|| C::rgb(hues[app.bytes().map(|b| b as usize).sum::<usize>() % 6]), |b| accent(&self.g, b)); if self.m.toast_icon.is_some() { self.moving = true; }
-                // something else is on: only its icon, as a ball beside it
-                if self.i.cur.live().is_some() && self.opened.is_none() && self.on("notifications", true) { self.m.toast = Some(now + 3.0); } else { self.note(Note::Toast(app, title, text), 3.0) } }
-            Ev::Behind(b) => { self.clear = 0.56 - 0.16 * b; self.dirty = true; }
+                if !self.on("notifications", true) { return; }
+                // you are answering the one before: only the icon, or your words would go to somebody else
+                if self.opened == Some(View::Msg) { self.m.toast = Some(now + 3.0); return; }
+                let face = back.face.as_ref().filter(|f| std::fs::metadata(f).map_or(false, |m| m.len() < 8 << 20)).and_then(|f| std::fs::read(f).ok()).and_then(|b| self.g.cover(c.as_ref()?, &b, (128, 128)).ok());
+                self.m.x.msg = Some(crate::tools::Msg { app: app.clone(), title: title.clone(), text: text.clone(), back, icon: self.m.toast_icon.clone(), face, at: now }); if self.i.over { self.rest = Some(now + 0.6); }
+                self.note(Note::Toast(app, title, text), 5.0) }
+            Ev::Sent(ok) => { let s = self.sending.take(); self.m.x.sent = Some((now, ok)); self.m.x.typing = false; self.leave = Some(now + 1.6); log(if ok { "notification: reply sent" } else { "notification: reply not sent" }); if ok { self.m.x.draft = Default::default(); } else if let Some(s) = s { self.hush = now + 0.6; crate::clip::put(&crate::clip::What::Text(s), self.inp, false); if let Some(k) = &self.m.x.msg { crate::work::open_from(k.back.clone()); } } }
+            Ev::Stats(n) => { let b = self.m.battery.map_or(0.0, |b| b.0 as f32); let pc = |x: (f64, f64)| if x.1 > 0.0 { (100.0 * x.0 / x.1) as f32 } else { 0.0 }; let s = &mut self.m.x.stats; for (i, v) in [n.cpu, pc(n.ram), n.gpu, pc(n.disk), (n.net.0 + n.net.1) as f32, b].into_iter().enumerate() { s[i].push(v); } (s[1].used, s[1].total) = n.ram; (s[3].used, s[3].total) = n.disk; (s[4].down, s[4].up) = n.net; }
+            Ev::Translated(n, a) => { let t = &mut self.m.x.tr; if n == t.n { t.busy = false; match a { Some((s, src, _)) => { t.out = s; t.src = src; } None => { t.bad = true; t.out.clear(); } } } }
+            Ev::Read(s) => { self.m.x.reading = false; self.m.x.ocr = s; }
+            Ev::Script(s) => { self.m.x.prompt.text = s; self.m.x.prompt.pos = 0.0; self.m.x.prompt.run = None; self.keep = Some(now); self.open(View::Prompt); }
+            Ev::Thumb(b) => self.m.x.thumb = self.g.ctx().ok().and_then(|c| self.g.from_hbitmap(&c, b).ok()),
+            Ev::Behind(b) => { self.clear = if self.m.behind.is_some() { 0.95 - 0.2 * b } else { 0.54 - 0.24 * b }; self.dirty = true; }
             Ev::Mute(m, v) => { let mine = self.locked && self.l.grab == Some(Grab::Volume); if !mine { self.l.volume = v; } // our own slider answers late
                 let was = self.muted.replace(m); if was.is_some_and(|w| w != m) { self.note(Note::Silent(m), 3.0) } else if self.m.seek.is_none() && !mine { self.note(Note::Volume(v, m), 3.0); } }
             Ev::Privacy { cam, mic, screen, place, call } => { self.m.cam = cam; self.m.mic = mic; let c = if cam { Some(C::rgb(0x30D158)) } else if mic { Some(C::rgb(0xFF9F0A)) } else if screen { Some(C::rgb(0xFF453A)) } else if place { Some(C::rgb(0x0A84FF)) } else { None }; if c != self.m.private.map(|p| p.0) { self.m.private = c.map(|c| (c, now)); } self.call_state(call); }
@@ -317,9 +422,11 @@ impl App {
             Ev::Call(i) => if let Some(c) = &mut self.m.call { if let Some(w) = i.who { c.who = w; } c.muted = i.muted; c.can_mute = true; c.can_end = true; },
             Ev::Record => if self.rec.is_none() { self.record() },
             Ev::Prog(mut p) => { p.at = now; p.from = self.m.progs.iter().find(|x| x.id == p.id).and_then(|x| x.shown(now)).unwrap_or(0.0); let ex = self.m.progs.iter().position(|x| x.id == p.id); match ex { Some(i) => self.m.progs[i] = p, None => self.m.progs.push(p) } }
-            Ev::ProgGone(id) => self.m.progs.retain(|p| p.id != id),
+            Ev::ProgGone(id) => { if id == "qs" { self.m.x.file = None; self.m.x.thumb = None; } self.m.progs.retain(|p| p.id != id) }
             Ev::Key(Key::Lock) => if self.on("lockScreen", true) { self.lock("Win+L") } else { self.real_lock() }, Ev::Key(Key::Record) => self.record(),
             Ev::Key(Key::Remind) => self.write(),
+            Ev::Key(Key::Translate) => if !self.locked && !self.full && self.on("notch", true) { self.m.x.tr.win = unsafe { GetForegroundWindow().0 as isize }; self.held = crate::clip::read(); self.m.x.tr.grab = now + 0.9; crate::work::copy_key(); },
+            Ev::Key(Key::Scan) => if !self.locked && self.on("notch", true) { self.act(Act::Scan, 0.0) },
             Ev::Key(Key::Saved) => { self.settings(); }
             Ev::Key(Key::Usage) => { let v = if self.opened == Some(View::Agents) { None } else { Some(View::Agents) }; match v { Some(v) => { self.open(v); self.leave = Some(now + 6.0) } None => self.opened = None } }
             Ev::Face(_) if !self.locked || self.l.unlocking => {}
@@ -336,11 +443,11 @@ impl App {
     }
     /// request.txt from the Settings app, or a changed style.json. False = neither (it was the key)
     fn settings(&mut self) -> bool {
-        let f = data_dir().join("request.txt"); if let Ok(t) = std::fs::read_to_string(&f) { let _ = std::fs::remove_file(&f); match self.request(t.trim()) { Some(a) => match a.as_str() { "lock" => self.lock("settings"), "timerSet" => if self.opened == Some(View::TimerSet) { self.opened = None } else { self.ruler(); self.leave = Some(self.m.now + 8.0) }, "faceSetup" if self.on("notch", true) => self.enroll(), "faceSetup" => { let _ = hidden(std::process::Command::new(data_dir().join("FaceHelper.exe")).arg(data_dir()).arg(&auth::camera(&self.style)).arg("setup")).spawn(); } "faceTest" => self.lock("face test"), "faceReset" => { let _ = std::fs::remove_file(data_dir().join("face.dat")); } a => if let Some(s) = a.strip_prefix("timer ").and_then(|s| s.parse().ok()) { self.act(Act::TimerSet(s), 0.0) } }, None => log("settings request rejected") } return true; }
-        let s = read_json(&data_dir().join("style.json")).unwrap_or_default(); if s != self.style && s.is_object() { if online::place(&s) != online::place(&self.style) { self.m.weather = None; online::ask_again(); } self.style = s; if !self.on("clipboard", true) { self.m.clips.retain(|c| c.pin); } self.m.rem_on = self.on("reminders", true); sys::REMIND.store(self.m.rem_on, Relaxed); if !self.on("codes", true) { self.m.code = None; } if !self.on("frozen", true) { self.m.hung = None; } self.m.cal_on = online::calendar_on(); if !self.m.cal_on { self.m.events.clear(); } online::calendar_again(); self.geo = geometry(&self.style); self.place(); return true; } false
+        let f = data_dir().join("request.txt"); if let Ok(t) = std::fs::read_to_string(&f) { let _ = std::fs::remove_file(&f); match self.request(t.trim()) { Some(a) => match a.as_str() { "lock" => self.lock("settings"), "editHome" => self.act(Act::EditHome, 0.0), "bitchord" => { log("BitChord: pairing is open for 5 minutes"); crate::connect::start(true) } "timerSet" => if self.opened == Some(View::TimerSet) { self.opened = None } else { self.ruler(); self.leave = Some(self.m.now + 8.0) }, "faceSetup" if self.on("notch", true) => self.enroll(), "faceSetup" => { let _ = hidden(std::process::Command::new(data_dir().join("FaceHelper.exe")).arg(data_dir()).arg(&auth::camera(&self.style)).arg("setup")).spawn(); } "faceTest" => self.lock("face test"), "faceReset" => { let _ = std::fs::remove_file(data_dir().join("face.dat")); } a => if let Some(s) = a.strip_prefix("timer ").and_then(|s| s.parse().ok()) { self.act(Act::TimerSet(s), 0.0) } }, None => log("settings request rejected") } return true; }
+        let s = read_json(&data_dir().join("style.json")).unwrap_or_default(); if s != self.style && s.is_object() { if online::place(&s) != online::place(&self.style) { self.m.weather = None; online::ask_again(); } let wall = ["wallpaper", "wallpaperFilm"].iter().any(|k| s[*k] != self.style[*k]); self.style = s; if wall { self.wall_ahead(); } crate::lang::set(&self.style); if !self.on("clipboard", true) { self.m.clips.retain(|c| c.pin); } self.m.rem_on = self.on("reminders", true); sys::REMIND.store(self.m.rem_on, Relaxed); if !self.on("codes", true) { self.m.code = None; } if !self.on("frozen", true) { self.m.hung = None; } self.m.cal_on = online::calendar_on(); if !self.m.cal_on { self.m.events.clear(); } online::calendar_again(); sys::ISLAND.store(self.on("notch", true), Relaxed); self.geo = geometry(&self.style); self.set_tools(); self.place(); return true; } false
     }
-    fn ruler(&mut self) { let n = self.m.ruler.minute() as f64; self.m.ruler = Ruler { p: n, to: n, shown: n as i32, ..Default::default() }; self.open(View::TimerSet) }
-    fn request(&mut self, t: &str) -> Option<String> { let ok = |a: &str| matches!(a, "faceSetup" | "faceTest" | "faceReset" | "lock" | "timerSet") || a.strip_prefix("timer ").map_or(false, |n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())); if !auth::has_password() { return ok(t).then(|| t.to_string()); } let now = self.m.now; self.nonces.retain(|_, x| now - *x < 300.0); let a = auth::signed(t)?; if !ok(&a.0) || self.nonces.insert(a.1, now).is_some() { return None; } Some(a.0) }
+    fn ruler(&mut self) { let n = self.m.x.len[self.m.x.rest as usize] as f64; self.m.ruler = Ruler { p: n, to: n, shown: n as i32, ..Default::default() }; self.open(View::TimerSet) }
+    fn request(&mut self, t: &str) -> Option<String> { let ok = |a: &str| matches!(a, "faceSetup" | "faceTest" | "faceReset" | "lock" | "timerSet" | "editHome" | "bitchord") || a.strip_prefix("timer ").map_or(false, |n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())); if !auth::has_password() { return ok(t).then(|| t.to_string()); } let now = self.m.now; self.nonces.retain(|_, x| now - *x < 300.0); let a = auth::signed(t)?; if !ok(&a.0) || self.nonces.insert(a.1, now).is_some() { return None; } Some(a.0) }
     /// microphone use by Discord or WhatsApp = a running call
     fn call_state(&mut self, app: Option<String>) {
         let now = self.m.now; match (&mut self.m.call, app) {
@@ -356,17 +463,27 @@ impl App {
     }
 
     // ---- island window ----
-    fn place(&mut self) { unsafe { let (u, m) = (self.geo.u, self.geo.mon); let w = (19.0 * u).ceil() as i32; let h = (self.geo.top + if self.m.enroll.is_some() { 15.4 } else { 10.4 } * u).ceil() as i32; let r = RECT { left: (m.left + m.right - w) / 2, top: m.top, right: (m.left + m.right + w) / 2, bottom: m.top + h }; if r != self.rect { self.isurf = None; self.rect = r; } let _ = SetWindowPos(self.vis, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE); self.dirty = true; } }
-    fn show_island(&mut self, on: bool) { unsafe { let on = on && self.on("notch", true); let _ = ShowWindow(self.vis, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); let _ = ShowWindow(self.inp, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); if !on { self.isurf = None; } else { let _ = SetWindowPos(self.vis, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); let _ = SetWindowPos(self.inp, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } self.dirty = true; } }
+    fn place(&mut self) { unsafe { let (u, m) = (self.geo.u, self.geo.mon); let (w, h) = crate::island::room(&self.m); let (w, h) = (((w * u).ceil() as i32).min(m.right - m.left), (self.geo.top + h * u).ceil() as i32); let r = RECT { left: (m.left + m.right - w) / 2, top: m.top, right: (m.left + m.right + w) / 2, bottom: m.top + h }; if r != self.rect { self.isurf = None; self.rect = r; } let _ = SetWindowPos(self.vis, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE); self.dirty = true; } }
+    fn show_island(&mut self, on: bool) { unsafe { let on = on && self.on("notch", true); let _ = ShowWindow(self.vis, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); let _ = ShowWindow(self.inp, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); if !on { self.see = None; self.m.behind = None; self.isurf = None; self.away(); } else { let _ = SetWindowPos(self.vis, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); let _ = SetWindowPos(self.inp, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } self.dirty = true; } }
+    /// Windows does not say that the mouse left a window that is hidden: without this the island waits for it for ever
+    fn away(&mut self) { self.track = false; self.down = None; self.rest = None; self.leave = None; self.i.set_over(false); self.i.hover = None; self.i.held = false; self.m.ear_held = false; self.m.x.held = None; self.m.seek = None; self.m.press = None; self.m.ruler.drag = None; self.m.drag = false; self.m.x.zone = None; self.wheel = 0.0; if self.opened.is_some() && self.opened != Some(View::Enroll) && self.m.x.wipe.end.is_none() { self.opened = None; } self.blur = None; self.last = Instant::now(); }
+    /// a picture of the desktop while a page is open, for its glass. Any error means the plain blur for a while
+    fn look_behind(&mut self, now: f64) {
+        let want = self.i.cur.glassy() && !self.locked && !self.full && self.on("glass", true) && self.on("bend", true) && self.m.rec.is_none() && crate::blur::allowed(); // in our own recording the island is there, with the plain blur
+        if self.see.is_some() && now >= self.shot_at { self.shot_at = now + 0.2; if crate::behind::takes_pictures(&unsafe { sys::exe_of(GetForegroundWindow()) }) { crate::behind::show(1500); } }
+        if !want || self.see.as_ref().map_or(false, |s| s.rect != self.rect) { if self.see.take().is_some() | self.m.behind.take().is_some() { self.dirty = true; self.look_at = 0.0; } if !want { return; } }
+        if self.see.is_none() { if now < self.see_at { return; } match crate::behind::Behind::new(&self.g, self.vis, self.rect) { Ok(s) => self.see = Some(s), Err(e) => { log(&format!("the desktop cannot be read: {e}")); self.see_at = now + 10.0; return; } } }
+        match self.see.as_mut().map(|s| (s.look(), s.bmp.clone())) { Some((Ok(true), b)) => { if self.m.behind.is_none() { self.look_at = 0.0; } self.m.behind = Some(b); self.dirty = true; } Some((Err(e), _)) => { log(&format!("the desktop is gone: {e}")); self.see = None; self.m.behind = None; self.see_at = now + 1.0; self.dirty = true; } _ => {} }
+    }
     fn draw_island(&mut self) {
         let r = self.rect; let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32); if self.isurf.is_none() { self.isurf = Surface::new(&self.g, self.vis, w, h).map_err(|e| log(&format!("island surface: {e}"))).ok(); } let Some(s) = &self.isurf else { return };
         let top = self.top(); let (i, m, u) = (&mut self.i, &self.m, self.geo.u); if let Err(e) = s.frame(&self.g, |p| i.draw(p, m, w as f32 / 2.0, top, u)) { self.lost(e); }
         if let Some(Some(b)) = &mut self.blur { for (n, (q, rad, a)) in self.i.glass.into_iter().enumerate() { b.set(n, q, rad, a); } }
     }
     /// driver update or GPU switch: make everything again
-    fn lost(&mut self, e: Error) { log(&format!("graphics device lost: {e}")); self.isurf = None; self.lsurf = None; self.glass = None; self.engine = None; if let Ok(g) = Gfx::new() { self.g = g; if self.on("glass", true) { crate::glass::load(&self.g); } self.m.old_art = None; self.m.art = None; self.l.wall = None; self.l.blur = None; self.l.art = None; self.l.old = None; self.l.avatar = None; for c in &mut self.m.clips { c.small = None; } if let Some(b) = self.art.clone() { self.event(Ev::Art(Some(b))); } if self.locked { self.lock_images(); } } self.dirty = true; }
+    fn lost(&mut self, e: Error) { log(&format!("graphics device lost: {e}")); self.see = None; self.m.behind = None; self.isurf = None; self.lsurf = None; self.glass = None; self.engine = None; if let Ok(g) = Gfx::new() { self.g = g; if self.on("glass", true) { crate::glass::load(&self.g); } self.m.old_art = None; self.m.art = None; self.m.x.icons.clear(); self.set_tools(); self.l.wall = None; self.l.blur = None; self.l.art = None; self.l.old = None; self.l.film = None; self.l.avatar = None; for c in &mut self.m.clips { c.small = None; } self.m.icons.clear(); self.m.files.clear(); if self.opened == Some(View::Clips) { self.small_clips(); } if self.opened == Some(View::Tray) { self.open(View::Tray); } if let Some(b) = self.art.clone() { self.event(Ev::Art(Some(b))); } if self.locked { self.lock_images(); } } self.dirty = true; }
     fn input_rect(&mut self) { unsafe {
-        if self.locked || self.full { return; } let u = self.geo.u; let q = self.i.rect((self.rect.right - self.rect.left) as f32 / 2.0, self.top(), u); let mut b = q.y + q.h; let (mut x, mut w) = (q.x, q.w); if self.i.cur.tabs() { b += 1.5 * u; let k = 4.4 * u; if w < k { x -= (k - w) / 2.0; w = k; } }
+        if self.locked || self.full { return; } let u = self.geo.u; let q = self.i.rect((self.rect.right - self.rect.left) as f32 / 2.0, self.top(), u); let mut b = q.y + q.h; let (mut x, mut w) = (q.x, q.w); if self.i.cur.tabs() { let z = crate::island::bar_zoom(&self.m); b += 1.5 * u * z; let k = 5.4 * u * z; if w < k { x -= (k - w) / 2.0; w = k; } }
         let c = q.x + q.w / 2.0; let (l, k) = self.i.reach(); let (l, k) = ((c - l * u).min(x), (c + k * u).max(x + w)); x = l; w = k - l;
         let n = RECT { left: self.rect.left + x as i32, top: self.rect.top, right: self.rect.left + (x + w) as i32, bottom: self.rect.top + b as i32 }; // away: only the top 2 lines feel the mouse, and not while it is there: a click on a tab goes through
         let n = if self.tuck.up.to == 1.0 { let c = (self.rect.left + self.rect.right) / 2; let k = (u * 2.5) as i32; RECT { left: c - k, right: c + k, top: if self.tuck.peek.is_some() { self.rect.top - 9 } else { self.rect.top }, bottom: if self.tuck.peek.is_some() { self.rect.top - 7 } else { self.rect.top + 2 } } } else { n }; let mut o = RECT::default(); let _ = GetWindowRect(self.inp, &mut o); if o != n { let _ = SetWindowPos(self.inp, HWND_TOPMOST, n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOACTIVATE); }
@@ -374,13 +491,17 @@ impl App {
     fn check_full(&mut self) { unsafe {
         let h = GetForegroundWindow(); let mut r = RECT::default(); let m = self.geo.mon; let (mut c, _) = ([0u16; 64], 0); let n = GetClassNameW(h, &mut c); let c = String::from_utf16_lossy(&c[..n as usize]);
         let f = !h.0.is_null() && GetWindowRect(h, &mut r).is_ok() && r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom && !matches!(c.as_str(), "Progman" | "WorkerW") && !c.starts_with("Shell") && !c.starts_with("FakeLock") && IsWindowVisible(h).as_bool() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0 && !sys::is_desktop(&sys::exe_of(h));
-        if f != self.full { self.full = f; log(if f { "fullscreen app: island paused" } else { "island back" }); if !self.locked { self.show_island(!f); } if f { self.trim = Some(self.m.now + 1.0); } }
+        if f != self.full { self.full = f; log(if f { "fullscreen app: island paused" } else { "island back" }); if !self.locked { self.show_island(!f); } if f { self.trim = Some(self.m.now + 20.0); } }
     } }
 
     // ---- lock ----
-    fn wallpaper(&self) -> Option<PathBuf> { let own = data_dir().join("wallpaper.jpg"); let film = data_dir().join("wallpaper.mp4"); if film.exists() { if let Some(f) = crate::video::still(&film) { return Some(f); } } if own.exists() { return Some(own); } let mut b = [0u16; 512]; unsafe { let _ = SystemParametersInfoW(SPI_GETDESKWALLPAPER, 512, Some(b.as_mut_ptr() as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); } let p = PathBuf::from(String::from_utf16_lossy(&b[..b.iter().position(|x| *x == 0).unwrap_or(0)])); if p.is_file() { return Some(p); } let t = PathBuf::from(std::env::var("APPDATA").ok()?).join("Microsoft\\Windows\\Themes\\TranscodedWallpaper"); t.exists().then_some(t) }
+    /// The picture or video chosen in Settings, where it lies ("wallpaperFilm": its copy with 60 pictures a second). Without one (or when its drive is gone) a copy that an older Settings made here
+    fn picked(&self) -> Option<PathBuf> { ["wallpaperFilm", "wallpaper"].into_iter().filter_map(|k| self.style[k].as_str().map(PathBuf::from)).chain(["wallpaper.mp4", "wallpaper.jpg"].map(|n| data_dir().join(n))).find(|p| p.is_file()) }
+    fn wallpaper(&self) -> Option<PathBuf> { match self.picked() { Some(p) if !crate::video::playable(&p) => return Some(p), Some(p) => if let Some(f) = crate::video::still(&p) { return Some(f); }, None => {} } let mut b = [0u16; 512]; unsafe { let _ = SystemParametersInfoW(SPI_GETDESKWALLPAPER, 512, Some(b.as_mut_ptr() as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); } let p = PathBuf::from(String::from_utf16_lossy(&b[..b.iter().position(|x| *x == 0).unwrap_or(0)])); if p.is_file() { return Some(p); } let t = PathBuf::from(std::env::var("APPDATA").ok()?).join("Microsoft\\Windows\\Themes\\TranscodedWallpaper"); t.exists().then_some(t) }
     /// The screen-sized copy on disk. Its name carries the wallpaper's path, date and size, so an old picture is never used.
     fn wall_file(&self) -> Option<(PathBuf, PathBuf, String)> { let p = self.wallpaper()?; let m = std::fs::metadata(&p).ok()?; let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis(); let s = format!("{}|{t}|{}|{}x{}", p.display(), m.len(), self.geo.mon.right, self.geo.mon.bottom); Some((p, data_dir().join("cache"), s)) }
+    /// another wallpaper: its copy is made now, so the next lock does not wait for it
+    fn wall_ahead(&mut self) { if !self.locked && self.wall_file().map_or(false, |f| f.2 != self.wall_stamp) { self.lock_images(); self.l.wall = None; self.l.blur = None; self.trim = Some(self.m.now + 1.0); } }
     fn lock_images(&mut self) {
         let Ok(c) = self.g.ctx() else { return }; let (w, h) = (self.geo.mon.right as u32, self.geo.mon.bottom as u32); let Some((src, dir, stamp)) = self.wall_file() else { return };
         if self.l.wall.is_none() || self.wall_stamp != stamp {
@@ -390,8 +511,8 @@ impl App {
         }
         if self.l.avatar.is_none() { self.l.avatar = self.g.load(&c, &data_dir().join("avatar.jpg"), Some((160, 160))).ok(); }
         self.l.name = std::fs::read_to_string(data_dir().join("name.txt")).ok().map(|s| s.trim_start_matches('\u{feff}').trim().to_string()).filter(|s| !s.is_empty()).or_else(|| std::env::var("USERNAME").ok()).unwrap_or_default();
-        self.l.font = (match self.style["font"].as_str() { Some("Display") => Fam::Display, Some("Serif") => Fam::Serif, Some("Mono") => Fam::Mono, _ => Fam::Round }, match self.style["weight"].as_str().unwrap_or("SemiBold").to_lowercase().as_str() { "bold" => 700, "medium" => 500, "regular" => 400, "light" => 300, "thin" => 200, _ => 600 });
-        self.l.color = match self.style["color"].as_str() { Some("White") => Some(0xFFFFFF), Some("Pink") => Some(0xFF7AB8), Some("Orange") => Some(0xFFA24D), Some("Yellow") => Some(0xFFD95A), Some("Green") => Some(0x63E68C), Some("Blue") => Some(0x64BCFF), Some("Purple") => Some(0xBC94FF), _ => None }.map(C::rgb); self.l.flat = self.style["color"] == "Glass"; self.l.boxed = match self.style["box"].as_str() { Some("Clear") => Boxed::Clear, Some("Dark") => Boxed::Dark, Some("Frosted") => Boxed::Frosted, _ => Boxed::Glass };
+        self.l.font = (match self.style["font"].as_str() { Some("Display") => Fam::Display, Some("Serif") => Fam::Serif, Some("Slab") => Fam::Slab, Some("Rail") => Fam::Display, Some("Mono") => Fam::Mono, _ => Fam::Round }, match self.style["weight"].as_str().unwrap_or("SemiBold").to_lowercase().as_str() { "heavy" => 800, "bold" => 700, "medium" => 500, "regular" => 400, "light" => 300, "thin" => 200, _ => 600 });
+        self.l.color = match self.style["color"].as_str() { Some("White") => Some(0xFFFFFF), Some("Pink") => Some(0xFF7AB8), Some("Orange") => Some(0xFFA24D), Some("Yellow") => Some(0xFFD95A), Some("Green") => Some(0x63E68C), Some("Blue") => Some(0x64BCFF), Some("Purple") => Some(0xBC94FF), _ => None }.map(C::rgb); self.l.shape = match self.style["font"].as_str() { Some("Stencil") => crate::digits::Shape::Stencil, Some("Rail") => crate::digits::Shape::Rail, _ => crate::digits::Shape::Plain }; self.l.clock = self.style["clock"].as_bool().unwrap_or(true); self.l.boxed = match self.style["box"].as_str() { Some("Clear") => Boxed::Clear, Some("Dark") => Boxed::Dark, Some("Frosted") => Boxed::Frosted, _ => Boxed::Glass };
     }
     fn lock_art(&mut self) { let (w, h) = (self.geo.mon.right as u32, self.geo.mon.bottom as u32); let b = self.g.ctx().ok().and_then(|c| self.g.cover(&c, self.art.as_ref()?, (h, h)).ok()).and_then(|a| artwork(&self.g, &a, w, h).ok()); self.l.set_art(b); }
     fn lock(&mut self, why: &str) { unsafe {
@@ -406,13 +527,15 @@ impl App {
         // never lock with a window that cannot draw
         if self.lsurf.is_none() { self.locked = false; sys::LOCKED.store(false, Relaxed); COVER.store(false, Relaxed); return; }
         if self.glass.is_none() { self.make_glass(self.m.now - 1.0); } self.l.step(0.0, &self.m); self.draw_lock(); let _ = ShowWindow(self.lockw, SW_SHOW); self.show_island(false); self.cover_others();
-        let film = data_dir().join("wallpaper.mp4"); if self.on("liveWallpaper", true) && film.exists() { if let Some(s) = &mut self.lsurf { s.play(&film, (m.right as u32, m.bottom as u32)); } }
+        self.play_film();
         keybd_event(0x12, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0); let _ = SetForegroundWindow(self.lockw); let _ = SetFocus(self.lockw); self.dirty = true; sys::release_win(); log(&format!("locked ({why}) in {} ms", t.elapsed().as_millis()));
         self.l.face = auth::Face::enrolled(); self.then_music = false; self.goal = None; self.find_queue(); if self.relook.is_none() { self.look(false); } self.grab = Some(self.m.now + 0.2);
     } }
     /// the lock window must have the keyboard, or no password can be typed: asks again until it has
     fn focus_lock(&mut self) { unsafe { if !self.locked || self.l.unlocking || (GetForegroundWindow() == self.lockw && GetFocus() == self.lockw) { return; } keybd_event(0x12, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0); let _ = SetForegroundWindow(self.lockw); let _ = SetFocus(self.lockw); self.grab = Some(self.m.now + 0.4); } }
     /// what plays next, only while the lock shows it
+    /// looks for a large cover if the player gave only a small one, once for each song, and once more when BitChord has told its list: that has the address of the cover
+    fn large_art(&mut self) { if let (Some(k), Some(b)) = (&self.m.media, &self.art) { let Ok(c) = self.g.ctx() else { return }; let n = self.g.decode(&c, b, None).map_or(0, |b| unsafe { b.GetPixelSize().height }); let key = format!("{}|{}|{}", k.title, k.artist, crate::connect::cover_of(&k.title).is_some()); if n < crate::covers::SMALL && self.asked != key { self.asked = key; crate::covers::find(k.title.clone(), k.artist.clone(), k.end); } } }
     fn find_queue(&mut self) { if self.locked { if let Some(k) = &self.m.media { crate::queue::look(&k.app, &k.title); } } }
     /// brings the music app to the front, or starts it
     fn open_music(&self) { let Some(k) = &self.m.media else { return }; match sys::player_window(&k.app, &k.title) { Some(h) => unsafe { let h = HWND(h as _); let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW }); let _ = SetForegroundWindow(h); } None => open(&format!("shell:AppsFolder\\{}", k.app)) } }
@@ -427,16 +550,23 @@ impl App {
         for r in v { if let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP | WS_VISIBLE | WINDOW_STYLE(4), r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, None, None) { self.blanks.push(h); } }
     } }
     /// `since`: when it starts to cover the black cards
-    fn make_glass(&mut self, since: f64) { let Some(e) = &self.engine else { return }; match crate::glass::Glass::new(&self.g, e, self.geo.mon.right as u32, self.geo.mon.bottom as u32) { Ok(x) => { self.glass = Some((x.on(&self.g, self.l.wall.as_ref()), since)); self.dirty = true; } Err(e) => { log(&format!("glass off: {e}")); self.engine = None; } } }
+    fn make_glass(&mut self, since: f64) { if !self.on("glass", true) { return; } let Some(e) = &self.engine else { return }; match crate::glass::Glass::new(&self.g, e, self.geo.mon.right as u32, self.geo.mon.bottom as u32) { Ok(x) => { self.glass = Some((x.on(&self.g, self.l.wall.as_ref()), since)); self.dirty = true; } Err(e) => { log(&format!("glass off: {e}")); self.engine = None; } } }
+    /// on the charger the glass bends the video itself, which costs a third of a core. On battery the video plays below the page for free, and the cards are frosted
+    fn play_film(&mut self) {
+        let want = self.glass.is_some() && self.m.battery.map_or(true, |b| b.1); if self.lsurf.as_ref().map_or(true, |s| s.film == Some(want)) { return; } let live = self.on("liveWallpaper", true); let film = self.picked().filter(|p| crate::video::playable(p)); let Some(s) = self.lsurf.as_mut().filter(|s| s.film != Some(want)) else { return }; s.film = Some(want);
+        if let Some(f) = film.filter(|_| live) { s.play(&self.g, &f, (self.geo.mon.right as u32, self.geo.mon.bottom as u32), want); }
+    }
     fn draw_lock(&mut self) {
         // another resolution: new glass
         if self.glass.as_ref().map_or(false, |x| x.0.size != (self.geo.mon.right as u32, self.geo.mon.bottom as u32)) { self.glass = None; self.make_glass(self.m.now - 1.0); }
         if self.glass.is_some() && self.broken.map_or(false, |t| self.m.now > t) { self.broken = None; if let Some(x) = &self.glass { x.0.break_it(); } }
+        // charger in or out, or the glass came or went
+        if !self.l.unlocking && self.lsurf.as_ref().map_or(false, |s| s.film.is_some()) { self.play_film(); }
         let Some(s) = &mut self.lsurf else { return }; let (l, i, m, geo) = (&mut self.l, &mut self.i, &self.m, &self.geo); let (w, h) = (geo.mon.right as f32, geo.mon.bottom as f32);
         // while the artwork page rests, the graphics card moves the picture and nothing has to be drawn for it
-        l.live = s.video(l.out.x as f32, l.settled()); let live = l.live; l.still = m.battery.map_or(false, |b| !b.1); l.under = if l.settled() { let d = l.sway(m, w).0; let a = l.art.clone().unwrap(); let up = s.put_under(&self.g, &a, ((1.545 * w) as u32, (1.03 * h) as u32, -0.015 * h), d).unwrap_or(false); if !up { self.dirty = true; } up } else { s.cover_under(); false }; 
+        l.live = s.video(l.out.x as f32, l.settled()); let live = l.live; l.film = s.film_frame(); l.still = m.battery.map_or(false, |b| !b.1); l.under = if l.settled() { let d = l.sway(m, w).0; let a = l.art.clone().unwrap(); let up = s.put_under(&self.g, &a, ((1.545 * w) as u32, (1.03 * h) as u32, -0.015 * h), d).unwrap_or(false); if !up { self.dirty = true; } up } else { s.cover_under(); false }; 
         let mut page = |p: &Pen| { l.draw(p, m, w, h); l.draw_big(p, m, w / 2.0, geo.top, geo.u); i.draw(p, m, w / 2.0, geo.top, geo.u); l.back(m, w, h) };
-        // no glass over a video: it could only show the first frame
+        // no glass over a video below the page: it could only show the first frame
         let e = match &mut self.glass { Some((x, t)) if !live => { x.sheet.a = ((m.now - *t) / 0.3).clamp(0.0, 1.0) as f32; if x.sheet.a < 1.0 { self.dirty = true; } s.frame_glass(&self.g, x, &mut page) } _ => s.frame(&self.g, |p| { page(p); }).map(|_| true) };
         match e { Ok(true) => {} Ok(false) => { self.glass = None; self.engine = None; self.dirty = true; } Err(e) => self.lost(e) }
     }
@@ -446,7 +576,7 @@ impl App {
         // the island window shows the same island before the lock window goes, so it never blinks
         // a slider still in your hand must not keep the mouse
         if self.l.grab.take().is_some() { self.l.seek = None; unsafe { let _ = ReleaseCapture(); } }
-        self.locked = false; self.m.ready = false; self.m.scan(Scan::Open); self.full = false; self.show_island(true); self.place(); if self.on("notch", true) { self.draw_island(); } unsafe { let _ = ShowWindow(self.lockw, SW_HIDE); } sys::LOCKED.store(false, Relaxed); COVER.store(false, Relaxed);
+        self.locked = false; if self.hello.is_some() { self.hello = Some(self.m.now + 1.0); } self.m.ready = false; self.m.scan(Scan::Open); self.full = false; self.show_island(true); self.place(); if self.on("notch", true) { self.draw_island(); } unsafe { let _ = ShowWindow(self.lockw, SW_HIDE); } sys::LOCKED.store(false, Relaxed); COVER.store(false, Relaxed);
         if let Some((x, _)) = self.glass.take() { log(&format!("glass drawn {} times", x.drawn)); } self.lsurf = None; self.l.art = None; self.l.old = None; self.l.wall = None; self.l.blur = None; self.l.reset(); self.m.queue.clear(); self.m.asks.clear(); self.review = false; self.check_full(); self.trim = Some(self.m.now + 1.5); if std::mem::take(&mut self.then_music) { self.open_music(); } }
     /// if this thread ever hangs while locked, the process ends, and the fake lock with it
     fn watchdog(&self) { let h = self.vis.0 as isize; small_thread("watchdog", move || { let mut bad = 0; loop { std::thread::sleep(Duration::from_secs(2)); // a PC that signs in slowly can stop us for many seconds. In the first minute nothing would start the app again, so the lock stays
@@ -462,17 +592,21 @@ impl App {
     fn message(&mut self, h: HWND, msg: u32, w: WPARAM, l: LPARAM) {
         self.m.now = self.t0.elapsed().as_secs_f64(); let now = self.m.now;
         match msg {
-            WM_CLIPBOARDUPDATE => if now > 3.0 && !self.locked && self.on("clipboard", true) { self.copied() },
-            WM_SETTINGCHANGE | WM_DISPLAYCHANGE => { let was = (self.geo.mon, self.geo.u); self.geo = geometry(&self.style); if msg == WM_DISPLAYCHANGE || was.1 != self.geo.u { self.place(); } if self.locked && was.0 != self.geo.mon { self.lsurf = None; let m = self.geo.mon; unsafe { let _ = SetWindowPos(self.lockw, HWND_TOPMOST, 0, 0, m.right, m.bottom, SWP_NOACTIVATE); } self.lsurf = Surface::new(&self.g, self.lockw, m.right as u32, m.bottom as u32).ok(); self.lock_images(); self.cover_others(); } else if !self.locked && self.wall_file().map_or(false, |f| f.2 != self.wall_stamp) { self.lock_images(); self.l.wall = None; self.l.blur = None; self.trim = Some(now + 1.0); } self.dirty = true; }
+            WM_CLIPBOARDUPDATE => if now > 3.0 && !self.locked { if self.m.x.tr.grab > 0.0 || now < self.m.x.ocr_wait && unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(8).is_ok() } { crate::clip::fetch(String::new()) } else if now >= self.hush && self.on("clipboard", true) { self.copied() } },
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE => { let was = (self.geo.mon, self.geo.u); self.geo = geometry(&self.style); if msg == WM_DISPLAYCHANGE || was.1 != self.geo.u { self.place(); } if self.locked && was.0 != self.geo.mon { self.lsurf = None; let m = self.geo.mon; unsafe { let _ = SetWindowPos(self.lockw, HWND_TOPMOST, 0, 0, m.right, m.bottom, SWP_NOACTIVATE); } self.lsurf = Surface::new(&self.g, self.lockw, m.right as u32, m.bottom as u32).ok(); self.lock_images(); self.cover_others(); } else { self.wall_ahead(); } self.dirty = true; }
             WM_POWERBROADCAST => if w.0 as u32 == PBT_APMRESUMEAUTOMATIC { log("wake from sleep"); if self.on("lockScreen", true) { self.lock("wake"); } },
             WM_WTSSESSION_CHANGE => if w.0 as u32 == WTS_SESSION_UNLOCK { self.real_done(); self.check_full(); self.show_island(!self.full && !self.locked); },
-            WM_ENDSESSION => if w.0 != 0 { self.stop_rec(true); self.real_done(); },
+            WM_ENDSESSION => if w.0 != 0 { self.stop_rec(true); self.save_tools(); self.real_done(); },
             _ if h == self.lockw => self.lock_input(msg, w, l),
-            WM_CHAR if h == self.inp => self.typed(w.0 as u16),
+            WM_CHAR if h == self.inp => self.typed(w.0 as u16), WM_KEYDOWN if h == self.inp && self.m.x.typing => self.arrow(w.0 as u16),
             // you clicked somewhere else
-            WM_ACTIVATE if h == self.inp => if w.0 & 0xffff == 0 && self.opened == Some(View::Remind) { self.back = None; self.opened = None; self.dirty = true; },
+            WM_ACTIVATE if h == self.inp => if w.0 & 0xffff == 0 && (self.opened == Some(View::Remind) || self.m.x.typing) { self.m.x.typing = false; self.back = None; self.opened = None; self.dirty = true; },
             WM_MOUSEWHEEL if h == self.inp => {
                 let d = (w.0 >> 16) as i16; if self.i.cur == View::TimerSet { let r = &mut self.m.ruler; r.go(r.to - (d as f64 / 120.0).round()); self.moving = true; return; }
+                if self.i.cur == View::Prompt { self.m.x.prompt.seek(d as f64 / -40.0, now); self.dirty = true; return; } if self.i.cur == View::Notes { return self.arrow(if d > 0 { 0x26 } else { 0x28 }); }
+                // the wheel over the cards of the clipboard: the next card
+                if self.i.cur == View::Clips && (self.i.hover.and_then(clip_of).is_some() || matches!(self.i.hover, Some(Act::ClipRoll(_)))) && clip_most(&self.m) > 0.0 { if turn(d, now, &mut self.wheel) { let to = (self.m.x.roll.to - d.signum() as f64).clamp(0.0, clip_most(&self.m)); self.m.x.roll.go(to, crate::spring::GROW); self.moving = true; } return; }
+                if self.i.cur == View::Tray && matches!(self.i.hover, Some(Act::TrayItem(_) | Act::TrayOff(_) | Act::TrayRoll(_))) && shelf_most(&self.m) > 0.0 { if turn(d, now, &mut self.wheel) { let to = (self.m.x.shelf.to - d.signum() as f64).clamp(0.0, shelf_most(&self.m)); self.m.x.shelf.go(to, crate::spring::GROW); self.moving = true; } return; }
                 // the wheel over an open page: the next tab
                 if self.i.cur.tabs() { let n = tab_of(self.i.cur) as i32 + if d < 0 { 1 } else { -1 }; if turn(d, now, &mut self.wheel) && (0..self.i.n as i32).contains(&n) { self.i.tab.let_go(n as f64); self.moving = true; self.act(Act::Tab(TABS[n as usize]), 0.0); } return; }
                 // the wheel over a pill: the next activity takes the middle
@@ -482,29 +616,30 @@ impl App {
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSELEAVE if h == self.inp => {
                 let mut o = RECT::default(); unsafe { let _ = GetWindowRect(self.inp, &mut o); } let (x, y) = lp(l); let (x, y) = (x + (o.left - self.rect.left) as f32, y + (o.top - self.rect.top) as f32); let u = self.geo.u;
                 let pill = self.i.rect((self.rect.right - self.rect.left) as f32 / 2.0, self.top(), u); let inside = (x >= pill.x && x < pill.x + pill.w) || self.i.cur.tabs();
-                let holds = self.i.held || self.m.ear_held || self.m.seek.is_some();
+                let holds = self.i.held || self.m.ear_held || self.m.seek.is_some() || self.m.x.held.is_some();
                 // the button went up somewhere we could not see
                 let msg = if msg == WM_MOUSEMOVE && w.0 & 1 == 0 && holds { WM_LBUTTONUP } else { msg };
                 // a slider keeps the mouse until the button is up; outside the window the page then closes as usual
                 if msg == WM_LBUTTONUP && holds { unsafe { let _ = ReleaseCapture(); let mut o = RECT::default(); let _ = GetClientRect(self.inp, &mut o); let q = lp(l); if q.0 < 0.0 || q.1 < 0.0 || q.0 >= o.right as f32 || q.1 >= o.bottom as f32 { let _ = PostMessageW(self.inp, WM_MOUSELEAVE, WPARAM(0), LPARAM(0)); } } }
                 match msg {
                     WM_MOUSELEAVE if holds => self.track = false,
-                    WM_MOUSELEAVE => { self.track = false; self.i.set_over(false); self.i.hover = None; self.down = None; self.rest = None; self.m.let_go(); if self.m.seek.take().is_some() { self.m.knob.let_go(0.0); } if std::mem::take(&mut self.i.held) { self.i.tab.let_go(tab_of(self.i.cur) as f64); } if std::mem::take(&mut self.m.ear_held) { let k = self.m.buds_mode.as_ref().map_or(0.0, |b| crate::ears::slot(&b.0, b.1)); self.m.ear.let_go(k); } self.let_go(now); if self.opened.is_some() && self.opened != Some(View::Remind) { self.leave = Some(now + if self.opened == Some(View::Qr) { 20.0 } else { 0.45 }); } self.moving = true; }
+                    WM_MOUSELEAVE => { self.track = false; self.i.set_over(false); self.i.hover = None; self.down = None; self.rest = None; self.m.let_go(); if self.m.seek.take().is_some() { self.m.knob.let_go(0.0); } if std::mem::take(&mut self.i.held) { self.i.tab.let_go(tab_of(self.i.cur) as f64); } if std::mem::take(&mut self.m.ear_held) { let k = self.m.buds_mode.as_ref().map_or(0.0, |b| crate::ears::slot(&b.0, b.1)); self.m.ear.let_go(k); } self.let_go(now); if self.opened.is_some() && self.opened != Some(View::Remind) && !self.m.x.typing && !(self.opened == Some(View::Prompt) && self.m.x.prompt.run.is_some()) && self.m.x.wipe.end.is_none() { self.leave = Some(now + if self.opened == Some(View::Qr) { 20.0 } else { 0.45 }); } self.moving = true; }
                     _ if self.tuck.up.to == 1.0 => { if self.tuck.peek.is_none() && msg != WM_MOUSELEAVE { self.tuck.peek = Some(now + 0.3); self.dirty = true; } self.track = false; }
                     WM_MOUSEMOVE => {
-                        if !self.track { self.track = true; unsafe { let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: 24, dwFlags: TME_LEAVE, hwndTrack: self.inp, dwHoverTime: 0 }); } } if inside != self.i.over { self.i.set_over(inside); self.rest = inside.then_some(now + 1.0); self.moving = true; }
-                        if self.i.held { let t = self.i.tab_at(x, u) as f64; if (t - self.i.tab.pos.to).abs() > 0.12 { self.i.tab.drag(t); } self.moving = true; }
+                        if !self.track { self.track = true; unsafe { let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: 24, dwFlags: TME_LEAVE, hwndTrack: self.inp, dwHoverTime: 0 }); } } if inside != self.i.over { self.i.set_over(inside); self.rest = inside.then_some(now + if matches!(self.m.note.as_ref().map(|n| &n.n), Some(Note::Toast(..))) { 0.2 } else { 1.0 }); self.moving = true; }
+                        if self.i.held { let t = self.i.tab_at(x) as f64; if (t - self.i.tab.pos.to).abs() > 0.12 { self.i.tab.drag(t); } self.moving = true; }
+                        if let Some(s) = self.m.x.held { if let Some(t) = self.seg_at(s, x) { let k = &mut self.m.x.segs[s as usize]; if (t - k.pos.to).abs() > 0.03 { k.drag(t); } } self.moving = true; }
                         if self.m.ear_held { if let Some(t) = self.ear_at(x) { if (t - self.m.ear.pos.to).abs() > 0.03 { self.m.ear.drag(t); } } self.moving = true; }
                         self.leave = None; let hv = self.i.at(x, y).map(|h| h.act); if hv != self.i.hover { self.i.hover = hv; self.dirty = true; }
-                        if let Some((x0, p0)) = self.m.ruler.drag { let r = &mut self.m.ruler; r.p = p0 - (x as f64 - x0) / (crate::live::RULER * u / 32.0) as f64; r.path.retain(|k| now - k.0 < 0.1); r.path.push((now, r.p)); self.dirty = true; return; }
+                        if let Some((x0, p0)) = self.m.ruler.drag { let z = View::TimerSet.zoom(&self.m); let r = &mut self.m.ruler; r.p = p0 - (x as f64 - x0) / (crate::live::RULER * u * z / 32.0) as f64; r.path.retain(|k| now - k.0 < 0.1); r.path.push((now, r.p)); self.dirty = true; return; }
                         if let (Some(_), Some(h)) = (self.m.seek, self.i.hits.iter().find(|h| matches!(h.act, Act::Seek(_) | Act::KbLight(_)))) { let t = ((x - h.q.x) / h.q.w).clamp(0.0, 1.0); let live = matches!(h.act, Act::KbLight(_)); self.m.seek = Some(t); self.dirty = true; if live { self.act(Act::KbLight(t), 0.0); } }
                     }
-                    WM_LBUTTONDOWN => { self.down = Some((x, y)); self.m.press = Some(Press::new(x, y, now)); self.dirty = true; if self.i.cur.tabs() && self.i.bar.has(x, y) { let t = self.i.tab_at(x, u).round() as f64; self.i.held = true; self.i.tab.press(); self.i.tab.drag(t); self.moving = true; } if let Some(h) = self.i.at(x, y) { let t = (x - h.q.x) / h.q.w; if matches!(h.act, Act::Seek(_) | Act::KbLight(_)) { self.m.knob = crate::drop::Knob::at(t as f64); self.m.knob.press(); self.moving = true; } match h.act { Act::Seek(_) => self.m.seek = Some(t), Act::KbLight(_) => { self.m.seek = Some(t); self.act(Act::KbLight(t), 0.0) } Act::Ear(_) => { self.m.ear_held = true; self.m.ear.press(); if let Some(t) = self.ear_at(x) { self.m.ear.drag(t); } self.moving = true; } Act::Ruler => { let r = &mut self.m.ruler; r.v = 0.0; r.drag = Some((x as f64, r.p)); r.path = vec![(now, r.p)]; } _ => {} } } if self.i.held || self.m.ear_held || self.m.seek.is_some() { unsafe { SetCapture(self.inp); } } }
+                    WM_LBUTTONDOWN => { self.down = Some((x, y)); self.m.press = Some(Press::new(x, y, now)); self.dirty = true; if self.i.cur.tabs() && self.i.bar.has(x, y) { let t = self.i.tab_at(x).round() as f64; self.i.held = true; self.i.tab.press(); self.i.tab.drag(t); self.moving = true; } if let Some(h) = self.i.at(x, y) { let t = (x - h.q.x) / h.q.w; if matches!(h.act, Act::Seek(_) | Act::KbLight(_)) { self.m.knob = crate::drop::Knob::at(t as f64); self.m.knob.press(); self.moving = true; } match h.act { Act::Seek(_) => self.m.seek = Some(t), Act::KbLight(_) => { self.m.seek = Some(t); self.act(Act::KbLight(t), 0.0) } Act::Ear(_) => { self.m.ear_held = true; self.m.ear.press(); if let Some(t) = self.ear_at(x) { self.m.ear.drag(t); } self.moving = true; } Act::Pick(s, i) => { self.m.x.held = Some(s); let k = &mut self.m.x.segs[s as usize]; k.press(); k.drag(i as f64); self.moving = true; } Act::Ruler => { let r = &mut self.m.ruler; r.v = 0.0; r.drag = Some((x as f64, r.p)); r.path = vec![(now, r.p)]; } _ => {} } } if self.i.held || self.m.ear_held || self.m.seek.is_some() || self.m.x.held.is_some() { unsafe { SetCapture(self.inp); } } }
                     // right button: an agent shows its page, everything else the timer
                     WM_RBUTTONUP => if inside && !self.locked { if self.i.cur == View::Agent { self.open(View::Agents) } else if self.i.cur == View::Need { self.put_away() } else if self.i.cur == View::CallCard { if let Some(c) = &mut self.m.call { c.quiet = true; } self.opened = None; self.dirty = true; } else { self.act(Act::Tab(View::TimerSet), 0.0) } },
                     _ => {
-                        self.m.let_go(); if self.down.take().is_none() { return; } if self.m.ruler.drag.is_some() { self.let_go(now); return; } if std::mem::take(&mut self.i.held) { let n = self.i.tab_at(x, u).round(); self.i.tab.let_go(n as f64); self.moving = true; self.act(Act::Tab(TABS[n as usize]), 0.0); return; } if std::mem::take(&mut self.m.ear_held) { let n = self.ear_at(x).unwrap_or(self.m.ear.pos.to).round(); self.m.ear.let_go(n); self.moving = true; self.act(Act::Ear(n as f32), 0.0); return; } if let Some(t) = self.m.seek.take() { self.m.knob.let_go(0.0); self.moving = true; if self.i.cur != View::Keys { self.act(Act::Seek(t), 0.0); } return; }
-                        match self.i.at(x, y).map(|h| h.act) { Some(a) => self.act(a, 0.0), None if self.i.cur == View::Enroll => if self.m.enroll_end().is_none() { self.opened = None; }, None => if inside && !self.i.cur.big() && !self.i.cur.page() { self.click_pill() } }
+                        self.m.let_go(); if self.down.take().is_none() { return; } if self.m.ruler.drag.is_some() { self.let_go(now); return; } if std::mem::take(&mut self.i.held) { let n = self.i.tab_at(x).round(); self.i.tab.let_go(n as f64); self.moving = true; self.act(Act::Tab(TABS[n as usize]), 0.0); return; } if let Some(s) = self.m.x.held.take() { let k = self.m.x.segs[s as usize].pos.to; let n = self.seg_at(s, x).unwrap_or(k).round(); self.m.x.segs[s as usize].let_go(n); self.moving = true; self.act(Act::Pick(s, n as usize), 0.0); return; } if std::mem::take(&mut self.m.ear_held) { let n = self.ear_at(x).unwrap_or(self.m.ear.pos.to).round(); self.m.ear.let_go(n); self.moving = true; self.act(Act::Ear(n as f32), 0.0); return; } if let Some(t) = self.m.seek.take() { self.m.knob.let_go(0.0); self.moving = true; if self.i.cur != View::Keys { self.act(Act::Seek(t), 0.0); } return; }
+                        match self.i.at(x, y).map(|h| (h.act, h.q)) { Some((Act::Field, q)) if self.opened == Some(View::Notes) => { self.write_in(); self.caret(|_, _, _| (Some(x - q.x), y - q.y)); } Some((a, _)) => self.act(a, 0.0), None if self.i.cur == View::Enroll => if self.m.enroll_end().is_none() { self.opened = None; }, None => if inside && !self.i.cur.big() && !self.i.cur.page() { self.click_pill() } }
                     }
                 }
             }
@@ -514,10 +649,19 @@ impl App {
     /// the ruler runs on with the speed of the hand and lands on a whole minute
     fn let_go(&mut self, now: f64) { let r = &mut self.m.ruler; if r.drag.take().is_none() { return; } r.path.retain(|k| now - k.0 < 0.1); r.v = match (r.path.first(), r.path.last()) { (Some(a), Some(b)) if b.0 - a.0 > 0.005 => (b.1 - a.1) / (b.0 - a.0), _ => 0.0 }; r.go(r.p + r.v * 0.2); self.moving = true; }
     /// a tray file grabbed with the mouse can be dragged out
-    fn drag_out(&mut self) -> Option<PathBuf> { let (x, y) = self.down?; let Act::TrayItem(i) = self.i.at(x, y)?.act else { return None }; let mut p = POINT { x: x as i32 + self.rect.left, y: y as i32 + self.rect.top }; let f = self.m.tray.iter().rev().nth(i).cloned()?; unsafe { let _ = GetCursorPos(&mut p); if DragDetect(self.inp, p).as_bool() { self.down = None; Some(f) } else { self.act(Act::TrayItem(i), 0.0); self.down = None; None } } }
+/// what you drag off the shelf: all chosen files if this is one of them, else only this one
+    fn drag_out(&mut self) -> Option<Vec<PathBuf>> { let (x, y) = self.down?; let act = self.i.at(x, y)?.act; let (Act::TrayItem(i) | Act::TrayOpen(i)) = act else { return None }; let mut p = POINT { x: x as i32 + self.rect.left, y: y as i32 + self.rect.top }; let f = self.m.tray.iter().rev().nth(i).cloned()?; unsafe { let _ = GetCursorPos(&mut p); if DragDetect(self.inp, p).as_bool() { self.down = None; Some(if self.m.x.picked.contains(&f) { self.m.x.picked.clone() } else { vec![f] }) } else { self.act(act, 0.0); self.down = None; None } } }
+    /// the files the buttons of the shelf work on
+    fn chosen(&self) -> Vec<PathBuf> { if self.m.x.picked.is_empty() { self.m.tray.clone() } else { self.m.x.picked.clone() } }
+    fn take_off(&mut self, f: &[PathBuf]) { self.m.tray.retain(|x| !f.contains(x)); self.m.x.picked.retain(|x| !f.contains(x)); for x in f { self.m.files.remove(x); } let most = shelf_most(&self.m); if self.m.x.shelf.to > most { self.m.x.shelf.go(most, crate::spring::GROW); } self.moving = true; }
     /// files, a picture from a screenshot tool, or text
     fn copied(&mut self) { use windows::Win32::System::DataExchange::*; let has = |f: u32| unsafe { IsClipboardFormatAvailable(f).is_ok() }; let k = if has(15) { Copied::File } else if has(2) || has(8) {
-        let who = unsafe { GetClipboardOwner().map(sys::exe_of).unwrap_or_default() }.to_lowercase(); if ["wacosscreenshot", "screenclipping", "snippingtool", "sharex", "greenshot", "explorer"].iter().any(|k| who.contains(k)) { Copied::Screenshot } else { Copied::Text } } else if has(13) || has(1) { Copied::Text } else { return }; if k != Copied::File { crate::clip::fetch(); } self.note(Note::Copied(k), 3.0) }
+        let who = unsafe { GetClipboardOwner().map(sys::exe_of).unwrap_or_default() }.to_lowercase(); if ["wacosscreenshot", "screenclipping", "snippingtool", "sharex", "greenshot", "explorer"].iter().any(|k| who.contains(k)) { Copied::Screenshot } else { Copied::Text } } else if has(13) || has(1) { Copied::Text } else { return }; if k != Copied::File { let of = |h| Some(sys::path_of(h)).filter(|s| !s.is_empty()); crate::clip::fetch(unsafe { GetClipboardOwner().ok().and_then(of).or_else(|| of(GetForegroundWindow())) }.unwrap_or_default()); } self.note(Note::Copied(k), 3.0) }
+    /// the place on a set of choices under `x`: 0 is the first one, 0.5 between it and the next
+    fn seg_at(&self, s: Seg, x: f32) -> Option<f64> {
+        let mut c: Vec<(usize, f32)> = self.i.hits.iter().filter_map(|h| match h.act { Act::Pick(t, i) if t == s => Some((i, h.q.cx())), _ => None }).collect(); c.sort_by_key(|c| c.0); c.dedup_by_key(|c| c.0); let n = c.len(); if n < 2 { return None; }
+        let i = c.iter().skip(1).take(n - 2).filter(|c| x > c.1).count(); let (a, b) = (c[i].1, c[i + 1].1); Some((i as f64 + ((x - a) / (b - a)) as f64).clamp(0.0, n as f64 - 1.0))
+    }
     /// the place on the mode slider under `x`: 0 to 3
     fn ear_at(&self, x: f32) -> Option<f64> { let h = self.i.hits.iter().find(|h| matches!(h.act, Act::Ear(_)))?; let n = crate::ears::order(&self.m.buds_mode.as_ref()?.0).len() as f32; Some((((x - h.q.x) / h.q.w * n - 0.5) as f64).clamp(0.0, n as f64 - 1.0)) }
     /// the right button on what waits: a code or a meeting is not wanted
@@ -529,6 +673,9 @@ impl App {
     fn click_pill(&mut self) {
         if self.pick() == View::Need { return self.need(); }
         let note = if self.pick() == View::Note { self.m.note.take().map(|n| n.n) } else { None };
+        if self.pair && matches!(note, Some(Note::Text(0xE8D6, ..))) { self.pair = false; crate::connect::answer(true); log("BitChord: the number was accepted"); return; }
+        if let Some(Note::Toast(..)) = &note { return self.act(Act::OpenMsg, 0.0); }
+        
         let v = match (&note, self.pick()) { (Some(Note::Light(_)), _) => match crate::lenovo::light() { Some(l) => { self.m.light = Some(l); View::Keys } None => return }, (Some(Note::Text(_, _, a, _)), _) if a.starts_with("Claude") || a.starts_with("Copilot") => View::Agents, (Some(Note::Hear(..) | Note::Buds(_, _, true)), _) if self.m.buds_mode.is_some() => View::Buds, (None, View::Lock) => return, (None, View::Call | View::CallCard) => View::CallCard, (None, View::Agent) => View::Agents, (None, View::Timer | View::TimerX) => { if self.m.timer_done.is_some() { return self.act(Act::TimerStop, 0.0); } View::TimerX } (None, View::Prog) => View::ProgX, (None, View::Glance) if matches!(self.m.glance, Some((crate::glance::Glance::Date | crate::glance::Glance::Next, ..))) => View::Calendar, (None, View::Rec) => return self.record(), _ => self.home() }; self.open(v);
     }
     fn act(&mut self, a: Act, _: f32) {
@@ -537,25 +684,60 @@ impl App {
             Act::Prev => media::cmd(media::Cmd::Prev), Act::Next => media::cmd(media::Cmd::Next), Act::Toggle => media::cmd(media::Cmd::Toggle),
             Act::Shuffle => if let Some(on) = self.m.media.as_ref().and_then(|k| k.shuffle) { media::cmd(media::Cmd::Shuffle(!on)) }, Act::Repeat => if let Some(n) = self.m.media.as_ref().and_then(|k| k.repeat) { media::cmd(media::Cmd::Repeat([2, 0, 1][n as usize % 3])) },
             Act::Seek(t) => if let Some(k) = &mut self.m.media { if k.end > 0.0 { let p = t.clamp(0.0, 1.0) as f64 * k.end; k.pos = p; k.at = now; media::cmd(media::Cmd::Seek(p)); } },
-            Act::Tab(View::Home) => { let v = self.home(); self.open(v) } Act::Tab(View::TimerSet) => if self.m.timing() { self.open(View::TimerX) } else { self.ruler() }, Act::Tab(v) => self.open(v), Act::Lyrics => self.open(View::Lyrics), Act::Output => open("ms-settings:sound"), Act::Close => self.opened = None,
+            Act::Tab(View::Home) => { let v = self.home(); self.open(v) } Act::Tab(View::TimerSet) => if self.m.timing() { self.open(View::TimerX) } else { self.ruler() }, Act::Tab(View::Trans) => { self.m.x.tr.win = 0; self.m.x.tr.pick = false; self.open(View::Trans) } Act::Tab(View::Remove) => { use crate::remove::Step::*; let r = &mut self.m.x.remove; if matches!(r.step, Moved(_) | Back | Gone | No(_) | NoBack(_)) { r.step = Start; } self.open(View::Remove) } Act::Tab(v) => self.open(v), Act::Lyrics => self.open(View::Lyrics), Act::Output => open("ms-settings:sound"), Act::Close => self.opened = None,
             Act::OpenAgent => { let id = self.m.agent().map(|a| a.id.clone()); if let Some(id) = id { focus(match id.as_str() { "claude" => &["claude.exe", "windowsterminal.exe", "code.exe"], "copilot" => &["copilot.exe", "windowsterminal.exe", "code.exe"], _ => &["antigravity.exe"] }); } self.opened = None }
             Act::OpenCall => { let w = self.m.call.as_ref().map_or(false, |c| c.app.contains("WhatsApp")); focus(if w { &["whatsapp.root.exe", "whatsapp.exe"] } else { &["discord.exe"] }); if let Some(c) = &mut self.m.call { c.quiet = true; } self.opened = None }
             Act::Mute => crate::discord::mute(!self.m.call.as_ref().map_or(false, |c| c.muted)), Act::Hang => crate::discord::leave(), Act::Answer | Act::Decline => {}
             Act::NewEvent => { open("https://calendar.google.com/calendar/r/eventedit"); self.opened = None } Act::Month(n) => { self.m.month = (self.m.month + n).clamp(-1, 11); self.m.day = None; } Act::Day(d) => self.m.day = if self.m.day == Some(d) || d == self.m.today() { None } else { Some(d) }, Act::Volume => {}
-            Act::TimerSet(s) => { let s = if s == 0 { self.m.ruler.minute() as u32 * 60 } else { s } as f64; self.m.timer = Some((now + s, s)); self.m.timer_total = s; self.m.timer_paused = None; self.m.timer_done = None; self.m.live.retain(|l| l.0 != Live::Timer); self.opened = if self.i.over { Some(View::TimerX) } else { None }; }
+            Act::TimerSet(s) => { if s == 0 { let n = self.m.ruler.minute(); self.m.x.len[self.m.x.rest as usize] = n; self.keep = Some(now); } let s = if s == 0 { self.m.ruler.minute() as u32 * 60 } else { s } as f64; self.m.timer = Some((now + s, s)); self.m.timer_total = s; self.m.timer_paused = None; self.m.timer_done = None; self.m.live.retain(|l| l.0 != Live::Timer); self.opened = if self.i.over { Some(View::TimerX) } else { None }; }
             Act::TimerPause => match (self.m.timer.take(), self.m.timer_paused.take()) { (Some(t), _) => self.m.timer_paused = Some((t.0 - now).max(0.0)), (_, Some(l)) => self.m.timer = Some((now + l, l)), _ => {} }, Act::TimerStop => { self.m.timer = None; self.m.timer_paused = None; self.m.timer_done = None; if self.opened == Some(View::TimerX) { self.opened = None; } }
             Act::Pin(i) => if crate::clip::pin(&mut self.m.clips, i) { crate::needs::save(&self.m); }
             Act::ClipOpen(i) | Act::ClipQr(i) => if let Some(crate::clip::What::Text(s)) = self.m.clips.get(i).map(|c| c.what.clone()) { if let Some(l) = crate::needs::link(&s) { if a == Act::ClipOpen(i) { open(l); self.opened = None; } else if let Some(q) = crate::needs::qr(l) { self.m.qr = Some(q); self.open(View::Qr); } } }
             Act::Done | Act::Later => if self.m.due().is_some() { let mut r = self.m.reminders.remove(0); if a == Act::Later { r.at = self.m.unix + 600; self.m.reminders.push(r); self.m.reminders.sort_by_key(|r| r.at); } crate::needs::save(&self.m); if self.m.due().is_none() { self.opened = None; } }
             Act::Forget(i) => if i < self.m.reminders.len() { self.m.reminders.remove(i); crate::needs::save(&self.m); }
             Act::Wait => { if !std::mem::take(&mut self.m.hung_sure) { self.m.hung = None; } self.opened = None; }
-            Act::End => if !self.m.hung_sure { self.m.hung_sure = true; } else { self.m.hung_sure = false; self.opened = None; if let Some(h) = self.m.hung.take() { if crate::needs::end(&h) { log("a program that hung was closed"); } else { log("the program that hung was not closed: it answers again, or Windows said no"); self.note(Note::Text(0xE7BA, ORANGE, "Couldn't close".into(), String::new()), 3.0); } } }
+            Act::End => if !self.m.hung_sure { self.m.hung_sure = true; } else { self.m.hung_sure = false; self.opened = None; if let Some(h) = self.m.hung.take() { if crate::needs::end(&h) { log("a program that hung was closed"); } else { log("the program that hung was not closed: it answers again, or Windows said no"); self.note(Note::Text(0xE7BA, ORANGE, crate::lang::tr("Couldn't close").into(), String::new()), 3.0); } } }
+            Act::OpenMusic => { unsafe { let _ = AllowSetForegroundWindow(u32::MAX); } self.open_music(); self.opened = None; }
+            Act::OpenMsg => { if let Some(k) = &self.m.x.msg { crate::work::open_from(k.back.clone()); } self.m.note = None; self.opened = None; }
+            Act::Field => self.write_in(), Act::Zone(_) => {}
+            Act::Send => { let s = self.m.x.draft.s.trim().to_string(); if s.is_empty() || self.sending.is_some() { return; } if let Some(k) = &self.m.x.msg { crate::work::reply(k.back.clone(), s.clone()); self.sending = Some(s); } }
+            Act::EditHome => { let d = data_dir().join("widgets"); if let Err(e) = crate::tools::pictures(&self.g, &self.m, &d) { log(&format!("pictures of the widgets: {e}")); } let _ = std::process::Command::new(data_dir().join("FakeLock.exe")).arg("--home").spawn().map_err(|e| log(&format!("the Home editor did not start: {e}"))); self.opened = None; }
+            Act::Scan => { crate::behind::show(12_000); self.m.x.ocr_wait = now + 90.0; self.opened = None; open("ms-screenclip:"); }
+            Act::RmPick(folder) => { self.opened = None; crate::remove::pick(folder); } Act::RmBin => { open("shell:RecycleBinFolder"); self.opened = None; } Act::RmList => { open("ms-settings:appsfeatures"); self.opened = None; }
+            // an answer that is still on its way is not wanted any more
+            Act::RmNew => { let r = &mut self.m.x.remove; r.n += 1; r.step = Default::default(); r.item = Default::default(); }
+            Act::RmEnd | Act::RmForce | Act::RmGo => { use crate::remove::*; let r = &mut self.m.x.remove; if r.busy() { return; } r.n += 1; let (i, n) = (r.item.clone(), r.n); r.step = if a != Act::RmGo { Step::Ending } else if i.app.is_some() { Step::Open } else { Step::Moving }; if a == Act::RmGo { go(i, n) } else { end(i, a == Act::RmForce, n) } self.moving = true; }
+            Act::RmBack => { let r = &mut self.m.x.remove; if let crate::remove::Step::Moved(b) = r.step.clone() { r.n += 1; r.step = crate::remove::Step::Moving; crate::remove::back(b, r.item.path.clone(), r.n); } }
+            Act::ClipRoll(n) => { let (n, r) = (n as f64, self.m.x.roll.to); let to = if n < r { n } else { n - (CARDS - 1) as f64 }; self.m.x.roll.go(to.clamp(0.0, clip_most(&self.m)), crate::spring::GROW); self.moving = true; }
+            Act::Pick(Seg::Clips, i) => { self.m.x.sort = i; self.m.x.roll = crate::spring::Spring::at(0.0); }
+            Act::Pick(Seg::Text, i) => { self.m.x.md = i == 1; self.keep = Some(now); } Act::Pick(Seg::Secs, i) => self.m.x.wipe.secs = crate::tools::SECS[i.min(2)], Act::Pick(Seg::Lang, i) => if i < 4 { if self.m.x.at(Seg::Lang) != i { self.act(Act::TTo(i), 0.0) } } else { self.m.x.tr.pick = true },
+            // the time you set on Home is the one of the other choice
+            Act::Pick(Seg::Focus, i) => if self.m.x.rest != (i == 1) { self.m.x.rest = i == 1; if self.opened == Some(View::TimerSet) { let n = self.m.x.len[self.m.x.rest as usize] as f64; self.m.ruler.go(n); self.moving = true; } }
+            Act::PPlay => { self.m.x.prompt.set = false; self.m.x.prompt.play(now); self.moving = true; } Act::PBack => { let p = &mut self.m.x.prompt; p.pos = 0.0; if p.run.is_some() { p.run = Some(now); } } Act::PStop => { let p = &mut self.m.x.prompt; p.pos = 0.0; p.run = None; p.set = false; } Act::PSet => self.m.x.prompt.set = !self.m.x.prompt.set, Act::PFile => crate::work::script(), Act::PSpeed(d) => { self.m.x.prompt.speed(d, now); self.keep = Some(now + 1.0); }
+            Act::PPaste => if let Some(crate::clip::What::Text(s)) = crate::clip::read() { let p = &mut self.m.x.prompt; p.text = crate::work::text_of(s.as_bytes()); p.pos = 0.0; p.run = None; p.set = false; self.keep = Some(now); }
+            Act::WipeKind(i) => { let w = &mut self.m.x.wipe; match i { 0 => w.keys = !w.keys, 1 => w.mouse = !w.mouse, _ => w.black = !w.black } }
+            Act::WipeGo => if self.m.x.wipe.end.is_some() { self.wipe_over() } else if self.m.x.wipe.keys || self.m.x.wipe.mouse || self.m.x.wipe.black { let w = self.m.x.wipe.clone(); self.m.x.wipe.end = Some(now + w.secs as f64); crate::work::wipe(w.keys, w.mouse, w.secs); self.leave = None;
+                if w.black { unsafe { self.dark = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), None, WS_POPUP | WS_VISIBLE | WINDOW_STYLE(4), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), None, None, None, None).ok(); } self.show_island(true); } self.moving = true; }
+            Act::TTo(i) => { self.m.x.tr.to = crate::tools::LANGS[i].0.into(); self.m.x.tr.pick = false; self.keep = Some(now); self.translate(); } Act::TPick => self.m.x.tr.pick = true,
+            Act::TCopy | Act::NCopy | Act::OCopy => { let s = match a { Act::TCopy => self.m.x.tr.out.clone(), Act::NCopy => self.m.x.notes.s.clone(), _ => self.m.x.read() }; if crate::clip::put(&crate::clip::What::Text(s), self.inp, false) { self.m.x.typing = false; self.opened = None; } else { log("clipboard: another program holds it"); } }
+            Act::TUse => { let s = self.m.x.tr.out.clone(); let h = self.m.x.tr.win; self.hush = now + 0.6; if crate::clip::put(&crate::clip::What::Text(s), self.inp, false) { self.m.x.typing = false; self.back = None; self.opened = None; crate::work::paste_into(h); } }
+            Act::OTrans => { let s = self.m.x.ocr.clone(); self.m.x.tr.from.set(&s); self.m.x.tr.win = 0; self.m.x.tr.out.clear(); self.open(View::Trans); self.translate(); }
+            Act::Care(i) => { let c = &mut self.m.x.care; c.done[i] += 1; c.last[i] = now; c.asked = None; c.look = None; if self.opened == Some(View::Pause) { self.opened = None; } self.keep = Some(now); }
+            Act::CareNext => { let c = &mut self.m.x.care; c.look = Some((c.shown(now) + 1) % 3); } Act::CareHold => { let c = &mut self.m.x.care; c.hold = !c.hold; if !c.hold { c.last = [now; 3]; } self.keep = Some(now); }
+            // five more minutes
+            Act::CareLater => { let c = &mut self.m.x.care; if let Some(i) = c.asked.take() { c.last[i] = now - crate::tools::CARE[i].5 + 300.0; } self.opened = None; }
+            Act::CareOn(i) => { let c = &mut self.m.x.care; c.on[i] = !c.on[i]; c.last[i] = now; self.keep = Some(now); } Act::Stat(i) => { self.m.x.swap(i); self.keep = Some(now); }
             Act::Ruler => {} Act::Ball(k) => { self.m.pinned = Some(k); self.i.slide = -1.0; self.m.fold = Some(now + 0.26); self.opened = None; }
             Act::Awake => { self.m.awake = if self.m.awake.is_some() { None } else { Some(now) }; unsafe { SetThreadExecutionState(if self.m.awake.is_some() { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS }); } }
             Act::Record => self.record(), Act::Lock => { self.opened = None; self.lock("button") } Act::Settings => open(&data_dir().join("FakeLock.exe").to_string_lossy()),
             Act::Ear(n) => if let Some(b) = &self.m.buds_mode { if let Some(k) = crate::ears::order(&b.0).get(n as usize).filter(|k| **k != b.1) { crate::buds::set(&b.0, *k); } }
             Act::KbLight(t) => if let Some(l) = &mut self.m.light { let b = (t.clamp(0.0, 1.0) * 9.0).round() as u8; if b != l.1 { l.1 = b; crate::lenovo::set_light(b); } }
-            Act::TrayItem(i) => if let Some(f) = self.m.tray.iter().rev().nth(i) { open(&f.to_string_lossy()) }, Act::TrayShare => { let q = quick_share_exe(); if q.exists() { let _ = std::process::Command::new(q).args(&self.m.tray).spawn(); } self.opened = None } Act::TrayClear => self.m.tray.clear(), Act::ClipClear => self.m.clips.retain(|c| c.pin), Act::Clip(i) => if let Some(w) = self.m.clips.get(i).map(|c| c.what.clone()) { if crate::clip::put(&w, self.inp, false) { crate::clip::push(&mut self.m.clips, w); } else { log("clipboard: another program holds it"); } self.opened = None },
+            Act::TrayOpen(i) => if let Some(f) = self.m.tray.iter().rev().nth(i) { open(&f.to_string_lossy()) },
+            // one press chooses it or lets it go, a second one right after opens it
+            Act::TrayItem(i) => if let Some(f) = self.m.tray.iter().rev().nth(i).cloned() { if self.m.x.tap.take().map_or(false, |t| t.0 == i && now - t.1 < 0.4) { open(&f.to_string_lossy()); } else { self.m.x.tap = Some((i, now)); } if self.m.x.picked.contains(&f) { self.m.x.picked.retain(|x| *x != f); } else { self.m.x.picked.push(f); } }
+            Act::TrayOff(i) => if let Some(f) = self.m.tray.iter().rev().nth(i).cloned() { self.take_off(&[f]); }, Act::TrayAll => self.m.x.picked = if self.m.x.picked.len() == self.m.tray.len() { vec![] } else { self.m.tray.clone() },
+            Act::TrayRoll(n) => { let (n, r) = (n as f64, self.m.x.shelf.to); let to = if n < r { n } else { n - (FILES - 1) as f64 }; self.m.x.shelf.go(to.clamp(0.0, shelf_most(&self.m)), crate::spring::GROW); self.moving = true; }
+            Act::TrayShare => { let f = self.chosen(); self.share(&f); self.opened = None } Act::TrayClear => { let f = self.chosen(); self.take_off(&f); } Act::ClipClear => { self.m.clips.retain(|c| c.pin); self.m.x.sort = 0; self.m.x.roll = crate::spring::Spring::at(0.0); } Act::Clip(i) => if let Some(w) = self.m.clips.get(i).map(|c| c.what.clone()) { if crate::clip::put(&w, self.inp, false) { crate::clip::push(&mut self.m.clips, w); } else { log("clipboard: another program holds it"); } self.opened = None },
         }
     }
     fn lock_input(&mut self, msg: u32, w: WPARAM, l: LPARAM) {
@@ -573,7 +755,7 @@ impl App {
             WM_ACTIVATE => if w.0 & 0xffff == 0 && self.locked { self.grab = Some(self.m.now + 0.05); },
             WM_KEYDOWN | WM_CHAR if !matches!(VIRTUAL_KEY(w.0 as u16), VK_SHIFT | VK_CONTROL | VK_MENU | VK_CAPITAL | VK_NUMLOCK) && self.open_ready() => {}
             WM_KEYDOWN => if w.0 as u16 == VK_ESCAPE.0 { self.l.close_big(self.m.now, true); self.l.pw.clear(); if self.l.full.to > 0.0 { self.l.show_art(false) } else { self.l.say = Say::Hint } },
-            WM_CHAR => { if self.l.say == Say::Checking { return; } let c = char::from_u32(w.0 as u32).unwrap_or('\0'); if c == '\u{1b}' { return; } if self.l.full.to > 0.0 { self.l.show_art(false); }
+            WM_CHAR => { if self.l.say == Say::Checking { return; } self.l.typed = self.m.now; let c = char::from_u32(w.0 as u32).unwrap_or('\0'); if c == '\u{1b}' { return; } if self.l.full.to > 0.0 { self.l.show_art(false); }
                 // Space on an empty password box: the big Face ID. Space again, or any other key, brings the password back
                 if self.l.big.scanning() { self.l.close_big(self.m.now, true); self.moving = true; if c == ' ' { self.face = None; self.m.scan(Scan::Rest); self.l.say = Say::Hint; return; } }
                 else if c == ' ' && self.l.pw.is_empty() { if !auth::has_password() { self.start_unlock("no password set"); return; } if self.face.is_none() || self.l.say == Say::FaceNo { self.face = None; self.look(true); } if self.face.is_some() { self.l.big = Big::In(self.m.now); self.moving = true; } return; }
@@ -604,10 +786,10 @@ impl App {
         if self.rec.is_some() { self.stop_rec(false); return; } if ENC.lock().unwrap().is_none() { return find_encoder(); } let t = self.m.clock; let dir = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Videos\\Recordings"); let _ = std::fs::create_dir_all(&dir); let f = dir.join(format!("Screen Recording {:04}-{:02}-{:02} at {:02}.{:02}.{:02}.mp4", t.y, t.mo, t.d, t.h, t.mi, t.s));
         let Some(e) = *ENC.lock().unwrap() else { return };
         let s = if self.on("recSound", true) { crate::sound::start() } else { None }; let r = grab(e, s.as_ref(), &f); let s = s.map(|s| s.0);
-        match r { Ok(c) => { self.rec = Some((c, f, s)); self.m.rec = Some(self.m.now); self.opened = None; } Err(_) => self.note(Note::Text(0xE783, RED, "Recording needs ffmpeg".into(), String::new()), 3.0) } self.dirty = true;
+        match r { Ok(c) => { self.rec = Some((c, f, s)); self.m.rec = Some(self.m.now); self.opened = None; } Err(_) => self.note(Note::Text(0xE783, RED, crate::lang::tr("Recording needs ffmpeg").into(), String::new()), 3.0) } self.dirty = true;
     }
     /// ffmpeg finishes the file itself when it reads "q"; a killed one would be unplayable
-    fn stop_rec(&mut self, wait: bool) { let Some((mut c, f, s)) = self.rec.take() else { return }; self.m.rec = None; if !wait { self.note(Note::Saved, 0.9); } if let Some(mut i) = c.stdin.take() { let _ = i.write_all(b"q"); } let mut end = move || { for _ in 0..60 { if matches!(c.try_wait(), Ok(Some(_))) { break; } std::thread::sleep(Duration::from_millis(100)); } let _ = c.kill(); if let Some(s) = &s { crate::sound::release(s); } if f.exists() { log(&format!("recording saved: {}", f.display())); } else { *ENC.lock().unwrap() = None; send(Ev::Note(Note::Text(0xE783, RED, "Recording failed".into(), String::new()), 3.0)); } }; if wait { end() } else { small_thread("rec-end", end) } }
+    fn stop_rec(&mut self, wait: bool) { let Some((mut c, f, s)) = self.rec.take() else { return }; self.m.rec = None; if !wait { self.note(Note::Saved, 0.9); } if let Some(mut i) = c.stdin.take() { let _ = i.write_all(b"q"); } let mut end = move || { for _ in 0..60 { if matches!(c.try_wait(), Ok(Some(_))) { break; } std::thread::sleep(Duration::from_millis(100)); } let _ = c.kill(); if let Some(s) = &s { crate::sound::release(s); } if f.exists() { log(&format!("recording saved: {}", f.display())); } else { *ENC.lock().unwrap() = None; send(Ev::Note(Note::Text(0xE783, RED, crate::lang::tr("Recording failed").into(), String::new()), 3.0)); } }; if wait { end() } else { small_thread("rec-end", end) } }
 }
 /// starts ffmpeg on the whole screen, with the sound from this pipe. ffmpeg drops pictures while the sound is 0.1 s behind them, and live sound always is: it counts 0.3 s ahead until it is written
 fn grab(e: &str, sound: Option<&(String, u128)>, f: &std::path::Path) -> std::io::Result<std::process::Child> {
@@ -623,7 +805,7 @@ const ENCODERS: [&str; 4] = ["h264_nvenc -preset p4 -cq 21 -pix_fmt yuv420p -rc-
 static ENC: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
 fn works(e: &str) -> bool { hidden(std::process::Command::new("ffmpeg").args("-loglevel error -f lavfi -i color=black:s=640x360:r=30 -frames:v 3 -c:v".split(' ')).args(e.split(' ')).args(["-f", "null", "-"])).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map_or(false, |s| s.success()) }
 /// tries them once, at the first recording, and starts it with the first that works
-fn find_encoder() { small_thread("encoder", || match ENCODERS.iter().find(|e| works(e)) { Some(e) => { log(&format!("recording with {}", e.split(' ').next().unwrap_or(""))); *ENC.lock().unwrap() = Some(e); send(Ev::Record) } None => send(Ev::Note(Note::Text(0xE783, RED, "Recording needs ffmpeg".into(), String::new()), 3.0)) }); }
+fn find_encoder() { small_thread("encoder", || match ENCODERS.iter().find(|e| works(e)) { Some(e) => { log(&format!("recording with {}", e.split(' ').next().unwrap_or(""))); *ENC.lock().unwrap() = Some(e); send(Ev::Record) } None => send(Ev::Note(Note::Text(0xE783, RED, crate::lang::tr("Recording needs ffmpeg").into(), String::new()), 3.0)) }); }
 #[cfg(test)]
 /// which encoders work on this PC: cargo test --release encoders -- --ignored --nocapture
 #[test] #[ignore] fn encoders() { for e in ENCODERS { println!("{}: {}", e.split(' ').next().unwrap(), works(e)); } assert!(works(ENCODERS[3])); }
@@ -654,3 +836,60 @@ fn gpu(ac: bool) { small_thread("gpu", move || unsafe {
     use windows::Win32::System::Registry::*; let v = wide(if ac { "GpuPreference=2;" } else { "GpuPreference=1;" }); let dir = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Programs\\WacOS\\bin");
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().map_or(false, |x| x == "exe")) { let _ = RegSetKeyValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\DirectX\\UserGpuPreferences"), &HSTRING::from(e.path().as_path()), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2); }
 }); }
+/// the tools as you use them, without a screen: what comes in, a click, letters. No window is shown and no other program is asked
+#[test]
+fn the_tools_work_together() { unsafe {
+    let d = std::env::temp_dir().join("fakelock-tools-test"); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); std::env::set_var("FAKELOCK_DATA", &d); if data_dir() != d { return eprintln!("skipped: another test chose the folder first; run this one alone"); } std::fs::write(d.join("style.json"), r#"{"home":["stats","notes"],"keywipe":false}"#).unwrap();
+    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); let win = || CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+    let (_t, rx) = std::sync::mpsc::channel(); let style = read_json(&d.join("style.json")).unwrap(); let geo = geometry(&style); let mut a = App::new(Gfx::new().unwrap(), rx, Instant::now(), style, geo, (win(), win(), win()), None); a.load_tools();
+    // the wallpaper: the 60 fps copy, then the file itself, then what an older Settings copied here
+    for n in ["wallpaper.mp4", "a.MOV", "film.mov"] { std::fs::write(d.join(n), "x").unwrap(); } let name = |a: &App| a.picked().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).unwrap(); let full = |n: &str| serde_json::json!(d.join(n).to_str().unwrap());
+    assert_eq!(name(&a), "wallpaper.mp4"); a.style["wallpaper"] = full("a.MOV"); a.style["wallpaperFilm"] = "".into(); assert_eq!(name(&a), "a.MOV"); a.style["wallpaperFilm"] = full("film.mov"); assert_eq!(name(&a), "film.mov"); std::fs::remove_file(d.join("film.mov")).unwrap(); std::fs::remove_file(d.join("a.MOV")).unwrap(); assert_eq!(name(&a), "wallpaper.mp4"); std::fs::remove_file(d.join("wallpaper.mp4")).unwrap();
+    use crate::tools::W; assert_eq!(a.m.x.home, [(W::Stats, 1.0), (W::Notes, 1.0)]); assert!(!a.m.x.has("keywipe") && !crate::tools::tiles(&a.m).iter().any(|t| t.0 == Act::Tab(View::Wipe)));
+    // a notification shows itself, opens under the pointer, and a second one never takes the place of the one you answer
+    let toast = |s: &str| Ev::Toast("Chat".into(), s.into(), "Hi".into(), None, 0, crate::work::Back { reply: Some(("r".into(), "x".into(), String::new())), ..Default::default() });
+    a.m.now = 10.0; a.event(toast("Sam")); assert_eq!(a.pick(), View::Note); a.i.over = true; a.rest = Some(10.2); a.deadlines(10.3); assert_eq!(a.pick(), View::Msg); a.m.x.typing = true; for c in "Yes 👍!".encode_utf16() { a.typed(c); } a.typed(8); assert_eq!(a.m.x.draft.s, "Yes 👍");
+    a.event(toast("Kim")); assert_eq!(a.m.x.msg.as_ref().unwrap().title, "Sam"); a.sending = Some("Yes".into()); a.event(Ev::Sent(true)); assert!(a.m.x.draft.s.is_empty() && !a.m.x.typing && a.leave.is_some()); a.m.now = 13.0; a.deadlines(13.0); assert_eq!(a.opened, None);
+    // it goes by itself when nobody looks
+    a.i.over = false; a.m.toast = None; a.m.now = 20.0; a.event(toast("Kim")); a.deadlines(24.0); assert!(a.m.note.is_some()); a.deadlines(25.1); assert!(a.m.note.is_none());
+    // notes: lines, the arrows, and they are still there after a restart
+    a.opened = Some(View::Notes); a.m.x.typing = true; for c in "one\rtwo".encode_utf16() { a.typed(c); } a.arrow(0x26); a.typed(b'X' as u16); assert_eq!(a.m.x.notes.s, "oneX\ntwo"); a.save_tools(); let s = std::fs::read_to_string(d.join("notes.txt")).unwrap(); assert_eq!(s, "oneX\ntwo"); a.typed(27); assert_eq!(a.opened, None);
+    // the number of BitChord stays over other messages, and a click says yes
+    a.opened = None; a.m.note = None; a.event(Ev::Pair(Some("034826".into()))); a.note(Note::Volume(0.5, false), 3.0); assert!(matches!(&a.m.note, Some(n) if matches!(&n.n, Note::Text(_, _, s, _) if s == "034 826"))); a.click_pill(); assert!(!a.pair && crate::connect::answered()); a.m.note = None;
+    // the island was hidden under the pointer: nothing waits for the mouse any more
+    a.track = true; a.i.over = true; a.opened = Some(View::Home); a.away(); assert!(!a.track && !a.i.over && a.opened.is_none() && a.rest.is_none());
+    // a note that cannot be read is kept, not written over
+    std::fs::write(d.join("notes.txt"), [0xFF, 0xD8, 0x41]).unwrap(); a.m.x.notes = Default::default(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("notes.txt.bad")).unwrap(), [0xFF, 0xD8, 0x41]); assert!(!d.join("notes.txt").exists());
+    // an old answer of the translator does not replace a newer one
+    a.m.x.tr.n = 2; a.m.x.tr.busy = true; a.event(Ev::Translated(1, Some(("old".into(), "en".into(), "de".into())))); assert!(a.m.x.tr.busy); a.event(Ev::Translated(2, None)); assert!(a.m.x.tr.bad && !a.m.x.tr.busy);
+    // Focus and Break keep their own length; after Focus comes Break
+    a.m.x.typing = false; a.act(Act::Tab(View::TimerSet), 0.0); assert_eq!(a.m.ruler.minute(), 25); a.act(Act::Pick(Seg::Focus, 1), 0.0); a.m.ruler.p = 7.0; a.act(Act::TimerSet(0), 0.0); assert_eq!(a.m.x.len, [25, 7]); assert!(a.m.x.rest); a.m.timer = Some((30.0, 1.0)); a.m.now = 31.0; a.deadlines(31.0); assert!(!a.m.x.rest); a.act(Act::TimerStop, 0.0);
+    // files: the sign under the pointer, kept or sent; what was sent goes away again
+    a.m.note = None; a.opened = Some(View::Drop); a.i.hits = vec![Hit { q: r(0.0, 0.0, 50.0, 50.0), act: Act::Zone(0) }, Hit { q: r(60.0, 0.0, 50.0, 50.0), act: Act::Zone(1) }]; a.over_zone(POINTL { x: a.rect.left + 70, y: a.rect.top + 10 }); assert_eq!(a.m.x.zone, Some(1)); a.over_zone(POINTL { x: a.rect.left + 55, y: a.rect.top + 10 }); assert_eq!(a.m.x.zone, None);
+    a.opened = None; a.m.x.file = Some("C:/a.jpg".into()); a.event(Ev::Prog(Prog { id: "qs".into(), title: "Quick Share".into(), sub: String::new(), t: Some(1.0), done: true, at: 0.0, from: 0.0 })); assert_eq!(a.pick(), View::ProgDone); assert!(View::ProgDone.size(&a.m).0 > 9.0); a.m.now = 35.0; a.deadlines(35.0); assert!(a.m.progs.is_empty() && a.m.x.file.is_none());
+    // the script runs on when the mouse leaves; breaks count
+    a.event(Ev::Script("a b c".into())); assert_eq!(a.opened, Some(View::Prompt)); a.act(Act::PPlay, 0.0); assert!(a.m.x.prompt.run.is_some()); a.act(Act::Care(2), 0.0); assert_eq!(a.m.x.care.done[2], 1);
+    // a break asks by itself, and goes again when nobody looks; five more minutes, and a pause for all of them
+    a.opened = None; a.m.note = None; a.m.x.care.on = [true, false, false]; a.m.x.care.last = [0.0; 3]; a.m.x.care.asked = Some(0); a.open(View::Pause); a.leave = Some(a.m.now + 15.0); assert_eq!(a.pick(), View::Pause); let t = a.m.now + 16.0; a.m.now = t; a.deadlines(t); assert_ne!(a.opened, Some(View::Pause)); a.m.x.care.asked = Some(0); a.act(Act::CareLater, 0.0); assert_eq!(a.m.x.care.next(t), Some((0, 300.0))); a.act(Act::CareHold, 0.0); assert!(a.m.x.care.hold); a.act(Act::CareHold, 0.0); assert_eq!(a.m.x.care.last, [t; 3]); a.act(Act::CareNext, 0.0); assert_eq!(a.m.x.care.shown(t), 1);
+    // the sets of choices: a press between two of them goes to the nearer one
+    a.i.hits = vec![Hit { q: r(0.0, 0.0, 40.0, 20.0), act: Act::Pick(Seg::Secs, 0) }, Hit { q: r(40.0, 0.0, 40.0, 20.0), act: Act::Pick(Seg::Secs, 1) }, Hit { q: r(80.0, 0.0, 40.0, 20.0), act: Act::Pick(Seg::Secs, 2) }]; assert_eq!([-9.0, 20.0, 50.0, 100.0, 300.0].map(|x| a.seg_at(Seg::Secs, x).unwrap()), [0.0, 0.0, 0.75, 2.0, 2.0]); assert_eq!(a.seg_at(Seg::Lang, 1.0), None);
+    a.act(Act::Pick(Seg::Secs, 2), 0.0); assert_eq!(a.m.x.wipe.secs, 60); a.m.x.ocr = "Title\n• one".into(); a.act(Act::Pick(Seg::Text, 1), 0.0); assert_eq!(a.m.x.read(), "# Title\n- one"); a.act(Act::Pick(Seg::Lang, 4), 0.0); assert!(a.m.x.tr.pick); a.m.x.tr.pick = false;
+    a.act(Act::PSet, 0.0); assert!(a.m.x.prompt.set); a.m.x.prompt.run = None; a.act(Act::PPlay, 0.0); assert!(!a.m.x.prompt.set && a.m.x.prompt.run.is_some(), "it runs with its own buttons"); a.m.x.care.look = Some(2); a.open(View::Breathe); assert_eq!(a.m.x.care.look, None); a.act(Act::PSet, 0.0); a.act(Act::PStop, 0.0); assert!(!a.m.x.prompt.set && a.m.x.prompt.run.is_none() && a.m.x.prompt.pos == 0.0);
+    // the clipboard page: the program stays with its clip, the filter counts, and a new filter starts at the first card
+    a.m.clips.clear(); for n in 0..7 { a.event(Ev::Clip(crate::clip::What::Text(format!("text {n}")), "".into(), "Notepad".into())); } a.event(Ev::Clip(crate::clip::What::Text("#1219ED".into()), "".into(), "Paint".into())); assert_eq!((a.m.clips.len(), a.m.clips[0].name.as_str()), (8, "Paint")); a.open(View::Clips); assert_eq!(clip_most(&a.m), 5.0); a.act(Act::ClipRoll(3), 0.0); assert_eq!(a.m.x.roll.to, 1.0); a.act(Act::ClipRoll(0), 0.0); assert_eq!(a.m.x.roll.to, 0.0); a.m.x.roll.go(4.0, crate::spring::ROLL);
+    a.act(Act::Pick(Seg::Clips, 1), 0.0); assert_eq!((clip_most(&a.m), a.m.x.roll.to, crate::clip::shown(&a.m.clips, 1)), (0.0, 0.0, vec![0])); a.act(Act::Pin(0), 0.0); a.act(Act::ClipClear, 0.0); assert_eq!((a.m.clips.len(), a.m.x.sort), (1, 0)); a.m.clips.clear();
+    // the shelf: choose one, two and all, take a single one off, and the buttons work on the chosen ones only
+    { let f: Vec<PathBuf> = (0..6).map(|n| d.join(format!("shelf {n}.txt"))).collect(); for x in &f { std::fs::write(x, "x").unwrap(); } a.m.tray = f.clone(); a.open(View::Tray); assert_eq!(shelf_most(&a.m), 2.0); a.act(Act::TrayItem(0), 0.0); assert_eq!(a.m.x.picked, [f[5].clone()]); a.m.now += 1.0; a.act(Act::TrayItem(0), 0.0); assert!(a.m.x.picked.is_empty());
+      a.m.now += 1.0; a.act(Act::TrayItem(1), 0.0); a.act(Act::TrayItem(2), 0.0); assert_eq!(a.chosen(), [f[4].clone(), f[3].clone()]); a.act(Act::TrayOff(1), 0.0); assert_eq!((a.m.tray.len(), a.m.x.picked.clone()), (5, vec![f[3].clone()])); a.act(Act::TrayRoll(4), 0.0); assert_eq!(a.m.x.shelf.to, 1.0);
+      a.act(Act::TrayClear, 0.0); assert_eq!(a.m.tray, [f[0].clone(), f[1].clone(), f[2].clone(), f[5].clone()]); assert_eq!(a.m.x.shelf.to, 0.0); assert!(a.m.x.picked.is_empty() && f[3].exists(), "only off the shelf, never deleted"); a.act(Act::TrayAll, 0.0); assert_eq!(a.m.x.picked.len(), 4); a.act(Act::TrayAll, 0.0); assert!(a.m.x.picked.is_empty()); a.act(Act::TrayClear, 0.0); assert!(a.m.tray.is_empty() && a.m.files.is_empty()); }
+    // the Uninstall page, from the drop to the way back, with a folder and a program of this test
+    { use crate::remove::Step; let ev = channel(); let t = std::env::temp_dir().join(format!("playisland-app-test-{}", std::process::id())); std::fs::create_dir_all(&t).unwrap(); std::fs::copy(PathBuf::from(std::env::var("WINDIR").unwrap()).join(r"System32\ping.exe"), t.join("sleeper.exe")).unwrap(); let mut c = hidden(&mut std::process::Command::new(t.join("sleeper.exe"))).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+      let wait = |a: &mut App| while a.m.x.remove.busy() { a.event(ev.recv_timeout(Duration::from_secs(20)).expect("an answer")); }; let step = |a: &App| a.m.x.remove.step.clone();
+      a.remove(&[t.clone(), d.clone()]); assert!(matches!(step(&a), Step::No(_))); a.remove(&[t.clone()]); assert_eq!((a.opened, step(&a)), (Some(View::Remove), Step::Looking)); wait(&mut a); assert_eq!((step(&a), a.m.x.remove.item.run.len()), (Step::Ready, 1));
+      a.act(Act::RmGo, 0.0); wait(&mut a); assert!(step(&a) == Step::Ready && t.exists(), "nothing goes while it runs"); a.act(Act::RmEnd, 0.0); wait(&mut a); let _ = c.wait(); assert_eq!((step(&a), a.m.x.remove.item.run.len()), (Step::Ready, 0));
+      a.act(Act::RmNew, 0.0); assert_eq!(step(&a), Step::Start); assert!(t.exists()); a.remove(&[t.clone()]); wait(&mut a); a.act(Act::RmGo, 0.0); a.opened = None; a.m.note = None; wait(&mut a); assert!(matches!(step(&a), Step::Moved(_)) && !t.exists()); assert!(a.m.note.is_some(), "the page is closed: a message says it");
+      a.act(Act::RmBack, 0.0); wait(&mut a); assert!(step(&a) == Step::Back && t.join("sleeper.exe").exists()); std::fs::remove_dir_all(&t).unwrap(); a.remove(&[PathBuf::from(std::env::var("USERPROFILE").unwrap())]); wait(&mut a); assert!(matches!(step(&a), Step::No(_)), "never the folder of the user"); a.m.note = None; }
+    // every tool can be drawn from an empty start
+    let c = a.g.ctx().unwrap(); let b = a.g.target(&c, 1200, 600).unwrap(); a.m.x = Default::default(); for v in [View::Home, View::Grid, View::Msg, View::Drop, View::Prompt, View::Wipe, View::Trans, View::Notes, View::Breathe, View::Ocr, View::Stats, View::Pause, View::Remove, View::Clips] { c.SetTarget(&b); c.BeginDraw(); let mut i = Island::new(); i.go(v, &a.m); for _ in 0..90 { i.step(0.02, &a.m); } i.draw(&Pen::new(&a.g, &c), &a.m, 600.0, 4.0, 36.0); c.EndDraw(None, None).unwrap(); }
+    a.look_on = false; crate::work::stats_end(); let _ = std::fs::remove_dir_all(&d);
+} }

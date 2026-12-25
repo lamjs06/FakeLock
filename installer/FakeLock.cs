@@ -28,8 +28,10 @@ static class Program
         try
         {
             string arg = args.Length > 0 ? args[0].TrimStart('/', '-').ToLowerInvariant() : "";
+            if (arg == "home") { Sys.Root = Dir; Lang.Load(); SettingsUi.RunHome(); return 0; }   // the Home editor, opened by the island
             if (arg == "logon") { Logon(); return 0; }   // Start with Windows: skips the install checks, starts as fast as possible
             bool uninstall = arg == "uninstall", quiet = arg == "quiet";   // quiet: install/update only, no prompt, no window
+            Sys.Root = Dir; Lang.Load();
             string self = Assembly.GetExecutingAssembly().Location;
             string ver = ReadResText("version.txt");
             string verFile = Path.Combine(Dir, "version.txt");
@@ -47,12 +49,12 @@ static class Program
             if (!uninstall && installed != ver)
             {
                 if (installed == null && !quiet && MessageBox.Show(
-                        "Install PlayIsland for this user?\n\nIt goes to " + Dir + " and needs no admin rights.\n\n" +
-                        "PlayIsland is a cosmetic lock screen, not real security.",
+                        string.Format(Lang.T("Install PlayIsland for this user?\n\nIt goes to {0} and needs no admin rights.\n\nPlayIsland is a cosmetic lock screen, not real security."), Dir),
                         "PlayIsland", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
                     return 1;
                 bool wasRunning = StopLock();
                 Directory.CreateDirectory(Dir);
+                if (installed != null) File.WriteAllText(Path.Combine(Dir, "updated.txt"), installed);   // Settings then shows what is new, not the whole tour
                 Extract();
                 string exe = Path.Combine(Dir, "FakeLock.exe");
                 if (!inDir) CopyRetry(self, exe);
@@ -73,7 +75,7 @@ static class Program
         }
         catch (Exception e)
         {
-            MessageBox.Show("PlayIsland could not start:\n\n" + e.Message, "PlayIsland", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Lang.T("PlayIsland could not start") + ":\n\n" + e.Message, "PlayIsland", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 2;
         }
     }

@@ -39,7 +39,7 @@ impl Ui<'_, '_> {
         let (u, m, p) = (self.u, self.m, self.p); let (ix, cy, x1) = (q.x + q.h / 2.0, q.cy(), q.x + q.w - self.end(q)); let c = WHITE; let say = |ic: u32, s: &str, c: C| { if ic > 0 { p.icon(ic, ix, cy, 0.46 * u, c); } self.label(s, x1, cy, 0.42, c); };
         let low = |b: u8| if b <= 20 { RED } else { WHITE };
         match g {
-            Glance::Date => say(0xE787, &format!("{} {}", MONTHS[m.clock.mo as usize - 1], m.clock.d), c),
+            Glance::Date => say(0xE787, &crate::lang::date(m.clock.mo, m.clock.d), c),
             Glance::Weather => if let Some(w) = &m.weather { say(match w.code { 0 | 1 => 0xE706, 51.. => 0xEB42, _ => 0xE753 }, &format!("{:.0}°", w.temp), c) },
             Glance::Umbrella => { let s = 0.27 * u; let top = cy - 0.02 * u; let mut v: Vec<(f32, f32)> = (0..=24).map(|i| { let t = std::f32::consts::PI * (1.0 + i as f32 / 24.0); (ix + s * t.cos(), top + s * t.sin()) }).collect();
                 // three scallops back along the lower edge, then the stick with its hook

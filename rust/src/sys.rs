@@ -4,9 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 use windows::{core::*, Foundation::TypedEventHandler, Win32::Foundation::*, Win32::Media::Audio::Endpoints::*, Win32::Media::Audio::*, Win32::System::Com::*, Win32::System::Registry::*, Win32::System::Threading::*, Win32::UI::Accessibility::*, Win32::UI::Input::KeyboardAndMouse::*, Win32::UI::WindowsAndMessaging::*};
 pub static LOCKED: AtomicBool = AtomicBool::new(false);
+/// the island is on and shows the keys, so Lenovo's own pop-ups go
+pub static ISLAND: AtomicBool = AtomicBool::new(false);
 pub static REAL_LOCK: AtomicBool = AtomicBool::new(false);
 /// Ctrl + Alt + M belongs to the reminders, unless they are off in Settings
 pub static REMIND: AtomicBool = AtomicBool::new(true);
+pub static TRANSLATE: AtomicBool = AtomicBool::new(true); pub static SCAN: AtomicBool = AtomicBool::new(true);
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 fn note(n: Note) { let h = n.hold(); send(Ev::Note(n, h)); }
 fn text(ic: u32, c: C, a: &str, b: &str, s: f64) { send(Ev::Note(Note::Text(ic, c, a.into(), b.into()), s)); }
@@ -27,7 +30,7 @@ pub fn keys() {
 /// Win as this hook saw it: when it last went down, 0 = up. Windows' own answer is wrong when another hook ate the key
 static WIN: AtomicU32 = AtomicU32::new(0);
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Do { Pass, Eat, Lock, Record, Usage, Remind }
+enum Do { Pass, Eat, Lock, Record, Usage, Remind, Translate, Scan }
 /// what happens to a key. A release always goes through: a swallowed one leaves the key held down for Windows, and then every letter is a Win shortcut
 fn verdict(vk: VIRTUAL_KEY, down: bool, (win, ctrl, alt): (bool, bool, bool), locked: bool, real: bool) -> Do {
     if !down { return Do::Pass; }
@@ -35,21 +38,25 @@ fn verdict(vk: VIRTUAL_KEY, down: bool, (win, ctrl, alt): (bool, bool, bool), lo
         // keys that would open something behind the lock. Ctrl+Alt+Del always stays with Windows
         return if matches!(vk, VK_LWIN | VK_RWIN | VK_APPS) || (alt && matches!(vk, VK_TAB | VK_ESCAPE | VK_F4 | VK_SPACE)) || (ctrl && vk == VK_ESCAPE) || (win && !matches!(vk, VK_VOLUME_DOWN | VK_VOLUME_UP | VK_VOLUME_MUTE)) { Do::Eat } else { Do::Pass };
     }
-    match vk { VK_L if win && !real => Do::Lock, VK_R if ctrl && alt => Do::Record, VK_U if ctrl && alt => Do::Usage, VK_M if ctrl && alt && REMIND.load(Relaxed) => Do::Remind, _ => Do::Pass }
+    match vk { VK_L if win && !real => Do::Lock, VK_R if ctrl && alt => Do::Record, VK_U if ctrl && alt => Do::Usage, VK_M if ctrl && alt && REMIND.load(Relaxed) => Do::Remind, VK_T if ctrl && alt && TRANSLATE.load(Relaxed) => Do::Translate, VK_O if ctrl && alt && SCAN.load(Relaxed) => Do::Scan, _ => Do::Pass }
 }
 /// Win goes up for Windows too, also when the finger is still on it: the first letter of the password must be a letter
 pub fn release_win() { unsafe { WIN.store(0, Relaxed); for k in [VK_LWIN, VK_RWIN] { if GetAsyncKeyState(k.0 as i32) < 0 { keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0); keybd_event(k.0 as u8, 0, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY, 0); } } } }
 unsafe extern "system" fn key(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n >= 0 {
+        // KeyWipe: a press goes nowhere; a release always goes through
+        if crate::work::keys_locked() && matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) { return LRESULT(1); }
         let k = &*(l.0 as *const KBDLLHOOKSTRUCT); let vk = VIRTUAL_KEY(k.vkCode as u16); let down = w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN; let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0; let locked = LOCKED.load(Relaxed);
         if matches!(vk, VK_LWIN | VK_RWIN) { WIN.store(if down && !locked { k.time.max(1) } else { 0 }, Relaxed); }
         let at = WIN.load(Relaxed); let win = held(VK_LWIN) || held(VK_RWIN) || (at != 0 && k.time.wrapping_sub(at) < 5000);
         let (ctrl, alt) = (held(VK_CONTROL), held(VK_MENU) || k.flags.0 & LLKHF_ALTDOWN.0 != 0);
+        // PrintScreen, Win + Shift + S, and Ctrl or Win + Shift + 3, 4, 5
+        if down && !locked && (vk == VK_SNAPSHOT || held(VK_SHIFT) && (win && vk == VK_S || (win || ctrl) && matches!(vk, VK_3 | VK_4 | VK_5))) { crate::behind::show(12_000); }
         match verdict(vk, down, (win, ctrl, alt), locked, REAL_LOCK.load(Relaxed)) {
             Do::Pass => {} Do::Eat => return LRESULT(1),
             // a dummy key, so letting go of Win does not open the Start menu
             Do::Lock => { keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0); send(Ev::Key(Key::Lock)); return LRESULT(1); }
-            Do::Record => { send(Ev::Key(Key::Record)); return LRESULT(1); } Do::Usage => { send(Ev::Key(Key::Usage)); return LRESULT(1); } Do::Remind => { send(Ev::Key(Key::Remind)); return LRESULT(1); }
+            Do::Record => { send(Ev::Key(Key::Record)); return LRESULT(1); } Do::Usage => { send(Ev::Key(Key::Usage)); return LRESULT(1); } Do::Remind => { send(Ev::Key(Key::Remind)); return LRESULT(1); } Do::Translate => { send(Ev::Key(Key::Translate)); return LRESULT(1); } Do::Scan => { send(Ev::Key(Key::Scan)); return LRESULT(1); }
         }
         if down { match vk {
             VK_CAPITAL => note(Note::Caps(GetKeyState(VK_CAPITAL.0 as i32) & 1 == 0)), VK_NUMLOCK => note(Note::Num(GetKeyState(VK_NUMLOCK.0 as i32) & 1 == 0)),
@@ -132,19 +139,69 @@ fn in_use(cap: &str) -> Vec<String> {
     } }
     out
 }
+// Windows 11 26H2 no longer writes the use of the camera and microphone to the registry, so both are also asked where they run
+/// the programs that record from a microphone now. An app that shows itself in WebView2 (WhatsApp) records in a child process, so the parents count too
+fn mics(e: &IMMDeviceEnumerator) -> Vec<String> { unsafe {
+    let mut pids = vec![]; let Ok(all) = e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return vec![] };
+    for i in 0..all.GetCount().unwrap_or(0) { let _ = (|| -> Result<()> {
+        let l = all.Item(i)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+        for j in 0..l.GetCount()? { let c = l.GetSession(j)?; if c.GetState()? == AudioSessionStateActive { pids.push(c.cast::<IAudioSessionControl2>()?.GetProcessId()?); } } Ok(()) })(); }
+    if pids.is_empty() { return vec![]; } let all = processes(); let mut out = vec![];
+    for mut p in pids { for _ in 0..4 { let Some(x) = all.iter().find(|x| x.0 == p) else { break }; out.push(x.2.clone()); if !x.2.to_lowercase().contains("webview2") { break; } p = x.1; } }
+    out
+} }
+/// "Animation effects" of Windows is off: the island then changes at once instead of growing and sliding
+pub fn calm() -> bool { let mut on = BOOL(1); unsafe { let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); } !on.as_bool() }
+/// every process: its id, its parent, its file name
+pub(crate) fn processes() -> Vec<(u32, u32, String)> { unsafe {
+    use windows::Win32::System::Diagnostics::ToolHelp::*; let mut out = vec![]; let Ok(h) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+    let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() }; let mut more = Process32FirstW(h, &mut e);
+    while more.is_ok() { let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len()); out.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n]))); more = Process32NextW(h, &mut e); }
+    let _ = CloseHandle(h); out
+} }
+/// Windows calls it when a program starts or stops a camera
+#[implement(windows::Win32::Media::MediaFoundation::IMFSensorActivitiesReportCallback)]
+struct CamCb(std::sync::Arc<std::sync::Mutex<Vec<String>>>, isize);
+impl windows::Win32::Media::MediaFoundation::IMFSensorActivitiesReportCallback_Impl for CamCb_Impl {
+    fn OnActivitiesReport(&self, r: Option<&windows::Win32::Media::MediaFoundation::IMFSensorActivitiesReport>) -> Result<()> { unsafe {
+        let Some(r) = r else { return Ok(()) }; let mut on = self.0.lock().unwrap();
+        for i in 0..r.GetCount()? {
+            let s = r.GetActivityReport(i)?; let mut b = [0u16; 512]; let mut n = 0; s.GetSymbolicLink(&mut b, &mut n)?; let id = String::from_utf16_lossy(&b[..(n as usize).min(512)]);
+            on.retain(|x| *x != id); if (0..s.GetProcessCount()?).any(|j| s.GetProcessActivity(j).and_then(|a| a.GetStreamingState()).map_or(false, |b| b.as_bool())) { on.push(id); }
+        }
+        drop(on); let _ = SetEvent(HANDLE(self.1 as _)); Ok(())
+    } }
+}
 pub fn call_app(users: &[String]) -> Option<String> { users.iter().find_map(|u| { let l = u.to_lowercase(); if l.contains("whatsapp") { Some("WhatsApp".into()) } else if l.contains("discord") { Some("Discord".into()) } else { None } }) }
 pub fn privacy() {
     small_thread("privacy", || unsafe {
-        let mut k = HKEY::default(); if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore"), 0, KEY_NOTIFY | KEY_READ, &mut k).is_err() { return; }
-        let mut last = (false, false, false, false, None);
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED); let _ = windows::Win32::Media::MediaFoundation::MFStartup(windows::Win32::Media::MediaFoundation::MF_VERSION, windows::Win32::Media::MediaFoundation::MFSTARTUP_LITE); let Ok(wake) = CreateEventW(None, false, false, None) else { return };
+        let mut k = HKEY::default(); let reg = RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore"), 0, KEY_NOTIFY | KEY_READ, &mut k).is_ok();
+        let e: Option<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok(); let cams = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let cb: windows::Win32::Media::MediaFoundation::IMFSensorActivitiesReportCallback = CamCb(cams.clone(), wake.0 as isize).into();
+        let _watch = windows::Win32::Media::MediaFoundation::MFCreateSensorActivityMonitor(&cb).and_then(|w| w.Start().map(|_| w)).map_err(|x| log(&format!("camera in use: {x}")));
+        let mut last = (false, false, false, false, None); let mut armed = false;
         loop {
-            let (m, c) = (in_use("microphone"), in_use("webcam")); let films = || !in_use("graphicsCaptureProgrammatic").is_empty() || !in_use("graphicsCaptureWithoutBorder").is_empty();
+            // armed before reading, so no change is missed
+            if reg && !armed { armed = RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, wake, true).is_ok(); }
+            let mut m = in_use("microphone"); if let Some(e) = &e { m.extend(mics(e)); } let c = !cams.lock().unwrap().is_empty() || !in_use("webcam").is_empty(); let films = || !in_use("graphicsCaptureProgrammatic").is_empty() || !in_use("graphicsCaptureWithoutBorder").is_empty();
             // a screenshot is over at once and gets no dot
-            let screen = films() && (last.2 || { std::thread::sleep(Duration::from_millis(1200)); films() }); let now = (!c.is_empty(), !m.is_empty(), screen, !in_use("location").is_empty(), call_app(&m));
+            let screen = films() && (last.2 || { std::thread::sleep(Duration::from_millis(1200)); films() }); let now = (c, !m.is_empty(), screen, !in_use("location").is_empty(), call_app(&m));
             if now != last { last = now.clone(); send(Ev::Privacy { cam: now.0, mic: now.1, screen: now.2, place: now.3, call: now.4 }); }
-            if RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, None, false).is_err() { return; } std::thread::sleep(Duration::from_millis(250));
+            // the microphone has no message for this, so it is looked at every 2 s
+            if WaitForSingleObject(wake, 2000) == WAIT_OBJECT_0 { armed = false; std::thread::sleep(Duration::from_millis(250)); }
         }
     });
+}
+#[cfg(test)]
+mod in_use_now {
+    use super::*;
+    /// what uses the microphone and the cameras on this PC at this moment
+    #[test] #[ignore] fn show() { unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED); let _ = windows::Win32::Media::MediaFoundation::MFStartup(windows::Win32::Media::MediaFoundation::MF_VERSION, windows::Win32::Media::MediaFoundation::MFSTARTUP_LITE); let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap(); let wake = CreateEventW(None, false, false, None).unwrap(); let cams = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let cb: windows::Win32::Media::MediaFoundation::IMFSensorActivitiesReportCallback = CamCb(cams.clone(), wake.0 as isize).into(); let w = windows::Win32::Media::MediaFoundation::MFCreateSensorActivityMonitor(&cb).unwrap(); w.Start().unwrap();
+        for _ in 0..8 { let t = std::time::Instant::now(); let m = mics(&e); println!("mic {m:?} ({} us) cam {:?}", t.elapsed().as_micros(), cams.lock().unwrap()); std::thread::sleep(Duration::from_millis(1000)); } let _ = w.Stop();
+    } }
 }
 
 // ---- toasts ----
@@ -194,7 +251,7 @@ pub fn toasts() {
                 let Ok(app) = n.AppInfo().and_then(|a| a.DisplayInfo()).and_then(|d| d.DisplayName()) else { continue }; let app = app.to_string();
                 let t: Vec<String> = n.Notification().and_then(|n| n.Visual()).and_then(|v| v.GetBinding(&KnownNotificationBindings::ToastGeneric()?)).and_then(|b| b.GetTextElements()).map(|e| e.into_iter().filter_map(|x| x.Text().ok()).map(|s| s.to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
                 if let Some(who) = ringing(&app, &t) { send(Ev::Ring(app, who)); continue; }
-                let icon = n.AppInfo().and_then(|a| a.DisplayInfo()).and_then(|d| d.GetLogo(windows::Foundation::Size { Width: 96.0, Height: 96.0 })).and_then(|l| read_stream(&l)).ok(); let pic = n.AppInfo().and_then(|a| a.AppUserModelId()).map_or(0, |id| app_icon(&id)); send(Ev::Toast(app, t.first().cloned().unwrap_or_default(), t.get(1..).unwrap_or_default().join("\n"), icon, pic));
+                let icon = n.AppInfo().and_then(|a| a.DisplayInfo()).and_then(|d| d.GetLogo(windows::Foundation::Size { Width: 96.0, Height: 96.0 })).and_then(|l| read_stream(&l)).ok(); let pic = n.AppInfo().and_then(|a| a.AppUserModelId()).map_or(0, |id| app_icon(&id)); let back = n.AppInfo().and_then(|a| a.AppUserModelId()).map(|id| crate::work::back(&id.to_string(), n.Id().unwrap_or(0), n.AppInfo().and_then(|a| a.Package()).and_then(|p| p.InstalledLocation()).and_then(|f| f.Path()).ok().map(|p| p.to_string().into()))).unwrap_or_default(); send(Ev::Toast(app, t.first().cloned().unwrap_or_default(), t.get(1..).unwrap_or_default().join("\n"), icon, pic, back));
             } }
             seen = Some(ids); Ok(())
         };
@@ -229,26 +286,64 @@ pub fn bluetooth() {
 }
 
 // ---- downloads, copies, Quick Share ----
-#[link(name = "winsqlite3", kind = "raw-dylib")]
-extern "system" { fn sqlite3_open_v2(f: *const u8, db: *mut isize, flags: i32, vfs: *const u8) -> i32; fn sqlite3_prepare_v2(db: isize, q: *const u8, n: i32, st: *mut isize, t: *mut isize) -> i32; fn sqlite3_bind_text16(st: isize, i: i32, t: *const u16, n: i32, d: isize) -> i32; fn sqlite3_step(st: isize) -> i32; fn sqlite3_column_int64(st: isize, i: i32) -> i64; fn sqlite3_finalize(st: isize) -> i32; fn sqlite3_close(db: isize) -> i32; }
-/// full size of a running download, from a copy of the browser's history
+/// full size of a running download. Chrome and Edge keep running downloads in a LevelDB (`shared_proto_db`), not in their history; its log is plain
+/// shortcut: reads only the log, not the packed .ldb files; right after a repack the size is unknown until the browser writes again
 fn dl_total(part: &std::path::Path) -> Option<u64> {
-    let la = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").ok()?); let p = wide(&part.to_string_lossy()); let tmp = std::env::temp_dir().join("fakelock-hist.db");
-    for h in ["Google\\Chrome\\User Data\\Default\\History", "Microsoft\\Edge\\User Data\\Default\\History"] { unsafe {
-        if std::fs::copy(la.join(h), &tmp).is_err() { continue; } let f = format!("{}\0", tmp.display()); let (mut db, mut st, mut r) = (0, 0, 0);
-        if sqlite3_open_v2(f.as_ptr(), &mut db, 1, std::ptr::null()) == 0 && sqlite3_prepare_v2(db, c"select total_bytes from downloads where state = 0 and current_path = ?1 collate nocase order by id desc limit 1".as_ptr() as _, -1, &mut st, std::ptr::null_mut()) == 0 { sqlite3_bind_text16(st, 1, p.as_ptr(), -1, -1); if sqlite3_step(st) == 100 { r = sqlite3_column_int64(st, 0); } sqlite3_finalize(st); }
-        sqlite3_close(db); let _ = std::fs::remove_file(&tmp); if r > 0 { return Some(r as u64); }
-    } }
-    None
+    let la = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").ok()?);
+    ["Google\\Chrome", "Microsoft\\Edge"].iter().find_map(|b| std::fs::read_dir(la.join(b).join("User Data\\Default\\shared_proto_db")).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "log")).find_map(|p| log_total(&std::fs::read(p).ok()?, &part.to_string_lossy())))
+}
+/// the newest size a LevelDB log gives for the download saved at `part`; the browser may be writing it, so every read is checked
+fn log_total(d: &[u8], part: &str) -> Option<u64> {
+    let part = part.to_lowercase(); let (mut i, mut rec, mut found) = (0, vec![], None);
+    while let Some(h) = d.get(i..i + 7) {
+        let left = 32768 - i % 32768; if left < 7 { i += left; continue; }
+        let (n, kind) = (u16::from_le_bytes([h[4], h[5]]) as usize, h[6]); let Some(x) = d.get(i + 7..i + 7 + n) else { break }; i += 7 + n;
+        match kind { 1 | 2 => rec.clear(), 3 | 4 => {} _ => break } rec.extend_from_slice(x);
+        if kind == 1 || kind == 4 { let mut r = rec.get(12..).unwrap_or(&[]); while let Some(v) = put(&mut r) { if let Some(t) = entry(v, &part) { found = Some(t); } } }
+    }
+    return found.filter(|t| *t > 0);
+    fn num(b: &mut &[u8]) -> Option<u64> { let mut v = 0; for s in (0..64).step_by(7) { let (c, r) = b.split_first()?; *b = r; v |= ((c & 127) as u64) << s; if *c < 128 { return Some(v); } } None }
+    fn bytes<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> { let n = num(b)? as usize; let v = b.get(..n)?; *b = &b[n..]; Some(v) }
+    /// the value of the next change; empty for a removed key
+    fn put<'a>(r: &mut &'a [u8]) -> Option<&'a [u8]> { let (k, x) = r.split_first()?; *r = x; bytes(r)?; if *k == 1 { bytes(r) } else { Some(&[]) } }
+    /// one protobuf field: number, value, bytes
+    fn field<'a>(b: &mut &'a [u8]) -> Option<(u64, u64, &'a [u8])> { let t = num(b)?; Some(match t & 7 { 0 => (t >> 3, num(b)?, &[]), 2 => (t >> 3, 0, bytes(b)?), k @ (1 | 5) => { let n = if k == 1 { 8 } else { 4 }; let v = b.get(..n)?; *b = &b[n..]; (t >> 3, 0, v) } _ => return None }) }
+    fn sub(mut b: &[u8], id: u64) -> Option<&[u8]> { while let Some(f) = field(&mut b) { if f.0 == id { return Some(f.2); } } None }
+    /// Chromium's download_entry.proto: entry 1, in progress 4, total_bytes 10, current_path 13 (8 bytes of header, then UTF-16)
+    fn entry(v: &[u8], part: &str) -> Option<u64> {
+        let mut b = sub(sub(v, 1)?, 4)?; let (mut t, mut on) = (0, false);
+        while let Some((id, n, x)) = field(&mut b) { if id == 10 { t = n; } if id == 13 { let w: Vec<u16> = x.get(8..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect(); on = String::from_utf16_lossy(&w).trim_end_matches('\0').to_lowercase() == part; } }
+        on.then_some(t)
+    }
+}
+/// a finished download keeps the time its partial file was made; a cancelled one leaves nothing.
+/// Firefox (.part) puts the file over an empty one, so there a fresh file of that size counts too
+fn finished(dir: &std::path::Path, part: &std::path::Path, n: u64, made: Option<std::time::SystemTime>) -> bool {
+    let ff = part.extension().map_or(false, |x| x.eq_ignore_ascii_case("part"));
+    std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).any(|m| m.is_file() && m.len() >= n && (made.is_some() && m.created().ok() == made || ff && m.modified().ok().and_then(|t| t.elapsed().ok()).map_or(false, |d| d.as_secs() < 5)))
+}
+/// the Downloads folder, and the folders Chrome and Edge save to
+/// shortcut: read once at start and only for the first profile; a new folder counts after a restart
+fn download_dirs(home: &std::path::Path, prefs: &[serde_json::Value]) -> Vec<std::path::PathBuf> {
+    let mut v = vec![home.join("Downloads")];
+    for p in prefs { for k in ["/download/default_directory", "/savefile/default_directory"] { if let Some(d) = p.pointer(k).and_then(|d| d.as_str()).filter(|d| !d.is_empty()) {
+        let same = |a: &std::path::Path| a.to_string_lossy().trim_end_matches('\\').to_lowercase(); let d = std::path::PathBuf::from(d); if !v.iter().any(|x| same(x) == same(&d)) { v.push(d); }
+    } } }
+    v
 }
 pub fn downloads() {
-    let dir = std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads"); let d2 = dir.clone(); let mut live: std::collections::HashMap<std::path::PathBuf, (Option<u64>, u64)> = Default::default();
+    let la = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default());
+    let prefs: Vec<_> = ["Google\\Chrome", "Microsoft\\Edge"].iter().filter_map(|b| read_json(&la.join(b).join("User Data\\Default\\Preferences"))).collect();
+    for d in download_dirs(std::path::Path::new(&std::env::var("USERPROFILE").unwrap_or_default()), &prefs) { downloads_in(d); }
+}
+fn downloads_in(dir: std::path::PathBuf) {
+    let d2 = dir.clone(); let mut live: std::collections::HashMap<std::path::PathBuf, (Option<u64>, u64, Option<std::time::SystemTime>)> = Default::default();
     // a growing file gives no folder event, so look twice a second while something downloads
     watch_dir(dir, false, 400, move || loop {
         let fresh = |m: &std::fs::Metadata| m.modified().ok().and_then(|t| t.elapsed().ok()).map_or(true, |d| d.as_secs() < 60);   // not an old, given up download
-        let parts: Vec<_> = std::fs::read_dir(&d2).into_iter().flatten().flatten().filter(|e| { let n = e.file_name().to_string_lossy().to_lowercase(); [".crdownload", ".part", ".partial", ".opdownload"].iter().any(|x| n.ends_with(x)) }).filter_map(|e| { let m = std::fs::metadata(e.path()).ok().filter(&fresh)?; Some((e.path(), m.len())) }).collect();
-        for (p, n) in &parts { let e = live.entry(p.clone()).or_insert((None, 0)); if e.0.is_none() { e.0 = dl_total(p); } e.1 = *n; send(Ev::Prog(Prog { id: p.to_string_lossy().into(), title: "Downloading".into(), sub: String::new(), t: e.0.map(|t| (*n as f32 / t as f32).min(1.0)), done: false, at: 0.0, from: 0.0 })); }
-        live.retain(|p, (t, n)| { let on = parts.iter().any(|x| x.0 == *p); if !on { let id = p.to_string_lossy().to_string(); if !p.exists() && t.map_or(*n > 0, |t| *n + (4 << 20) >= t || *n * 10 > t * 9) { send(Ev::Prog(Prog { id, title: "Downloaded".into(), sub: String::new(), t: Some(1.0), done: true, at: 0.0, from: 0.0 })); } else { send(Ev::ProgGone(id)); } } on });
+        let parts: Vec<_> = std::fs::read_dir(&d2).into_iter().flatten().flatten().filter(|e| { let n = e.file_name().to_string_lossy().to_lowercase(); [".crdownload", ".part", ".partial", ".opdownload"].iter().any(|x| n.ends_with(x)) }).filter_map(|e| { let m = std::fs::metadata(e.path()).ok().filter(&fresh)?; Some((e.path(), m.len(), m.created().ok())) }).collect();
+        for (p, n, made) in &parts { let e = live.entry(p.clone()).or_insert((None, 0, *made)); if e.0.is_none() { e.0 = dl_total(p); } e.1 = *n; send(Ev::Prog(Prog { id: p.to_string_lossy().into(), title: "Downloading".into(), sub: String::new(), t: e.0.map(|t| (*n as f32 / t as f32).min(1.0)), done: false, at: 0.0, from: 0.0 })); }
+        live.retain(|p, (_, n, made)| { let on = parts.iter().any(|x| x.0 == *p); if !on { let id = p.to_string_lossy().to_string(); if !p.exists() && finished(&d2, p, *n, *made) { send(Ev::Prog(Prog { id, title: "Downloaded".into(), sub: String::new(), t: Some(1.0), done: true, at: 0.0, from: 0.0 })); } else { send(Ev::ProgGone(id)); } } on });
         if live.is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(500));
     });
 }
@@ -297,14 +392,18 @@ fn call_window(id: isize) { small_thread("call window", move || unsafe {
 }); }
 /// Explorer copies, 7-Zip and WinRAR show "45% ..." in the title of their own window
 unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    if obj != 0 || h.0.is_null() || GetAncestor(h, GA_ROOT) != h { return; } let (_, c) = title(h); if exe_of(h).to_lowercase().starts_with("whatsapp") { return call_window(h.0 as isize); }
+    if obj != 0 || h.0.is_null() || GetAncestor(h, GA_ROOT) != h { return; } let (_, c) = title(h); let exe = exe_of(h).to_lowercase(); if exe.starts_with("whatsapp") { return call_window(h.0 as isize); }
+    // Lenovo's own key pop-ups would show the same thing twice. Some are plain dialogs (#32770), so this comes before the copy windows
+    if lenovo_keys(&exe) { let st = GetWindowLongW(h, GWL_STYLE) as u32; if ISLAND.load(Relaxed) && st & WS_POPUP.0 != 0 && st & WS_CAPTION.0 != WS_CAPTION.0 { let _ = ShowWindow(h, SW_HIDE); } return; }
     if c == "OperationStatusWindow" || c == "#32770" || c.starts_with("7-Zip") { let id = h.0 as isize; small_thread("copy", move || { let h = HWND(id as _); let mut seen = false; for i in 0.. {
         std::thread::sleep(Duration::from_millis(400)); if !IsWindow(h).as_bool() || !IsWindowVisible(h).as_bool() { break; }
         match percent(&title(h).0) { Some(p) => { seen = true; send(Ev::Prog(Prog { id: format!("w{id}"), title: "Copying".into(), sub: String::new(), t: Some(p), done: false, at: 0.0, from: 0.0 })) } None if !seen && i > 10 => return, _ => {} }
     } if seen { send(Ev::Prog(Prog { id: format!("w{id}"), title: "Done".into(), sub: String::new(), t: Some(1.0), done: true, at: 0.0, from: 0.0 })); } }); return; }
-    // Lenovo's own key pop-ups would sit on top of the island
-    let st = GetWindowLongW(h, GWL_STYLE) as u32; if st & WS_POPUP.0 != 0 && st & WS_CAPTION.0 != WS_CAPTION.0 && exe_of(h).eq_ignore_ascii_case("utility.exe") { let _ = ShowWindow(h, SW_HIDE); }
 }
+/// the Lenovo programs that show a pop-up for each Fn key: Lenovo Utility, and its newer driver version. `exe` in small letters
+fn lenovo_keys(exe: &str) -> bool { exe == "utility.exe" || exe.starts_with("fnhotkey") }
+#[cfg(test)]
+#[test] fn knows_the_lenovo_key_programs() { assert!(lenovo_keys("utility.exe") && lenovo_keys("fnhotkeyutility.exe") && lenovo_keys("fnhotkeycapslknumlk.exe")); assert!(!lenovo_keys("explorer.exe") && !lenovo_keys("7zfm.exe") && !lenovo_keys("")); }
 /// The desktop and its parts cover the whole screen too, but they are not a fullscreen app. The WacOS desktop is a window of WacOSShell
 pub fn is_desktop(exe: &str) -> bool { let e = exe.to_ascii_lowercase(); let e = e.trim_end_matches(".exe"); e.starts_with("wacos") || matches!(e, "explorer" | "shellexperiencehost" | "searchhost" | "startmenuexperiencehost" | "powershell") }
 /// The first real window at this point is an app: not the desktop, not a bar, not something the mouse goes through
@@ -396,6 +495,20 @@ mod tests {
     #[test] #[ignore] fn reads_a_window() { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); let h = FindWindowW(None, &HSTRING::from("island-call-test")).unwrap(); let v = texts(h); println!("{v:?}"); assert_eq!(caller(&v), Some("Ana".into())); } }
     #[test] fn finds_the_caller() { let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>(); assert_eq!(ringing("WhatsApp", &t(&["Ana", "Incoming voice call"])), Some("Ana".into())); assert_eq!(ringing("WhatsApp", &t(&["Ana", "Missed voice call"])), None); assert_eq!(ringing("WhatsApp", &t(&["Ana", "hello"])), None); assert_eq!(ringing("Mail", &t(&["Ana", "Incoming call"])), None); }
     #[test] fn quick_share_log() { assert_eq!(quick_share_status("x status: kInProgress, is_final_status: 0, is_self_share: 0, progress: 42.5\n"), Some((true, false, 42.5))); assert_eq!(quick_share_status("status: kComplete, is_final_status: 1, is_self_share: 0, progress: 100").unwrap().1, true); assert_eq!(quick_share_status("nothing"), None); }
+    #[test] fn browser_folders() {
+        let h = std::path::Path::new("C:\\Users\\a"); let j = |a: &str, b: &str| serde_json::json!({ "download": { "default_directory": a }, "savefile": { "default_directory": b } }); let p = std::path::PathBuf::from;
+        assert_eq!(download_dirs(h, &[]), [p("C:\\Users\\a\\Downloads")]); assert_eq!(download_dirs(h, &[serde_json::json!({}), j("", "c:\\users\\A\\downloads\\")]).len(), 1);
+        assert_eq!(download_dirs(h, &[j("D:\\", "d:\\"), j("E:\\x", "D:\\")]), [p("C:\\Users\\a\\Downloads"), p("D:\\"), p("E:\\x")]);
+    }
+    #[test] fn download_size_from_the_browser_log() {
+        let f = |id: u8, v: &[u8]| { let mut b = vec![id << 3 | 2, v.len() as u8]; b.extend_from_slice(v); b };
+        let value = |size: u8| { let mut path = vec![0; 8]; path.extend("D:\\a.crdownload".encode_utf16().flat_map(|c| c.to_le_bytes())); let mut p = vec![10 << 3, 0x80 | size, 1]; p.extend(f(13, &path)); f(1, &f(4, &p)) };
+        let rec = |v: Vec<u8>| { let mut b = vec![0; 12]; b.extend([1, 1, b'k', v.len() as u8]); b.extend(v); b }; let frame = |k: u8, x: &[u8]| { let mut b = vec![0; 4]; b.extend((x.len() as u16).to_le_bytes()); b.push(k); b.extend_from_slice(x); b };
+        let (a, b) = (rec(value(1)), rec(value(2))); let mut d = frame(1, &a); assert_eq!(log_total(&d, "d:\\A.crdownload"), Some(129)); assert_eq!(log_total(&d, "D:\\b.crdownload"), None);
+        d.extend(frame(2, &b[..20])); d.extend(frame(4, &b[20..])); assert_eq!(log_total(&d, "D:\\a.crdownload"), Some(130)); for n in 0..d.len() { log_total(&d[..n], "D:\\a.crdownload"); }   // half written: no panic
+    }
+    /// prints what the island hears for 30 s; start a download in the browser meanwhile
+    #[test] #[ignore] fn hears_downloads() { let r = channel(); downloads(); let t = std::time::Instant::now(); while t.elapsed().as_secs() < 30 { match r.recv_timeout(Duration::from_millis(500)) { Ok(Ev::Prog(p)) => println!("{:5.1} {} {:?} {}", t.elapsed().as_secs_f32(), p.title, p.t, p.id), Ok(Ev::ProgGone(i)) => println!("{:5.1} gone {i}", t.elapsed().as_secs_f32()), _ => {} } } }
     #[test] fn title_percent() { assert_eq!(percent("45% complete"), Some(0.45)); assert_eq!(percent("7 % Extracting"), Some(0.07)); assert_eq!(percent("100%"), Some(1.0)); assert_eq!(percent("abc"), None); }
 }
 /// the Windows sign-in screen shows the same wallpaper, so sign-in runs into the fake lock without a change of picture
@@ -425,4 +538,11 @@ pub fn bright(x: i32, y: i32, w: i32, h: i32) -> f32 { unsafe {
     let i = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() }; let mut o = 0.0;
     if let Ok(b) = CreateDIBSection(d, &i, DIB_RGB_COLORS, &mut p, None, 0) { let old = SelectObject(d, b); if BitBlt(d, 0, 0, w, h, s, x, y, SRCCOPY).is_ok() { let _ = GdiFlush(); let px = std::slice::from_raw_parts(p as *const [u8; 4], (w * h) as usize); o = px.iter().map(|c| 0.114 * c[0] as f32 + 0.587 * c[1] as f32 + 0.299 * c[2] as f32).sum::<f32>() / px.len() as f32 / 255.0; } SelectObject(d, old); let _ = DeleteObject(b); }
     let _ = DeleteDC(d); ReleaseDC(None, s); o
+} }
+/// needs a Lenovo with FnHotkeyUtility: its pop-up is shown, and must be gone again; with the island off it stays
+#[cfg(test)]
+#[test] #[ignore] fn hides_the_lenovo_pop_up() { unsafe {
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL { if title(h).1 == "#32770" && lenovo_keys(&exe_of(h).to_lowercase()) { *(l.0 as *mut HWND) = h; return FALSE; } TRUE }
+    let mut h = HWND::default(); let _ = EnumWindows(Some(each), LPARAM(&mut h as *mut _ as isize)); assert!(!h.0.is_null(), "no Lenovo pop-up on this PC"); windows_shown(); std::thread::sleep(Duration::from_millis(300));
+    for on in [false, true] { ISLAND.store(on, Relaxed); let _ = ShowWindow(h, SW_SHOWNOACTIVATE); let t = std::time::Instant::now(); while IsWindowVisible(h).as_bool() && t.elapsed().as_millis() < 500 { std::thread::sleep(Duration::from_millis(1)); } let seen = IsWindowVisible(h).as_bool(); println!("island {on}: visible {seen} after {} ms", t.elapsed().as_millis()); let _ = ShowWindow(h, SW_HIDE); assert_eq!(seen, !on); }
 } }

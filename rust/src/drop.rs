@@ -31,14 +31,19 @@ impl Knob {
 pub enum Part { Out, Back, In }
 /// 0 to 1 between `a` and `b`, soft at both ends
 pub fn smooth(a: f32, b: f32, t: f32) -> f32 { let t = ((t - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+static FLAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// all glass off in Settings: a drop then blurs softly and bends nothing
+pub fn flat() -> bool { FLAT.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn glass_off(off: bool) { FLAT.store(off, std::sync::atomic::Ordering::Relaxed); }
+/// a dark `rest` makes dark glass, as on the iPhone: no white on it, hardly an edge, and a little colour split where it bends.
 /// draws the drop `q` in the colour `rest`, or as glass where `lift` is 1. `under` draws what lies there
 pub fn draw(p: &Pen, q: R, lift: f32, rest: C, a: f32, under: impl Fn(&Pen, Part)) {
-    if a <= 0.003 { return under(p, Part::Out); } let l = lift.clamp(0.0, 1.0); let rad = q.h / 2.0;
+    if a <= 0.003 { return under(p, Part::Out); } let l = lift.clamp(0.0, 1.0); let rad = q.h / 2.0; let dark = rest.0 < 0.5;
     // at rest nothing bends: no masks, they cost a lot on every frame
     if l <= 0.02 { under(p, Part::Out); p.rr(q, rad, rest.a(a)); return p.clip(q, || if a >= 1.0 { under(p, Part::In) } else { p.layer(q, rad, a, || under(p, Part::In)) }); }
     p.outside(q, rad, a, || under(p, Part::Out));
-    p.layer(q, rad, a, || { let all = |p: &Pen| { if l > 0.02 { under(p, Part::Back); } p.rr(q.inset(-q.h), 0.0, rest.a(1.0 - l)); under(p, Part::In) }; if l > 0.02 { p.bent(q, rad, l, all); p.rr(q, rad, WHITE.a(0.07 * l)); } else { all(p) } });
-    if l > 0.02 { p.rim(q, rad, l * a); }
+    p.layer(q, rad, a, || { let all = |p: &Pen| { if l > 0.02 { under(p, Part::Back); } p.rr(q.inset(-q.h), 0.0, rest.a(1.0 - l)); under(p, Part::In) }; if FLAT.load(std::sync::atomic::Ordering::Relaxed) { p.blurred(0.09 * q.h * l, all); } else if l > 0.02 { p.bent(q, rad, l, if dark { 0.16 } else { 0.0 }, all); if !dark { p.rr(q, rad, WHITE.a(0.07 * l)); } } else { all(p) } });
+    if l > 0.02 { if dark { p.stroke_rr(q, rad, BLACK.a(0.55 * l * a), 1.0); p.rim(q, rad, 0.26 * l * a); } else { p.rim(q, rad, l * a); } }
 }
 impl Pen<'_> {
     /// everything but the rounded rectangle `q`; with `a` below 1 a part of it shows inside too
@@ -46,16 +51,21 @@ impl Pen<'_> {
         let all = r(-9e3, -9e3, 2e4, 2e4); let hole = || -> windows::core::Result<ID2D1Geometry> { let o: ID2D1Geometry = windows::core::Interface::cast(&self.g.f.CreateRectangleGeometry(&all.f())?)?; let i: ID2D1Geometry = windows::core::Interface::cast(&self.g.f.CreateRoundedRectangleGeometry(&rrect(q, rad))?)?; windows::core::Interface::cast(&self.g.f.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(o), Some(i)])?) };
         if a < 1.0 { self.layer(q, rad, 1.0 - a, || draw()); } match hole() { Ok(m) => self.masked(&m, all, draw), Err(_) => draw() }
     } }
-    /// what `draw` draws, seen through a drop of glass: the edge bends it, the middle makes it a little larger. `k`: how strong
-    pub fn bent(&self, q: R, rad: f32, k: f32, draw: impl FnOnce(&Pen)) { unsafe {
+    /// what `draw` draws, seen through a drop of glass: the edge bends it, the middle makes it a little larger. `k`: how strong, `split`: how much further green and blue are bent than red
+    pub fn bent(&self, q: R, rad: f32, k: f32, split: f32, draw: impl FnOnce(&Pen)) { unsafe {
         let Ok(list) = self.recorded(draw) else { return }; let (reach, n) = (q.h.min(q.w) * 0.3 * k, 2.0f32); let (mw, mh) = (((q.w / n).ceil() as u32 + 4).min(900), ((q.h / n).ceil() as u32 + 4).min(500));
         let px = bend(mw, mh, n, q.w, q.h, rad); let show = || -> windows::core::Result<()> {
             let map = self.g.pixels_bmp(self.c, mw, mh, &px)?; let t = self.c.CreateEffect(&CLSID_D2D12DAffineTransform)?; t.SetInput(0, &map, true);
             let m = [n, 0.0, 0.0, n, q.x - 2.0 * n, q.y - 2.0 * n]; t.SetValue(D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_3X2, &m.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
             t.SetValue(D2D1_2DAFFINETRANSFORM_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes())?;
-            let e = self.c.CreateEffect(&CLSID_D2D1DisplacementMap)?; e.SetInput(0, &list, true); e.SetInput(1, &t.GetOutput()?, true); e.SetValue(D2D1_DISPLACEMENTMAP_PROP_SCALE.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(2.0 * reach).to_le_bytes())?;
-            e.SetValue(D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_CHANNEL_SELECTOR_R.0 as u32).to_le_bytes())?; e.SetValue(D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_CHANNEL_SELECTOR_G.0 as u32).to_le_bytes())?;
-            self.c.DrawImage(&e.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); Ok(()) };
+            let one = |scale: f32| -> windows::core::Result<ID2D1Effect> { let e = self.c.CreateEffect(&CLSID_D2D1DisplacementMap)?; e.SetInput(0, &list, true); e.SetInput(1, &t.GetOutput()?, true); e.SetValue(D2D1_DISPLACEMENTMAP_PROP_SCALE.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &scale.to_le_bytes())?;
+                e.SetValue(D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_CHANNEL_SELECTOR_R.0 as u32).to_le_bytes())?; e.SetValue(D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_CHANNEL_SELECTOR_G.0 as u32).to_le_bytes())?; Ok(e) };
+            if split <= 0.0 { self.c.DrawImage(&one(2.0 * reach)?.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); return Ok(()); }
+            // red, green and blue one after the other, each bent a little more, then added up; green also carries how solid it is
+            let sum = self.c.CreateEffect(&CLSID_D2D1Composite)?; sum.SetInputCount(3)?; sum.SetValue(D2D1_COMPOSITE_PROP_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_COMPOSITE_MODE_PLUS.0 as u32).to_le_bytes())?;
+            for i in 0..3usize { let m = self.c.CreateEffect(&CLSID_D2D1ColorMatrix)?; m.SetInput(0, &one(2.0 * reach * (1.0 + split * (i as f32 - 1.0)))?.GetOutput()?, true); let mut k = [0f32; 20]; k[i * 5] = 1.0; if i == 1 { k[15] = 1.0; }
+                m.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &k.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?; m.SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT.0 as u32).to_le_bytes())?; sum.SetInput(i as u32, &m.GetOutput()?, true); }
+            self.c.DrawImage(&sum.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); Ok(()) };
         if show().is_err() { self.c.DrawImage(&list, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); }
     } }
     /// shapes that flow together like drops of water: `shapes` are drawn black and blurred, what stays dense is filled with `fill`

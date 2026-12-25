@@ -6,6 +6,8 @@ use E::*;
 pub const BALL: f64 = 0.92;
 const GAP: f64 = 0.42;
 const REACH: f64 = GAP * 0.98;
+/// the room for all the balls of one side
+pub const SIDE: f32 = (GAP + 4.0 * BALL + 3.0 * GAP * 0.6) as f32;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Dot { Live(Live), Toast, Mic }
 /// the left ball: springs, so it can turn round at any moment
@@ -117,13 +119,15 @@ fn ball(p: &Pen, m: &Model, d: Dot, x: f32, y: f32, u: f32, s: (f32, f32), a: f3
 }
 /// the recording dot: full, down to 35 % and back
 pub fn pulse(now: f64) -> f32 { anim::swing(now * 1000.0, 1.0, 0.35, 700.0) as f32 }
-/// Claude's star: eleven uneven rays. `turn`: how many turns it has made
-fn star(p: &Pen, x: f32, y: f32, s: f32, c: C, turn: f64) {
-    for (i, k) in [1.0, 0.9, 0.97, 0.86, 1.0, 0.92, 0.88, 1.0, 0.9, 0.98, 0.87].iter().enumerate() { let a = ((turn + i as f64 / 11.0).fract() * std::f64::consts::TAU) as f32; let (n, o) = a.sin_cos(); let (l, w) = (s * 0.5 * k, s * 0.047);
-        p.path(&[(x - n * w * 0.6, y + o * w * 0.6), (x + o * l - n * w, y + n * l + o * w), (x + o * l + n * w, y + n * l - o * w), (x + n * w * 0.6, y - o * w * 0.6)], true, None, c); }
+/// the monster of Claude Code, `s` wide. While it works it walks: one leg of each pair is up, then the other
+pub fn monster(p: &Pen, x: f32, y: f32, s: f32, c: C, turn: f64) {
+    // place and size in its 14 x 10 pixels: the head, between and beside the eyes, the arms, the body
+    const BODY: [(f32, f32, f32, f32); 6] = [(2.0, 0.0, 10.0, 2.2), (2.0, 2.0, 2.0, 2.2), (5.0, 2.0, 4.0, 2.2), (10.0, 2.0, 2.0, 2.2), (0.0, 4.0, 14.0, 2.2), (2.0, 6.0, 10.0, 2.0)]; let k = s / 14.0; let step = (turn != 0.0).then(|| (turn * 14.0).rem_euclid(2.0) as usize); let (x, y) = (x - 7.0 * k, y - 5.0 * k - if step == Some(1) { 0.4 * k } else { 0.0 });
+    for (a, b, w, h) in BODY { p.rr(r(x + a * k, y + b * k, w * k, h * k), 0.0, c); }
+    for (i, a) in [3.0, 5.0, 8.0, 10.0].into_iter().enumerate() { let h = if step.map_or(false, |n| i % 2 == n) { 1.0 } else { 2.0 }; p.rr(r(x + a * k, y + 7.8 * k, k, (h + 0.2) * k), 0.0, c); }
 }
 pub fn logo(p: &Pen, id: &str, x: f32, y: f32, s: f32, a: f32, turn: f64) {
-    if id.starts_with("claude") { return star(p, x, y, s, CLAY.a(a), turn); }
+    if id.starts_with("claude") { return monster(p, x, y, s * 1.2, CLAY.a(a), turn); }
     let (g, c) = match id { "gemini" => ("\u{2726}", 0x8AB4F8), "antigravity" => ("\u{25B2}", 0x4C8DF6), "copilot" => ("\u{25C9}", 0xA371F7), _ => ("\u{25CF}", 0xEBEBF5) }; p.text(g, r(x - s, y - s, s * 2.0, s * 2.0), Fam::Text, s * 0.85, 400, Al::M, C::rgb(c).a(a));
 }
 #[cfg(test)]

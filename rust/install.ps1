@@ -15,6 +15,7 @@ $run = if ($Rollback) { Copy-Item "$d\FakeLock.exe.old" "$d\FakeLock.exe" -Force
   Copy-Item "$PSScriptRoot\target\release\fakelock.exe" $exe -Force; Copy-Item "$PSScriptRoot\target\face\FaceHelper.exe" $d -Force
   foreach ($f in 'buds.png', 'tick.wav') { Copy-Item "$PSScriptRoot\..\$f" $d -Force }
   if (-not (Test-Path "$d\FakeLock.exe.old")) { Copy-Item "$d\FakeLock.exe" "$d\FakeLock.exe.old" }
+if (-not (Test-Path "$d\owner.txt")) { Set-Content "$d\owner.txt" 'PlayIsland is made on this PC: Welcome tour in Settings, General, asks which page to show.' }
   if (Test-Path "$PSScriptRoot\..\dist\PlayIsland.exe") { try { Copy-Item "$PSScriptRoot\..\dist\PlayIsland.exe" "$d\FakeLock.exe" -Force; Copy-Item "$PSScriptRoot\..\installer\obj\version.txt" $d -Force } catch { Write-Host 'Settings is open: its update was skipped' } }
   'FakeLockR.exe' }
 $t = Get-ScheduledTask FakeLock; $t.Actions[0].Execute = "$d\$run"; $t.Actions[0].Arguments = '--logon'; $t.Actions[0].WorkingDirectory = $d; Set-ScheduledTask -InputObject $t | Out-Null
