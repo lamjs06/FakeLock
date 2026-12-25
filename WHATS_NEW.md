@@ -46,9 +46,9 @@
 - New: after three wrong passwords the lock waits before the next try, 2 seconds longer each time and 30 at most. Face ID never waits. A restart of PlayIsland starts the count again: this keeps a curious friend out, it is no real protection.
 - Better: notes, the teleprompter script and the Discord secret and token are encrypted for your Windows user. Old files are changed over when PlayIsland starts. An empty or locked file never costs you the text.
 - Better: Uninstall says when a folder holds app data, and when a folder is part of an app that goes as a whole. It leaves Windows folders on every drive and the folders of other users alone, never ends services, and counts what is already in the Recycle Bin. If the uninstaller of an app does not work, it says so before its folder goes. When an uninstaller closes and the app is still listed, it tells you instead of waiting on.
-- Better: Replace in Translate pastes only where the text came from, and says so if it cannot. It is not offered for a text you changed or one longer than 4,500 letters. Your clipboard comes back in every case.
+- Better: Replace in Translate pastes only where the text came from, and says so if it cannot. It is not offered for a text you changed or one longer than 4,500 letters. Text or a picture that was on your clipboard before comes back, also when it takes long. Files and copies of a password manager cannot be put back.
 - Better: the black screen of KeyWipe goes when its time is up, even if PlayIsland hangs.
-- Fixed: a power cut while the password is saved can no longer leave an empty password file, which opened the lock with any key. If the file is ever damaged, the lock says so and Settings lets you set a new password.
+- Fixed: a power cut while the password is saved can no longer leave an empty password file, which opened the lock with any key. If the file is ever damaged, the lock says so and no password opens it: press Ctrl + Alt + Del, end FakeLockR.exe in the Task Manager, open Settings and set a new password. It does not ask for the old one.
 - Fixed: Text Capture reads only pictures from a screenshot program, not any picture you copy.
 
 # What is new in PlayIsland 2.0 (before: FakeLock)
