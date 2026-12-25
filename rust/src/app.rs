@@ -378,7 +378,7 @@ impl App {
             Ev::Hear(n, h) => {
                 use crate::buds::Heard; let ours = self.m.buds_mode.as_ref().map_or(false, |b| b.0 == n); if !self.on("devices", true) { if ours { self.no_mode(); } return; }
                 let (k, first) = match h {
-                    Heard::Mode(k, first) => (k, first), Heard::Gone => { if ours { self.no_mode(); } return; } Heard::No => { if ours { let (_, k, ..) = self.m.buds_mode.clone().unwrap(); self.m.ear.go(crate::ears::slot(&n, k)); self.m.ear_no = now; self.moving = true; } return; }
+                    Heard::Mode(k, first) => (k, first), Heard::Gone => { if ours { self.no_mode(); } return; } Heard::No => { if let (true, Some((_, k, ..))) = (ours, self.m.buds_mode.clone()) { self.m.ear.go(crate::ears::slot(&n, k)); self.m.ear_no = now; self.moving = true; } return; }
                     Heard::Power(mut p) => {
                         // buds out of their case no longer know its battery: keep what they said last
                         if let Some((_, old)) = self.m.buds_power.as_ref().filter(|o| o.0 == n) { p[2] = p[2].or(old[2]); }
@@ -572,7 +572,7 @@ impl App {
         if !self.l.unlocking && self.lsurf.as_ref().map_or(false, |s| s.film.is_some()) { self.play_film(); }
         let Some(s) = &mut self.lsurf else { return }; let (l, i, m, geo) = (&mut self.l, &mut self.i, &self.m, &self.geo); let (w, h) = (geo.mon.right as f32, geo.mon.bottom as f32);
         // while the artwork page rests, the graphics card moves the picture and nothing has to be drawn for it
-        l.live = s.video(l.out.x as f32, l.settled()); let live = l.live; l.film = s.film_frame(); l.still = m.battery.map_or(false, |b| !b.1); l.under = if l.settled() { let d = l.sway(m, w).0; let a = l.art.clone().unwrap(); let up = s.put_under(&self.g, &a, ((1.545 * w) as u32, (1.03 * h) as u32, -0.015 * h), d).unwrap_or(false); if !up { self.dirty = true; } up } else { s.cover_under(); false }; 
+        l.live = s.video(l.out.x as f32, l.settled()); let live = l.live; l.film = s.film_frame(); l.still = m.battery.map_or(false, |b| !b.1); l.under = if let (true, Some(a)) = (l.settled(), l.art.clone()) { let d = l.sway(m, w).0; let up = s.put_under(&self.g, &a, ((1.545 * w) as u32, (1.03 * h) as u32, -0.015 * h), d).unwrap_or(false); if !up { self.dirty = true; } up } else { s.cover_under(); false }; 
         let mut page = |p: &Pen| { l.draw(p, m, w, h); l.draw_big(p, m, w / 2.0, geo.top, geo.u); i.draw(p, m, w / 2.0, geo.top, geo.u); l.back(m, w, h) };
         // no glass over a video below the page: it could only show the first frame
         let e = match &mut self.glass { Some((x, t)) if !live => { x.sheet.a = ((m.now - *t) / 0.3).clamp(0.0, 1.0) as f32; if x.sheet.a < 1.0 { self.dirty = true; } s.frame_glass(&self.g, x, &mut page) } _ => s.frame(&self.g, |p| { page(p); }).map(|_| true) };
