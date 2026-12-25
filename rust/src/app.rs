@@ -16,7 +16,7 @@ struct App { /// a code of BitChord is on the island; the song whose cover was l
     pair: bool, asked: String, /// drawing time of each frame, for the benchmark
     slow: Vec<f32>, /// the tools are saved then; the reply on its way; the black window of KeyWipe; the numbers are read; our own copy, no message for it
     keep: Option<f64>, sending: Option<String>, dark: Option<HWND>, look_on: bool, hush: f64, /// what was on the clipboard before we copied; the notes could not be read, so they are not written; a share that never starts is forgotten then
-    held: Option<crate::clip::What>, no_notes: bool, sent_at: Option<f64>,
+    held: Option<crate::clip::What>, no_notes: bool, no_script: bool, sent_at: Option<f64>,
     g: Gfx, rx: Receiver<Ev>, t0: Instant, m: Model, i: Island, l: Lock, style: serde_json::Value, geo: Geo,
     vis: HWND, inp: HWND, lockw: HWND, blanks: Vec<HWND>, isurf: Option<Surface>, see: Option<crate::behind::Behind>, /// no new try before this
     see_at: f64, shot_at: f64, /// the blur behind an open page; Some(None) = this Windows cannot
@@ -145,7 +145,7 @@ impl Bench { fn run(&mut self, a: &mut App) {
 } }
 impl App {
     fn new(g: Gfx, rx: std::sync::mpsc::Receiver<Ev>, t0: Instant, style: serde_json::Value, geo: Geo, (vis, inp, lockw): (HWND, HWND, HWND), demo: Option<f64>) -> App {
-        App { pair: false, asked: String::new(), slow: vec![], keep: None, sending: None, dark: None, look_on: false, hush: 0.0, held: None, no_notes: false, sent_at: None, g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, see: None, see_at: 0.0, shot_at: 0.0, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![], hello: None }
+        App { pair: false, asked: String::new(), slow: vec![], keep: None, sending: None, dark: None, look_on: false, hush: 0.0, held: None, no_notes: false, no_script: false, sent_at: None, g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, see: None, see_at: 0.0, shot_at: 0.0, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![], hello: None }
     }
     fn on(&self, k: &str, d: bool) -> bool { self.style["enabled"].as_bool().unwrap_or(true) && self.style[k].as_bool().unwrap_or(d) }
     fn clock(&mut self) { let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; self.m.clock = Clock { y: t.wYear as i32, mo: t.wMonth as u32, d: t.wDay as u32, h: t.wHour as u32, mi: t.wMinute as u32, s: t.wSecond as u32, wd: (t.wDayOfWeek as u32 + 6) % 7 }; self.m.unix = unix() as i64; }
@@ -277,8 +277,11 @@ impl App {
     fn load_tools(&mut self) {
         // a file that is there but cannot be read is put aside, never written over
         let get = |n: &str| match std::fs::read(data_dir().join(n)) { Ok(b) => String::from_utf8(b).map_err(|_| "not UTF-8".to_string()).map(Some), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e.to_string()) }; let aside = |n: &str, e: &str| { let ok = std::fs::rename(data_dir().join(n), data_dir().join(format!("{n}.bad"))).is_ok(); log(&format!("{n} could not be read ({e}); {}", if ok { "it is now .bad" } else { "it stays as it is" })); ok };
-        let j = match get("tools.json").and_then(|s| s.map_or(Ok(None), |s| serde_json::from_str(&s).map(Some).map_err(|e| e.to_string()))) { Ok(j) => j, Err(e) => { aside("tools.json", &e); None } }; if j.is_none() { self.m.x.care.on[1] = self.on("breaks", false); } self.m.x.load(&j.unwrap_or(serde_json::Value::Null));
-        match get("notes.txt") { Ok(Some(s)) => self.m.x.notes.set(s.trim_start_matches('\u{feff}')), Ok(None) => {} Err(e) => self.no_notes = !aside("notes.txt", &e) } self.m.x.prompt.wpm = self.m.x.prompt.wpm.max(60); self.set_tools();
+        let private = |n: &str| match std::fs::read(data_dir().join(n)) { Ok(b) => crate::needs::guard(&b, false).and_then(|b| String::from_utf8(b).ok()).ok_or("not encrypted for this user".to_string()).map(Some), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e.to_string()) };
+        let j = match get("tools.json").and_then(|s| s.map_or(Ok(None), |s| serde_json::from_str(&s).map(Some).map_err(|e| e.to_string()))) { Ok(j) => j, Err(e) => { aside("tools.json", &e); None } }; if j.is_none() { self.m.x.care.on[1] = self.on("breaks", false); } let j = j.unwrap_or(serde_json::Value::Null); self.m.x.load(&j);
+        // older versions kept the script readable in tools.json
+        let old = j["script"].is_string(); if !old { match private("script.dat") { Ok(s) => self.m.x.prompt.text = s.unwrap_or_default(), Err(e) => self.no_script = !aside("script.dat", &e) } }
+        match get("notes.txt") { Ok(Some(s)) => self.m.x.notes.set(s.trim_start_matches('\u{feff}')), Ok(None) => {} Err(e) => self.no_notes = !aside("notes.txt", &e) } self.m.x.prompt.wpm = self.m.x.prompt.wpm.max(60); if old { self.save_tools(); } self.set_tools();
     }
     /// what style.json says about them
     fn set_tools(&mut self) {
@@ -287,7 +290,9 @@ impl App {
     }
     fn save_tools(&mut self) {
         self.keep = None; let put = |n: &str, s: String| { let (f, t) = (data_dir().join(n), data_dir().join(format!("{n}.tmp"))); if std::fs::write(&t, s).and_then(|_| std::fs::rename(&t, &f)).is_err() { log(&format!("{n} could not be saved")); } };
-        put("tools.json", self.m.x.save().to_string()); if !self.no_notes && (data_dir().join("notes.txt").exists() || !self.m.x.notes.s.is_empty()) { put("notes.txt", self.m.x.notes.s.clone()); }
+        let seal = |n: &str, s: &str| { let f = data_dir().join(n); s.is_empty() && !f.exists() || crate::needs::seal(&f, s.as_bytes()) && crate::needs::unseal(&f).as_deref() == Some(s.as_bytes()) };
+        // if it cannot be encrypted it stays as it was before: readable is better than lost
+        let mut j = self.m.x.save(); if !self.no_script && !seal("script.dat", &self.m.x.prompt.text) { log("the script could not be encrypted"); j["script"] = self.m.x.prompt.text.as_str().into(); } put("tools.json", j.to_string()); if !self.no_notes && (data_dir().join("notes.txt").exists() || !self.m.x.notes.s.is_empty()) { put("notes.txt", self.m.x.notes.s.clone()); }
     }
     fn wipe_over(&mut self) { crate::work::wipe_end(); self.m.x.wipe.end = None; if let Some(h) = self.dark.take() { unsafe { let _ = DestroyWindow(h); } } if self.opened == Some(View::Wipe) { self.opened = None; } self.dirty = true; }
     fn typed(&mut self, c: u16) {
@@ -858,6 +863,9 @@ fn the_tools_work_together() { unsafe {
     a.opened = None; a.m.note = None; a.event(Ev::Pair(Some("034826".into()))); a.note(Note::Volume(0.5, false), 3.0); assert!(matches!(&a.m.note, Some(n) if matches!(&n.n, Note::Text(_, _, s, _) if s == "034 826"))); a.click_pill(); assert!(!a.pair && crate::connect::answered()); a.m.note = None;
     // the island was hidden under the pointer: nothing waits for the mouse any more
     a.track = true; a.i.over = true; a.opened = Some(View::Home); a.away(); assert!(!a.track && !a.i.over && a.opened.is_none() && a.rest.is_none());
+    // the script is private: an old readable one is encrypted at the next start, and one that cannot be read is kept
+    { let (j, f) = (d.join("tools.json"), d.join("script.dat")); std::fs::write(&j, r#"{"wpm":150,"script":"my secret film"}"#).unwrap(); a.load_tools(); let clear = |f: &PathBuf| String::from_utf8_lossy(&std::fs::read(f).unwrap()).contains("secret"); assert!(a.m.x.prompt.text == "my secret film" && a.m.x.prompt.wpm == 150 && !clear(&j) && !clear(&f));
+      a.m.x.prompt.text.clear(); a.load_tools(); assert_eq!(a.m.x.prompt.text, "my secret film"); a.m.x.prompt.text.clear(); a.save_tools(); a.load_tools(); assert_eq!(a.m.x.prompt.text, ""); std::fs::write(&f, "broken").unwrap(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("script.dat.bad")).unwrap(), b"broken"); }
     // a note that cannot be read is kept, not written over
     std::fs::write(d.join("notes.txt"), [0xFF, 0xD8, 0x41]).unwrap(); a.m.x.notes = Default::default(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("notes.txt.bad")).unwrap(), [0xFF, 0xD8, 0x41]); assert!(!d.join("notes.txt").exists());
     // an old answer of the translator does not replace a newer one
