@@ -149,6 +149,14 @@ If something fails, look at `%LOCALAPPDATA%\FakeLock\log-rust.txt`.
 - New York cannot be shipped. Serif is Noto Serif and Slab is Roboto Slab, cut down to digits and letters (`rust/fonts/make.py`). Stencil and Rail are made from the SF fonts in code. On a PC without SF fonts Classic, Rounded, Stencil and Rail use Segoe UI.
 - The colour "Glass" (flat white) is gone: it now means the same as "Liquid Glass". "Mono" still works for those who have it, but is not offered.
 
+## Third review, 26 December 2026
+
+- **S4, checked on the PC of the owner:** 9 apps have an uninstaller that does not work, and for each the file it names is really missing: Steam (`D:\Steam\uninstall.exe`; the folder and Steam itself are there), WizTree, Mem Reduct, Ollama 0.40.21, L4-Notchbar, µTorrent, CATIA B21, Python 3.11.9 and 3.14.5 (both through a `pymanager.exe` that is gone). None was read wrongly. Steam games are listed as `steam.exe steam://uninstall/...` and counted as working before too; none here has only an address or only a quiet command.
+- **S5, unknown program:** a picture still counts if nobody is named but a snipping program runs. The Snipping Tool can close its window before anybody asks, and Text Capture would then do nothing at all.
+- **S5, pictures that are only PNG are not read:** no such program was at hand to try, and the Snipping Tool hands over the kind we read.
+- **S6, a selection from a Store app or an unnamed program** is still accepted, because Windows does not name the app behind the frame. The README says so.
+- **S6, a bin without a known limit** keeps the guess of 5 % of the drive. A higher guess could make Windows delete old things for good. The page now says that the limit is not known.
+
 ## Second review, 26 December 2026
 
 Every item was real at least in part. What was not real, or was left as it is:
