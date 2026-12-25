@@ -103,7 +103,8 @@ pub const PAGE: f32 = 1.05;
 pub struct Tools { /// how large pages are, 1 = as the pill; the pictures of the tools
     pub zoom: f32, pub icons: std::collections::HashMap<&'static str, Bmp>, pub home: Vec<Set>, /// the calendar has a picture of your own
     pub own_cal: bool, /// what the settings turned off
-    pub off: Vec<&'static str>, pub msg: Option<Msg>, pub draft: Edit, pub sent: Option<(f64, bool)>, pub notes: Edit, pub scroll: f32, pub stats: [Stat; 6], pub show: [K; 2], pub care: Care, pub tr: Trans, pub prompt: Prompt, pub wipe: Wipe, pub ocr: String, /// it is shown and copied as Markdown
+    pub off: Vec<&'static str>, pub msg: Option<Msg>, pub draft: Edit, pub sent: Option<(f64, bool)>, pub notes: Edit, /// notes.dat cannot be read or written now
+    pub shut: bool, pub scroll: f32, pub stats: [Stat; 6], pub show: [K; 2], pub care: Care, pub tr: Trans, pub prompt: Prompt, pub wipe: Wipe, pub ocr: String, /// it is shown and copied as Markdown
     pub md: bool, /// the drops of the sets of choices, and the one the mouse holds
     pub segs: [Knob; 5], /// what the clipboard page lets through (0 = everything), and how many cards it has moved on
     pub sort: usize, pub roll: Spring, /// the files you chose on the shelf, how far it has moved on, and the last click there
@@ -114,7 +115,7 @@ pub struct Tools { /// how large pages are, 1 = as the pill; the pictures of the
     pub zone: Option<usize>, /// what Quick Share got last, and its picture
     pub file: Option<PathBuf>, pub thumb: Option<Bmp>, /// the keyboard is here
     pub typing: bool }
-impl Default for Tools { fn default() -> Self { Tools { own_cal: false, zoom: 1.0, md: false, segs: Default::default(), sort: 0, roll: Spring::at(0.0), picked: vec![], shelf: Spring::at(0.0), tap: None, zone_at: -9.0, zone_was: None, held: None, icons: Default::default(), home: vec![(W::Player, 1.0)], off: vec![], msg: None, draft: Edit::default(), sent: None, notes: Edit::default(), scroll: 0.0, stats: Default::default(), show: [K::Cpu, K::Ram], care: Care::default(), tr: Trans { to: "en".into(), ..Default::default() }, prompt: Prompt { wpm: 140, ..Default::default() }, wipe: Wipe { keys: true, mouse: false, black: false, secs: 30, end: None }, ocr: String::new(), remove: Default::default(), ocr_wait: 0.0, reading: false, len: [25, 5], rest: false, zone: None, file: None, thumb: None, typing: false } } }
+impl Default for Tools { fn default() -> Self { Tools { own_cal: false, zoom: 1.0, md: false, segs: Default::default(), sort: 0, roll: Spring::at(0.0), picked: vec![], shelf: Spring::at(0.0), tap: None, zone_at: -9.0, zone_was: None, held: None, icons: Default::default(), home: vec![(W::Player, 1.0)], off: vec![], msg: None, draft: Edit::default(), sent: None, notes: Edit::default(), shut: false, scroll: 0.0, stats: Default::default(), show: [K::Cpu, K::Ram], care: Care::default(), tr: Trans { to: "en".into(), ..Default::default() }, prompt: Prompt { wpm: 140, ..Default::default() }, wipe: Wipe { keys: true, mouse: false, black: false, secs: 30, end: None }, ocr: String::new(), remove: Default::default(), ocr_wait: 0.0, reading: false, len: [25, 5], rest: false, zone: None, file: None, thumb: None, typing: false } } }
 impl Tools {
     pub fn has(&self, k: &str) -> bool { !self.off.contains(&k) }
     pub fn save(&self) -> Value { json!({ "wpm": self.prompt.wpm, "to": self.tr.to, "len": self.len, "md": self.md, "care": self.care.on, "hold": self.care.hold, "past": self.care.past.iter().map(|(d, n)| [*d, n[0] as i64, n[1] as i64, n[2] as i64]).collect::<Vec<_>>(), "done": self.care.done, "day": self.care.day, "show": self.show.iter().map(|k| KINDS.iter().position(|x| x == k)).collect::<Vec<_>>() }) }
@@ -308,7 +309,7 @@ impl Ui<'_, '_> {
     }
     fn notes_page(&mut self, q: R) {
         let (u, m) = (self.u, self.m); let k = q.inset(EDGE * u); self.t(tr("Notes"), k.x, k.y + 0.36 * u, k.w, 0.46, 700, Al::L, C::rgb(0xFFD60A)); if !m.x.notes.s.is_empty() { let w = self.cap_w(0, tr("Copy")); self.chip(k.x + k.w - w, k.y + 0.4 * u, tr("Copy"), Act::NCopy, None); }
-        self.field(&m.x.notes.clone(), r(k.x, k.y + 0.95 * u, k.w, k.h - 0.95 * u), 0.44, tr("Write something down"), m.x.typing.then_some(C::rgb(0xFFD60A)), m.x.scroll, Act::Field);
+        self.field(&m.x.notes.clone(), r(k.x, k.y + 0.95 * u, k.w, k.h - 0.95 * u), 0.44, tr(if m.x.shut { "Your notes cannot be read now. Trying again…" } else { "Write something down" }), m.x.typing.then_some(C::rgb(0xFFD60A)), m.x.scroll, Act::Field);
     }
     fn rings(&mut self, q: R, k: f32) {
         let (u, m, p) = (self.u, self.m, self.p); let w = q.w / 3.0;
