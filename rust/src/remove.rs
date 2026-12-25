@@ -153,6 +153,8 @@ fn find(p: &Path) -> std::result::Result<Item, &'static str> {
     let full = full.ok_or("It is not on this PC")?; if !ok(&full) { return Err(PROTECTED); } if list.iter().any(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full))) { return Err("Installed apps are in it. Uninstall them first"); }
     if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, 800); if bin_room(p).map_or(true, |r| bytes > r) { return Err(NO_BIN); } Ok(Item { run: running(&full, &files), data: g.data(&full), path: p.into(), name, bytes, app: None })
 }
+/// what runs from it now
+fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = i.app.as_ref().and_then(|a| homes(a, &|p| !g.stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path)); p.map_or(vec![], |p| running(&p, &walk(&p, 800).1)) }
 /// what may be ended without asking again: nothing while a window is still open, for the others can hold what that window wants to save
 fn leftovers<'a>(run: &'a [Run], open: &[u32]) -> &'a [Run] { if open.is_empty() { run } else { &[] } }
 /// asks the programs to close, as their own X does, so they can still save. `force`: you said yes to losing what is not saved
@@ -165,7 +167,7 @@ pub fn end(i: Item, force: bool, n: u32) { job("uninstall: end", n, move || unsa
     }
     let run: Vec<Run> = i.run.iter().filter(|r| alive(r)).cloned().collect(); if !run.is_empty() { return if force { (Step::No("Windows did not let it close"), None) } else { (Step::Stuck, Some(Item { run, ..i })) }; }
     // some start again by themselves: look once more
-    let p = i.app.as_ref().and_then(|a| homes(a, &|p| !Guard::new().stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path)); let run = p.map_or(vec![], |p| running(&p, &walk(&p, 800).1)); (Step::Ready, Some(Item { run, ..i }))
+    (Step::Ready, Some(Item { run: again(&i), ..i }))
 }); }
 #[implement(IFileOperationProgressSink)]
 struct Sink(Arc<Mutex<Option<PathBuf>>>);
@@ -187,15 +189,23 @@ fn recycle(p: &Path) -> std::result::Result<PathBuf, &'static str> { unsafe {
     let bin = Arc::new(Mutex::new(None)); let done = delete(p, &Sink(bin.clone()).into());
     if let Err(e) = &done { log(&format!("uninstall: not moved: {e}")); } let got = bin.lock().unwrap_or_else(|e| e.into_inner()).take(); match got { Some(b) if !p.exists() => Ok(b), _ if !p.exists() => Err(LOST), _ => Err(if done.as_ref().err().map_or(false, |e| e.code() == E_ABORT) { NO_BIN } else { USED }) }
 } }
-/// a folder: everything is checked again, for time has passed since the page was drawn
-pub fn go(i: Item, n: u32) { job("uninstall: go", n, move || match &i.app {
+/// does one of these programs still run, or one that they started? `all`: every process with its parent. New ones join `tree`
+fn family(tree: &mut Vec<u32>, all: &[(u32, u32, String)]) -> bool { loop { let more: Vec<u32> = all.iter().filter(|p| tree.contains(&p.1) && !tree.contains(&p.0)).map(|p| p.0).collect(); if more.is_empty() { break; } tree.extend(more); } all.iter().any(|p| tree.contains(&p.0)) }
+/// until the app is off the list. Many uninstallers start a copy of themselves and end at once, so only the list tells when it is done.
+/// But when all of them are closed for `quiet` and it is still there, you chose Cancel. `pid` 0: nobody to watch. An hour is enough for any of them
+fn wait(pid: u32, quiet: Duration, there: impl Fn() -> bool) {
+    let (t, mut tree, mut shut) = (Instant::now(), vec![pid], None); while there() && t.elapsed() < Duration::from_secs(3600) { std::thread::sleep(Duration::from_millis(250)); if pid == 0 || family(&mut tree, &crate::sys::processes()) { shut = None; } else if shut.get_or_insert_with(Instant::now).elapsed() > quiet { return; } }
+}
+/// everything is checked again, for time has passed since the page was drawn
+pub fn go(i: Item, n: u32) { job("uninstall: go", n, move || take(i)); }
+fn take(i: Item) -> (Step, Option<Item>) { match &i.app {
     None => match find(&i.path) { Err(s) => (Step::No(s), None), Ok(k) if !k.run.is_empty() || k.app.is_some() => (Step::Ready, Some(k)), Ok(k) => match recycle(&k.path) { Ok(b) => { log("uninstall: a folder or file went to the Recycle Bin"); (Step::Moved(b), Some(k)) } Err(s) => (Step::No(s), None) } },
-    Some(a) => { let Some((f, args)) = command(&a.cmd).and_then(|(f, a)| Some((program(&f)?, a))) else { return (Step::No("Windows knows no uninstaller for it"), None) }; let (f, args) = (HSTRING::from(f.as_path()), HSTRING::from(args));
+    Some(a) => { let run = again(&i); if !run.is_empty() { return (Step::Ready, Some(Item { run, ..i })); } let Some((f, args)) = command(&a.cmd).and_then(|(f, a)| Some((program(&f)?, a))) else { return (Step::No("Windows knows no uninstaller for it"), None) }; let url = args.contains("://"); let (f, args) = (HSTRING::from(f.as_path()), HSTRING::from(args));
         let mut e = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, lpFile: PCWSTR(f.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
         if unsafe { ShellExecuteExW(&mut e) }.is_err() { return (Step::No("Its uninstaller did not start"), None); } log("uninstall: the uninstaller of an app was started");
-        // many start a copy of themselves and end at once, so only the list of installed apps tells when it is done. An hour is enough for any of them
-        let t = Instant::now(); while there(a) && t.elapsed() < Duration::from_secs(3600) { std::thread::sleep(Duration::from_secs(1)); } unsafe { let _ = CloseHandle(e.hProcess); } if there(a) { (Step::Start, None) } else { (Step::Gone, None) } }
-}); }
+        // an address such as steam://uninstall/1 goes to a program that runs already
+        let pid = if e.hProcess.is_invalid() || url { 0 } else { unsafe { GetProcessId(e.hProcess) } }; wait(pid, Duration::from_secs(5), || there(a)); unsafe { let _ = CloseHandle(e.hProcess); } if there(a) { (Step::Start, None) } else { (Step::Gone, None) } }
+} }
 /// out of the bin again, to where it was
 pub fn back(from: PathBuf, to: PathBuf, n: u32) { job("uninstall: back", n, move || (restore(&from, &to).map_or_else(Step::NoBack, |_| Step::Back), None)); }
 fn restore(from: &Path, to: &Path) -> std::result::Result<(), &'static str> {
@@ -280,6 +290,8 @@ mod tests {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let d = std::env::temp_dir().join(format!("playisland-remove-test-{}", std::process::id())); std::fs::create_dir_all(d.join("sub")).unwrap(); std::fs::write(d.join("sub/a.txt"), "hello").unwrap(); let exe = d.join("sleeper.exe"); std::fs::copy(Path::new(&std::env::var("WINDIR").unwrap()).join(r"System32\ping.exe"), &exe).unwrap();
         let mut c = hidden(&mut std::process::Command::new(&exe)).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(300)); let i = find(&d).unwrap(); assert_eq!((i.run.len(), i.run[0].pid, i.app.is_none()), (1, c.id(), true)); assert!(i.bytes > 5);
         assert!(!alive(&Run { born: 1, ..i.run[0].clone() }), "another program with the same number"); kill(&Run { born: 1, ..i.run[0].clone() }); assert!(alive(&i.run[0])); kill(&i.run[0]); let _ = c.wait(); assert!(!alive(&i.run[0])); assert!(find(&d).unwrap().run.is_empty());
+        // an app that was opened again after the question: its uninstaller does not start
+        let mut c = hidden(&mut std::process::Command::new(&exe)).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap(); std::thread::sleep(Duration::from_millis(300)); let app = Item { app: Some(App { cmd: "no-such-uninstaller.exe".into(), dir: Some(d.clone()), ..Default::default() }), ..i.clone() }; let (s, k) = take(Item { run: vec![], ..app.clone() }); assert_eq!((s, k.unwrap().run[0].pid), (Step::Ready, c.id())); let _ = c.kill(); let _ = c.wait(); assert!(matches!(take(Item { run: vec![], ..app }).0, Step::No(_)));
         // a file that is open is found too, and this program never offers to end itself
         let hold = std::fs::File::open(d.join("sub/a.txt")).unwrap(); assert!(find(&d).unwrap().run.is_empty()); drop(hold);
         let b = recycle(&d).unwrap(); assert!(!d.exists() && b.exists(), "{b:?}"); restore(&b, &d).unwrap(); assert_eq!(std::fs::read_to_string(d.join("sub/a.txt")).unwrap(), "hello"); assert!(!b.exists()); assert!(restore(&b, &d).is_err()); std::fs::remove_dir_all(&d).unwrap();
@@ -290,6 +302,11 @@ mod tests {
         let (a, b) = (d.join("small.bin"), d.join("large.bin")); std::fs::write(&a, "x").unwrap(); let f = std::fs::File::create(&b).unwrap(); let sparse = hidden(std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&b)).output().map_or(false, |o| o.status.success()); let large = sparse && f.set_len(15 << 40).is_ok(); drop(f);
         let (one, two) = (find(&a), find(&b)); let room = bin_room(&d); std::fs::remove_dir_all(&d).unwrap(); assert!(large, "the large file could not be made"); assert!(one.is_ok(), "{one:?}"); assert_eq!(two, Err(NO_BIN)); assert!(room.map_or(false, |r| r > 1 << 30), "{room:?}"); assert_eq!(bin_room(Path::new(r"\\\\localhost\\c$\\x")), None);
     } }
+    #[test] fn waiting_ends_with_the_uninstaller() {
+        let p = |v: &[(u32, u32)]| v.iter().map(|x| (x.0, x.1, String::new())).collect::<Vec<_>>(); let mut t = vec![10]; assert!(family(&mut t, &p(&[(10, 1), (5, 1)]))); assert!(family(&mut t, &p(&[(13, 12), (12, 10), (5, 1)])), "the first one ended, its copy still asks"); assert!(family(&mut t, &p(&[(13, 12)]))); assert!(!family(&mut t, &p(&[(5, 1)])));
+        // the program ends, the app stays on the list: that was Cancel. Taken off the list: done at once
+        let run = || hidden(std::process::Command::new("ping").args(["-n", "2", "127.0.0.1"])).stdout(std::process::Stdio::null()).spawn().unwrap(); let (mut c, t) = (run(), Instant::now()); wait(c.id(), Duration::from_millis(300), || true); assert!(matches!(c.try_wait(), Ok(Some(_))) && t.elapsed() < Duration::from_secs(10)); let mut c = run(); wait(c.id(), Duration::from_secs(9), || false); let _ = c.kill(); let _ = c.wait();
+    }
     /// svchost runs as a service and, since Windows 10, also for the user: none of the services may be offered
     #[test] fn services_are_left_out() {
         let sys = norm(&known(&FOLDERID_System).unwrap()).unwrap(); let all = crate::sys::processes(); let session = |pid: u32| unsafe { let mut s = 0; windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s).ok().map(|_| s) };
