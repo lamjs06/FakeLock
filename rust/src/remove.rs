@@ -11,7 +11,8 @@ pub struct App { pub name: String, pub dir: Option<PathBuf>, pub icon: Option<Pa
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Run { pub pid: u32, pub born: u64, pub name: String }
 #[derive(Clone, Default, Debug, PartialEq)]
-pub struct Item { pub path: PathBuf, pub name: String, pub bytes: u64, pub app: Option<App>, pub run: Vec<Run> }
+pub struct Item { pub path: PathBuf, pub name: String, pub bytes: u64, pub app: Option<App>, pub run: Vec<Run>, /// it lies where apps keep settings and saves
+    pub data: bool }
 #[derive(Clone, Default, Debug, PartialEq)]
 pub enum Step { #[default] Start, Looking, /// found; programs of it may still run
     Ready, Ending, /// it was asked to close and did not
@@ -31,20 +32,26 @@ const PROTECTED: &str = "Windows or your own files need this folder"; const USED
 /// one spelling for a path: no links, no "\\?\", small letters
 fn norm(p: &Path) -> Option<PathBuf> { let s = std::fs::canonicalize(p).ok()?.to_string_lossy().to_lowercase(); let s = s.strip_prefix(r"\\?\").unwrap_or(&s); (!s.starts_with("unc\\") && !s.starts_with('\\')).then(|| s.into()) }
 fn known(id: &GUID) -> Option<PathBuf> { unsafe { let p = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, HANDLE::default()).ok()?; let s = p.to_string().ok(); CoTaskMemFree(Some(p.0 as _)); s.map(PathBuf::from) } }
-/// folders that stay with everything above them, and folders that stay with everything inside them
-struct Guard { keep: Vec<PathBuf>, whole: Vec<PathBuf> }
+/// folders that stay with everything above them, folders that stay with everything inside them, folders with the data of apps,
+/// and the folder of all users with the parts of it that are yours
+#[derive(Default)]
+struct Guard { keep: Vec<PathBuf>, whole: Vec<PathBuf>, data: Vec<PathBuf>, users: Option<(PathBuf, Vec<PathBuf>)> }
 impl Guard {
     fn new() -> Guard {
         let mut keep: Vec<PathBuf> = [FOLDERID_Profile, FOLDERID_UserProfiles, FOLDERID_Public, FOLDERID_Desktop, FOLDERID_PublicDesktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures, FOLDERID_Music, FOLDERID_Videos, FOLDERID_SavedGames, FOLDERID_SkyDrive, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_RoamingAppData, FOLDERID_ProgramData,
             FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesCommonX86, FOLDERID_UserProgramFiles, FOLDERID_StartMenu, FOLDERID_CommonStartMenu, FOLDERID_Programs, FOLDERID_CommonPrograms].iter().filter_map(known).collect();
         let under = |id: &GUID, s: &str| known(id).map(|p| p.join(s)); let mut whole: Vec<PathBuf> = [known(&FOLDERID_Windows), under(&FOLDERID_ProgramFiles, "WindowsApps"), under(&FOLDERID_ProgramData, "Microsoft"), under(&FOLDERID_LocalAppData, "Microsoft"), under(&FOLDERID_RoamingAppData, "Microsoft"), under(&FOLDERID_LocalAppData, "Packages"), Some(data_dir()), std::env::current_exe().ok().and_then(|p| Some(p.parent()?.into()))].into_iter().flatten().collect();
-        if let Some(p) = std::env::var_os("USERPROFILE") { keep.push(PathBuf::from(p)); } for v in [&mut keep, &mut whole] { for p in v.iter_mut() { *p = norm(p).unwrap_or_else(|| p.to_string_lossy().to_lowercase().into()); } } Guard { keep, whole }
+        if let Some(p) = std::env::var_os("USERPROFILE") { keep.push(PathBuf::from(p)); } let real = |p: PathBuf| norm(&p).unwrap_or_else(|| p.to_string_lossy().to_lowercase().into()); let all = |v: Vec<PathBuf>| v.into_iter().map(real).collect::<Vec<_>>(); let of = |v: &[GUID]| all(v.iter().filter_map(known).collect());
+        Guard { keep: all(keep), whole: all(whole), data: of(&[FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_RoamingAppData, FOLDERID_ProgramData, FOLDERID_SavedGames]), users: known(&FOLDERID_UserProfiles).map(|p| (real(p), of(&[FOLDERID_Profile, FOLDERID_Public]))) }
     }
     /// `p` as `norm` gives it
     fn stays(&self, p: &Path) -> bool {
         let system = p.components().nth(2).map_or(true, |c| ["$recycle.bin", "system volume information", "recovery", "boot", "$windows.~bt"].contains(&c.as_os_str().to_string_lossy().as_ref()));
-        system || self.keep.iter().any(|k| k.starts_with(p)) || self.whole.iter().any(|k| p.starts_with(k) || k.starts_with(p))
+        let other = self.users.as_ref().map_or(false, |(all, mine)| p.starts_with(all) && !mine.iter().any(|m| p.starts_with(m)));
+        system || other || self.keep.iter().any(|k| k.starts_with(p)) || self.whole.iter().any(|k| p.starts_with(k) || k.starts_with(p))
     }
+    /// settings and saves of an app, not a program. Programs that need no administrator live in AppData\Local\Programs
+    fn data(&self, p: &Path) -> bool { self.data.iter().any(|d| p.starts_with(d) && !p.starts_with(d.join("programs"))) }
 }
 
 /// how many bytes the Recycle Bin of this drive takes at most. None = the drive has none, or it is turned off: there Windows deletes for good.
@@ -129,11 +136,11 @@ fn find(p: &Path) -> std::result::Result<Item, &'static str> {
     let program = full.as_ref().map_or(link, |f| f.is_dir() || f.extension().map_or(false, |e| e == "exe"));
     if let Some(a) = owner(&list, full.as_deref().filter(|f| program && ok(f)), &name, link, &ok).filter(|_| program) {
         if a.key.2 == "FakeLock" { return Err("PlayIsland is uninstalled in its Settings"); } let home = homes(a, &ok).into_iter().min_by_key(|h| h.components().count()); let (bytes, files) = home.as_ref().map_or((0, vec![]), |h| walk(h, 800)); let run = home.as_ref().map_or(vec![], |h| running(h, &files));
-        return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run });
+        return Ok(Item { path: a.icon.clone().filter(|i| i.is_file()).or(real).unwrap_or(p.into()), name: a.name.clone(), bytes, app: Some(a.clone()), run, data: false });
     }
     if link { return Err("Windows knows no uninstaller for it"); } if std::fs::symlink_metadata(p).map_or(true, |m| m.is_symlink()) { return Err("It is only a link to another folder"); }
     let full = full.ok_or("It is not on this PC")?; if !ok(&full) { return Err(PROTECTED); } if list.iter().any(|a| homes(a, &ok).iter().any(|h| h.starts_with(&full))) { return Err("Installed apps are in it. Uninstall them first"); }
-    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, 800); if bin_room(p).map_or(true, |r| bytes > r) { return Err(NO_BIN); } Ok(Item { run: running(&full, &files), path: p.into(), name, bytes, app: None })
+    if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, 800); if bin_room(p).map_or(true, |r| bytes > r) { return Err(NO_BIN); } Ok(Item { run: running(&full, &files), data: g.data(&full), path: p.into(), name, bytes, app: None })
 }
 /// what may be ended without asking again: nothing while a window is still open, for the others can hold what that window wants to save
 fn leftovers<'a>(run: &'a [Run], open: &[u32]) -> &'a [Run] { if open.is_empty() { run } else { &[] } }
@@ -208,6 +215,7 @@ impl Ui<'_, '_> {
         let (a, b): (String, String) = match &x.step {
             Step::Start => (tr("Drop an app to uninstall").into(), tr("Or a folder. You confirm before it goes.").into()), Step::Looking => (two(format!("Looking at {name}…"), format!("正在查看 {name}…")), tr("Finding its size and what runs").into()),
             Step::Ready if run => (two(format!("{name} is running"), format!("{name} 正在运行")), names(&i.run)), Step::Ready if i.app.is_some() => (two(format!("Uninstall {name}?"), format!("卸载 {name}？")), if i.bytes > 0 { two(format!("{}. Its own uninstaller opens.", size(i.bytes)), format!("{}。将打开它自己的卸载程序。", size(i.bytes))) } else { tr("Its own uninstaller opens.").into() }),
+            Step::Ready if i.data => (two(format!("Delete app data {name}?"), format!("删除应用数据 {name}？")), two(format!("{}. An app keeps its settings and saves here. {undo}.", size(i.bytes)), format!("{}。应用的设置和存档保存在这里。{undo}。", size(i.bytes)))),
             Step::Ready => (two(format!("Delete {name}?"), format!("删除 {name}？")), two(format!("{}. {undo}.", size(i.bytes)), format!("{}。{undo}。", size(i.bytes)))), Step::Ending => (two(format!("Closing {name}…"), format!("正在关闭 {name}…")), tr("It may ask you to save").into()),
             Step::Stuck => (two(format!("{name} did not close"), format!("{name} 没有关闭")), tr("If you force it, what is not saved is lost.").into()), Step::Moving => (tr("Moving to the Recycle Bin…").into(), name.clone()), Step::Open => (two(format!("Uninstalling {name}…"), format!("正在卸载 {name}…")), tr("Follow the steps in its window").into()),
             Step::Moved(_) => (two(format!("Moved {} to the bin", size(i.bytes)), format!("已将 {} 移到回收站", size(i.bytes))), tr("Empty the Recycle Bin to free the space, or put it back.").into()), Step::Back => (tr("It is back").into(), name.clone()), Step::Gone => (two(format!("{name} is uninstalled"), format!("{name} 已卸载")), String::new()), Step::No(s) => (if *s == LOST { name.clone() } else { two(format!("{name} stays"), format!("{name} 保留")) }, tr(s).into()), Step::NoBack(s) => (tr("Not put back").into(), tr(s).into()),
@@ -229,11 +237,14 @@ mod tests {
     use super::*;
     fn p(s: &str) -> PathBuf { s.into() }
     #[test] fn guards() {
-        let g = Guard { keep: vec![p(r"c:\users\me\downloads"), p(r"c:\program files")], whole: vec![p(r"c:\windows"), p(r"c:\users\me\appdata\local\fakelock")] };
+        let g = Guard { keep: vec![p(r"c:\users\me\downloads"), p(r"c:\program files")], whole: vec![p(r"c:\windows"), p(r"c:\users\me\appdata\local\fakelock")], data: vec![p(r"c:\users\me\appdata\local")], users: Some((p(r"c:\users"), vec![p(r"c:\users\me"), p(r"c:\users\public")])) };
+        for s in [r"c:\users\other", r"c:\users\other\desktop\app", r"c:\users\me2\app"] { assert!(g.stays(&p(s)), "of somebody else: {s}"); } assert!(!g.stays(&p(r"c:\users\public\app")));
+        for (s, on) in [(r"c:\users\me\appdata\local\app", true), (r"c:\users\me\appdata\local\app\saves", true), (r"c:\users\me\appdata\local\programs\app", false), (r"c:\users\me\downloads\app", false), (r"d:\games", false)] { assert_eq!(g.data(&p(s)), on, "{s}"); }
         for s in [r"c:\", r"d:\", r"c:\users", r"c:\users\me", r"c:\users\me\downloads", r"c:\program files", r"c:\windows", r"c:\windows\system32\x", r"c:\users\me\appdata", r"c:\users\me\appdata\local\fakelock\a", r"d:\$recycle.bin\a", r"d:\system volume information"] { assert!(g.stays(&p(s)), "{s}"); }
         for s in [r"c:\windows2", r"c:\program files\app", r"c:\program files (x86)\app", r"c:\users\me\downloads\app", r"d:\games", r"c:\users\me\appdata\local\fakelock2"] { assert!(!g.stays(&p(s)), "{s}"); }
         // the real one of this PC
         let g = Guard::new(); let real = |id: &GUID| norm(&known(id).unwrap()).unwrap(); for id in [FOLDERID_Profile, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_ProgramData, FOLDERID_Windows, FOLDERID_System, FOLDERID_LocalAppData, FOLDERID_RoamingAppData] { assert!(g.stays(&real(&id)), "{:?}", real(&id)); }
+        for id in [FOLDERID_LocalAppData, FOLDERID_RoamingAppData, FOLDERID_ProgramData] { assert!(g.data(&real(&id).join("app"))); } assert!(!g.data(&real(&FOLDERID_Downloads).join("app"))); assert!(!g.stays(&real(&FOLDERID_Profile).join("app")) && g.stays(&real(&FOLDERID_UserProfiles).join("somebody else")));
     }
     #[test] fn commands() {
         let c = |s: &str| command(s).unwrap(); let e = |a: &str, b: &str| (a.to_string(), b.to_string());
