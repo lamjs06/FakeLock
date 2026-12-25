@@ -149,9 +149,23 @@ If something fails, look at `%LOCALAPPDATA%\FakeLock\log-rust.txt`.
 - New York cannot be shipped. Serif is Noto Serif and Slab is Roboto Slab, cut down to digits and letters (`rust/fonts/make.py`). Stencil and Rail are made from the SF fonts in code. On a PC without SF fonts Classic, Rounded, Stencil and Rail use Segoe UI.
 - The colour "Glass" (flat white) is gone: it now means the same as "Liquid Glass". "Mono" still works for those who have it, but is not offered.
 
+## Second review, 26 December 2026
+
+Every item was real at least in part. What was not real, or was left as it is:
+
+- **R5, two parts not real:** `RegGetValueW` with `RRF_RT_REG_SZ` also gives `REG_EXPAND_SZ` texts, already expanded, and it adds a missing end mark itself, so no letter is lost. The test `both_kinds_of_text_are_read` shows both.
+- **R5, a folder whose uninstaller does not work may still go to the bin,** as decided on 25 December. The question now names the app and says that Windows still lists it. On the PC of the owner 9 apps are like that.
+- **R9, helpers that a service starts are still offered under End tasks.** Only the services themselves are left out. Store apps and scheduled programs have a service as their parent too, so "started by a service" would hide normal programs. After End tasks the page looks once more and shows what came back.
+- **R9, `D:\Users` and `D:\ProgramData`:** a folder in them may go, with its own words in the question. The folders themselves stay.
+- **R10, two fields of one web page look the same from here.** Window, program, title and the field of normal Windows programs are compared; more would need to read the page.
+- **R12, the lock screen keeps its watchdog as it was.** It still needs a minute after the start, because nothing would start the app again before that.
+- **R13, time zones:** still shown as written. Changing only events that do not repeat would show two events of one calendar by two rules. The README says so now.
+- **Password file:** only a missing file means "no password". For a damaged one Settings asks for no old password. Whoever can open Settings on this PC could delete the file as well.
+- **Not done: the Rust tests have still never run on GitHub.** The list asked for one push, the owner said not to push.
+
 ## Review fixes, 26 December 2026
 
-- **Old files, tested:** a bare SHA-256 and a pbkdf2-sha1 password are renewed in Rust, Settings and `lock.ps1` (`auth.rs`, `tests/hash.ps1`). `discord.json` and `discord-token.json`, the script in `tools.json` and `notes.txt` are encrypted, read back and then deleted (`discord.rs` and the app test in `app.rs`). The Discord files were made up; no real Discord app was used.
+- **Old files, tested** (since the second review the Discord files change over at the start of the app, not at the first call): a bare SHA-256 and a pbkdf2-sha1 password are renewed in Rust, Settings and `lock.ps1` (`auth.rs`, `tests/hash.ps1`). `discord.json` and `discord-token.json`, the script in `tools.json` and `notes.txt` are encrypted, read back and then deleted (`discord.rs` and the app test in `app.rs`). The Discord files were made up; no real Discord app was used.
 - **Encrypted files open only for this Windows user.** If somebody else resets the Windows password, Windows can no longer open them. They are then put aside as `.bad`. The same was already true for pinned texts and reminders.
 - **Not changed, `restore()` in `remove.rs`:** it moves the folder back first and deletes the small `$I` file after. The other way round, a failed move would lose the old place.
 - **Not changed, the key for requests of Settings** (the content of `password.txt`): a random key encrypted with DPAPI opens for every program of the same user, so it would not stop the one that can read `password.txt`.
