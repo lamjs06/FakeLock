@@ -1,24 +1,37 @@
 //! Checks the password typed on the lock against password.txt (the same formats as in Settings; never logged; written only to renew an old format),
 //! and runs the Face ID helper.
 use crate::{events::*, util::*};
-use windows::{core::*, Win32::Security::Cryptography::*};
+use windows::{core::*, Win32::{Foundation::*, Security::Cryptography::*, System::Threading::*}};
 fn b64(s: &str) -> Option<Vec<u8>> { let w = HSTRING::from(s); let mut n = 0; unsafe { CryptStringToBinaryW(w.as_wide(), CRYPT_STRING_BASE64, None, &mut n, None, None).ok()?; let mut v = vec![0; n as usize]; CryptStringToBinaryW(w.as_wide(), CRYPT_STRING_BASE64, Some(v.as_mut_ptr()), &mut n, None, None).ok()?; v.truncate(n as usize); Some(v) } }
 fn same(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0 }
 /// the format of today. The older ones, "pbkdf2-sha1$..." and a bare SHA-256, still open the lock once and are renewed then
 const NOW: &str = "pbkdf2-sha256"; const ROUNDS: u64 = 600_000;
 fn derive(alg: &str, pw: &str, salt: &[u8], n: u64) -> Option<[u8; 32]> { let mut o = [0u8; 32]; let h = match alg { NOW => BCRYPT_HMAC_SHA256_ALG_HANDLE, "pbkdf2-sha1" => BCRYPT_HMAC_SHA1_ALG_HANDLE, _ => return None }; unsafe { BCryptDeriveKeyPBKDF2(h, Some(pw.as_bytes()), Some(salt), n, &mut o, 0) }.is_ok().then_some(o) }
 fn hash(pw: &str) -> Option<String> { let mut salt = [0u8; 16]; unsafe { BCryptGenRandom(None, &mut salt, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().ok()?; Some(format!("{NOW}${ROUNDS}${}${}", crate::connect::b64(&salt), crate::connect::b64(&derive(NOW, pw, &salt, ROUNDS)?))) }
-/// `pw` was right for `old`: the file gets the format of today, unless it was changed in the meantime
-fn renew(f: &std::path::Path, pw: &str, old: &str) -> bool { let t = f.with_extension("tmp"); hash(pw).filter(|h| verify(pw, h) && std::fs::read_to_string(f).map_or(false, |s| s == old)).map_or(false, |h| std::fs::write(&t, h).is_ok() && std::fs::rename(&t, f).is_ok()) }
+/// Settings and this app change password.txt one after the other, never both at once. None: the other one took too long
+fn turn<T>(f: impl FnOnce() -> T) -> Option<T> { unsafe { let m = CreateMutexW(None, false, w!("Local\\FakeLockPassword")).ok()?; let r = WaitForSingleObject(m, 5000); let v = (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED).then(|| { let v = f(); let _ = ReleaseMutex(m); v }); let _ = CloseHandle(m); v } }
+/// `pw` was right for `old`: the file gets the format of today, unless it was changed in the meantime. It is on the disk before it takes the place of the old one
+fn renew(f: &std::path::Path, pw: &str, old: &str) -> bool {
+    let t = f.with_extension("tmp"); let Some(h) = hash(pw).filter(|h| verify(pw, h)) else { return false }; let put = || -> std::io::Result<()> { use std::io::Write; let mut o = std::fs::File::create(&t)?; o.write_all(h.as_bytes())?; o.sync_all()?; drop(o); std::fs::rename(&t, f) };
+    turn(|| std::fs::read_to_string(f).map_or(false, |s| s == old) && put().is_ok()).unwrap_or(false)
+}
+/// the parts of a PBKDF2 hash: kind, rounds, salt, result
+fn parts(s: &str) -> Option<(&str, u64, Vec<u8>, Vec<u8>)> { let p: Vec<_> = s.trim().trim_start_matches('\u{feff}').split('$').collect(); if p.len() != 4 || !matches!(p[0], NOW | "pbkdf2-sha1") { return None; } let n = p[1].parse().ok().filter(|n| (100_000..=1_000_000).contains(n))?; let (a, b) = (b64(p[2])?, b64(p[3])?); (a.len() == 16 && b.len() == 32).then_some((p[0], n, a, b)) }
+fn bare(s: &str) -> bool { s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
+/// nothing to renew: the kind of today, with at least as many rounds
+fn current(s: &str) -> bool { parts(s).map_or(false, |p| p.0 == NOW && p.1 >= ROUNDS) }
 pub fn verify(pw: &str, stored: &str) -> bool {
     let s = stored.trim().trim_start_matches('\u{feff}');
-    if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) { let mut h = [0u8; 32]; return unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, pw.as_bytes(), &mut h) }.is_ok() && same(h.iter().map(|b| format!("{b:02X}")).collect::<String>().as_bytes(), s.to_ascii_uppercase().as_bytes()); }
-    let p: Vec<_> = s.split('$').collect(); if p.len() != 4 { return false; }
-    let Some(n) = p[1].parse::<u64>().ok().filter(|n| (100_000..=1_000_000).contains(n)) else { return false }; let (Some(salt), Some(want)) = (b64(p[2]), b64(p[3])) else { return false }; if salt.len() != 16 || want.len() != 32 { return false; }
-    derive(p[0], pw, &salt, n).map_or(false, |o| same(&o, &want))
+    if bare(s) { let mut h = [0u8; 32]; return unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, pw.as_bytes(), &mut h) }.is_ok() && same(h.iter().map(|b| format!("{b:02X}")).collect::<String>().as_bytes(), s.to_ascii_uppercase().as_bytes()); }
+    parts(s).and_then(|(k, n, salt, want)| Some(same(&derive(k, pw, &salt, n)?, &want))).unwrap_or(false)
 }
-pub fn has_password() -> bool { std::fs::read_to_string(data_dir().join("password.txt")).map_or(false, |s| !s.trim().is_empty()) }
-pub fn check(pw: String) { small_thread("password", move || { let f = data_dir().join("password.txt"); let s = std::fs::read_to_string(&f).unwrap_or_default(); let ok = verify(&pw, &s); send(Ev::Password(ok)); if ok && !s.contains(NOW) { log(if renew(&f, &pw, &s) { "password: the old hash was renewed" } else { "password: the old hash could not be renewed" }); } }); }
+/// only a file that is not there means "no password", as in Settings. One that is empty or cannot be read now must not open the lock
+fn set(f: &std::path::Path) -> bool { !matches!(std::fs::metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound) }
+pub fn has_password() -> bool { set(&data_dir().join("password.txt")) }
+/// it can be read and holds no hash: no password can be right. Settings sets a new one without asking for the old
+fn broken(f: &std::path::Path) -> bool { std::fs::read(f).map_or(false, |b| { let s = String::from_utf8_lossy(&b); !bare(s.trim().trim_start_matches('\u{feff}')) && parts(&s).is_none() }) }
+pub fn damaged() -> bool { broken(&data_dir().join("password.txt")) }
+pub fn check(pw: String) { small_thread("password", move || { let f = data_dir().join("password.txt"); let s = std::fs::read_to_string(&f).unwrap_or_default(); let ok = verify(&pw, &s); send(Ev::Password(ok)); if ok && !current(&s) { log(if renew(&f, &pw, &s) { "password: the old hash was renewed" } else { "password: the old hash could not be renewed" }); } }); }
 /// The camera from Settings. Without a choice (or with the old default) the first one this PC has. Listed in the background, because that takes a moment
 pub fn camera(style: &serde_json::Value) -> String {
     static FIRST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]); const OLD: &str = "Integrated Camera";
@@ -61,10 +74,12 @@ mod tests {
     /// both old formats become the new one, a file that was changed in the meantime stays
     #[test] fn an_old_hash_is_renewed() {
         let f = std::env::temp_dir().join(format!("playisland-password-test-{}.txt", std::process::id()));
-        for (pw, old) in [("abc", "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD\r\n"), ("test-pass", "pbkdf2-sha1$100000$AAECAwQFBgcICQoLDA0ODw==$q6mPLAkJqksUOq5CJQ3EzoQlEr+lc6X+tDcfDTo+K9g=")] {
-            std::fs::write(&f, old).unwrap(); assert!(verify(pw, old) && renew(&f, pw, old)); let new = std::fs::read_to_string(&f).unwrap(); assert!(new.starts_with(NOW) && verify(pw, &new) && !verify("other", &new)); assert!(!renew(&f, pw, old)); assert_eq!(std::fs::read_to_string(&f).unwrap(), new);
+        let few = format!("{NOW}$100000$AAECAwQFBgcICQoLDA0ODw==${}", crate::connect::b64(&derive(NOW, "few", &(0..16).collect::<Vec<u8>>(), 100_000).unwrap()));
+        for (pw, old) in [("few", few.as_str()), ("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), ("abc", "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD\r\n"), ("test-pass", "pbkdf2-sha1$100000$AAECAwQFBgcICQoLDA0ODw==$q6mPLAkJqksUOq5CJQ3EzoQlEr+lc6X+tDcfDTo+K9g=")] {
+            std::fs::write(&f, old).unwrap(); assert!(verify(pw, old) && !current(old) && !broken(&f) && renew(&f, pw, old)); let new = std::fs::read_to_string(&f).unwrap(); assert!(new.starts_with(NOW) && current(&new) && verify(pw, &new) && !verify("other", &new)); assert!(!renew(&f, pw, old)); assert_eq!(std::fs::read_to_string(&f).unwrap(), new);
         }
-        std::fs::remove_file(&f).unwrap(); assert!(!renew(&f, "abc", "")); assert!(!f.exists());
+        for s in ["", " \r\n", "pbkdf2-sha256$600000$AAAA", "\0\0\0\0"] { std::fs::write(&f, s).unwrap(); assert!(set(&f) && broken(&f) && !verify("", s), "{s:?} is a password that no word opens"); }
+        std::fs::remove_file(&f).unwrap(); assert!(!set(&f) && !broken(&f)); assert!(!renew(&f, "abc", "")); assert!(!f.exists());
     }
 }
 /// a request signed by the Settings app: (action, nonce)

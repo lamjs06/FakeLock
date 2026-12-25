@@ -78,6 +78,21 @@ static class Sys
     {
         using (var h = SHA256.Create()) return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(s))).Replace("-", "");
     }
+    // the kind, rounds, salt and result of a PBKDF2 hash, or null
+    static object[] HashParts(string stored)
+    {
+        string[] parts = (stored ?? "").Split('$');
+        int iterations;
+        if (parts.Length != 4 || (parts[0] != PasswordKind && parts[0] != "pbkdf2-sha1") ||
+            !int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out iterations) ||
+            iterations < 100000 || iterations > 1000000) return null;
+        byte[] salt, expected;
+        try { salt = Convert.FromBase64String(parts[2]); expected = Convert.FromBase64String(parts[3]); }
+        catch (FormatException) { return null; }
+        return salt.Length != 16 || expected.Length != 32 ? null : new object[] { parts[0], iterations, salt, expected };
+    }
+    // nothing to renew: the kind of today, with at least as many rounds
+    static bool IsCurrentHash(string stored) { var p = HashParts(stored); return p != null && (string)p[0] == PasswordKind && (int)p[1] >= PasswordIterations; }
     static bool IsLegacyHash(string s) { return s != null && Regex.IsMatch(s, "^[A-Fa-f0-9]{64}$"); }
     static bool FixedTimeEquals(string left, string right)
     {
@@ -96,17 +111,9 @@ static class Sys
     public static bool VerifyHash(string password, string stored)
     {
         if (password == null || stored == null) return false;
-        if (IsLegacyHash(stored)) return FixedTimeEquals(LegacyHash(password), stored);
-        string[] parts = stored.Split('$');
-        int iterations;
-        if (parts.Length != 4 || (parts[0] != PasswordKind && parts[0] != "pbkdf2-sha1") ||
-            !int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out iterations) ||
-            iterations < 100000 || iterations > 1000000) return false;
-        byte[] salt, expected;
-        try { salt = Convert.FromBase64String(parts[2]); expected = Convert.FromBase64String(parts[3]); }
-        catch (FormatException) { return false; }
-        if (salt.Length != 16 || expected.Length != 32) return false;
-        return FixedTimeEquals(Derive(parts[0], password, salt, iterations), expected);
+        if (IsLegacyHash(stored)) return FixedTimeEquals(LegacyHash(password), stored.ToUpperInvariant());
+        var p = HashParts(stored);
+        return p != null && FixedTimeEquals(Derive((string)p[0], password, (byte[])p[2], (int)p[1]), (byte[])p[3]);
     }
     public static bool IsValidSha256Digest(string digest)
     {
@@ -121,18 +128,42 @@ static class Sys
             got = "sha256:" + BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
         return string.Equals(got, digest, StringComparison.OrdinalIgnoreCase);
     }
+    // as in auth.rs: only a missing file means "no password"
     public static bool HasPassword() { return File.Exists(P("password.txt")); }
+    // it is there and holds no hash, so no password can be right
+    static bool PasswordDamaged(string stored) { return !IsLegacyHash(stored) && HashParts(stored) == null; }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string from, string to, int flags);
+    // The new file is on the disk before it takes the place of the old one, so a power cut never leaves an empty one. The lock changes the file too
+    // (renew in auth.rs), so both take turns. hash null: no password. only: the file must still hold this
+    public static bool SavePassword(string hash, string only)
+    {
+        string f = P("password.txt"), t = P("password.tmp");
+        using (var turn = new System.Threading.Mutex(false, "Local\\FakeLockPassword"))
+        {
+            try { if (!turn.WaitOne(5000)) { AppendLogLine(DateTime.Now.ToString("MM-dd HH:mm:ss") + " settings: password.txt is in use"); return false; } }
+            catch (System.Threading.AbandonedMutexException) { }
+            try
+            {
+                if (only != null && (!File.Exists(f) || File.ReadAllText(f).Trim() != only)) return false;
+                if (hash == null) { File.Delete(f); return true; }
+                byte[] b = Encoding.ASCII.GetBytes(hash);
+                using (var s = new FileStream(t, FileMode.Create, FileAccess.Write)) { s.Write(b, 0, b.Length); s.Flush(true); }
+                if (!MoveFileExW(t, f, 1 | 8)) throw new System.ComponentModel.Win32Exception();   // replace, and write through
+                return true;
+            }
+            catch (Exception e) { Log("saving password.txt", e); return false; }
+            finally { turn.ReleaseMutex(); }
+        }
+    }
     // The password is optional; without one, any key opens the cosmetic lock as the UI explains.
     public static bool CheckPassword(string pw)
     {
         if (!HasPassword()) return true;
         string stored = File.ReadAllText(P("password.txt")).Trim();
+        // nobody could ever type the right one: a new password must be possible
+        if (PasswordDamaged(stored)) { AuditPasswordChange("password.txt is damaged, no password is asked for"); return true; }
         bool valid = VerifyHash(pw, stored);
-        if (valid && !stored.StartsWith(PasswordKind + "$", StringComparison.Ordinal))
-        {
-            try { File.WriteAllText(P("password.txt"), Hash(pw), Encoding.ASCII); AuditPasswordChange("legacy password hash upgraded"); }
-            catch (Exception e) { Log("upgrading legacy password hash", e); }
-        }
+        if (valid && !IsCurrentHash(stored) && SavePassword(Hash(pw), stored)) AuditPasswordChange("old password hash upgraded");
         return valid;
     }
 
@@ -161,18 +192,20 @@ static class Sys
         foreach (int id in LockPids()) try { Process.GetProcessById(id).Kill(); } catch (Exception e) { Log("stopping lock.ps1 (pid " + id + ")", e); }
         System.Threading.Thread.Sleep(400);
     }
-    public static void Request(string r)
+    // false: password.txt is empty, so nothing can be signed and the lock would not listen
+    public static bool Request(string r)
     {
-        if (Off) return;
+        if (Off) return true;
+        if (HasPassword() && File.ReadAllText(P("password.txt")).Trim().Length == 0) return false;
         if (LockPids().Count == 0) StartLock();   // lock.ps1 reads request.txt once it is up
         File.WriteAllText(P("request.txt"), SignRequest(r), Encoding.ASCII);
+        return true;
     }
 
     static string SignRequest(string action)
     {
         if (!HasPassword()) return action;
         string key = File.ReadAllText(P("password.txt")).Trim();
-        if (key.Length == 0) throw new InvalidDataException("password.txt is empty");
         string ticks = DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
         string nonce = Guid.NewGuid().ToString("N");
         string payload = "v1\n" + action + "\n" + ticks + "\n" + nonce;
@@ -579,6 +612,7 @@ partial class SettingsUi
         if (Lang.Zh == (pick == "zh")) return;
         style["lang"] = pick; Lang.Use(pick); Save(); Lang.Retext(win); UpdatePreview(); UpdateHome(); foreach (var r in langs) if ((string)r.Tag == pick) r.IsChecked = true; if (hiLang != null) hiLang(); else if (shown == "general") Hello(0.72, false);
     }
+    bool Asked(string r) { bool ok = Sys.Request(r); if (!ok) Say("The password file is damaged. Set a new password first"); return ok; }
     void Say(string t)
     {
         F<TextBlock>("ToastText").Text = Lang.T(t);
@@ -795,7 +829,7 @@ partial class SettingsUi
             Btn("Use initials", () => { try { File.Delete(Sys.P("avatar.jpg")); } catch (Exception ex) { Say("Could not remove the photo: " + ex.Message); return; } UpdateAvatars(); Say("Using initials"); })));
 
         c = Card(p, "Music");
-        AddRow(c, "Playing Next from BitChord", "Press Connect, then in BitChord open Settings, Connect to Phone, and choose PlayIsland. Both show the same number: click the island to allow it. If Windows asks about the firewall you can press Cancel. Later BitChord mostly shows PlayIsland as not connected: it only looks in once for each song, so your lyrics there stay fast.", Btn("Connect", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } Sys.Request("bitchord"); Say("Now choose PlayIsland in BitChord"); }));
+        AddRow(c, "Playing Next from BitChord", "Press Connect, then in BitChord open Settings, Connect to Phone, and choose PlayIsland. Both show the same number: click the island to allow it. If Windows asks about the firewall you can press Cancel. Later BitChord mostly shows PlayIsland as not connected: it only looks in once for each song, so your lyrics there stay fast.", Btn("Connect", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } if (Asked("bitchord")) Say("Now choose PlayIsland in BitChord"); }));
         ClockCard(p);
         WallCard(p);
     }
@@ -834,7 +868,7 @@ partial class SettingsUi
         Action<string, string> send = (r, msg) => {
             if (Sys.Ffmpeg() == null) { Say("Install ffmpeg first"); return; }
             if (!Sys.CheckPassword(facePw.Password)) { Say("Wrong password"); return; }
-            Sys.Request(r); Say(msg);
+            if (Asked(r)) Say(msg);
         };
         AddRow(c, "Face ID actions", "Set up opens the lock screen and scans your face from 4 directions.", HStack(
             Btn("Set up", () => send("faceSetup", "Opening Face ID setup..."), "Accent"),
@@ -872,7 +906,7 @@ partial class SettingsUi
             string v = k; var r = new RadioButton { Style = (Style)Res("Pill"), GroupName = "shape", Content = Lang.T(k == "island" ? "Floating pill" : "Notch"), IsChecked = (S("shape") == "island") == (k == "island") };
             r.Checked += delegate { style["shape"] = v; Save(); ShowIsland(prevH, prevY); if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } }; shapes.Children.Add(r);
         }
-        AddRow(c, "Home page", "Choose the widgets you see when the island opens.", Btn("Edit", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } Sys.Request("editHome"); }));
+        AddRow(c, "Home page", "Choose the widgets you see when the island opens.", Btn("Edit", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } Asked("editHome"); }));
         AddRow(c, "Island shape", "A floating pill like the iPhone, or a notch at the top edge.", Segment(shapes));
         // island height and up/down nudge, for menu bars that differ per PC; read at start, so PlayIsland restarts on release
         Func<string, double, double, double, string, FrameworkElement> slide = (key, min, max, def, unit) => {
@@ -907,14 +941,13 @@ partial class SettingsUi
             if (newPw.Password.Length == 0) { Say("Type a new password"); return; }
             if (newPw.Password != newPw2.Password) { Say("The new passwords do not match"); return; }
             bool changing = Sys.HasPassword();
-            File.WriteAllText(Sys.P("password.txt"), Sys.Hash(newPw.Password), Encoding.ASCII);
+            if (!Sys.SavePassword(Sys.Hash(newPw.Password), null)) { Say("Password could not be saved; see log.txt"); return; }
             Sys.AuditPasswordChange(changing ? "password changed" : "password set"); clear(); Say("Password saved");
         }, "Accent");
         removePwBtn = Btn("Remove password", () => {
             if (!Sys.CheckPassword(oldPw.Password)) { Say("Current password is wrong"); return; }
             if (!Confirm("Remove your password?", "Until you set a new one, any key opens the lock screen.")) return;
-            Del("password.txt");
-            if (Sys.HasPassword()) { Say("Password could not be removed; see log.txt"); return; }
+            if (!Sys.SavePassword(null, null) || Sys.HasPassword()) { Say("Password could not be removed; see log.txt"); return; }
             Sys.AuditPasswordChange("password removed"); clear(); Say("Password removed");
         }, "Danger");
         save.Margin = new Thickness(0);

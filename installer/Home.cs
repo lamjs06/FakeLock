@@ -153,7 +153,7 @@ partial class SettingsUi
             var b = new Button { Style = (Style)Res("Line"), Content = row }; b.Click += delegate { ShowPage(key); }; AutomationProperties.SetName(b, Lang.T(title)); c.Children.Add(b); };
         link("island", "Dynamic Island"); link("acts", "Activities"); link("look", "Lock Screen");
 
-        lockBtn = Btn("Lock now", () => { if (Sys.Off) { Say("Turn on Use PlayIsland first"); return; } Sys.Request("lock"); Say("Locking..."); }, "Accent"); lockBtn.Margin = new Thickness(0);
+        lockBtn = Btn("Lock now", () => { if (Sys.Off) { Say("Turn on Use PlayIsland first"); return; } if (Asked("lock")) Say("Locking..."); }, "Accent"); lockBtn.Margin = new Thickness(0);
         runBtn = Btn("Restart", () => { if (Sys.LockPids().Count > 0) { Sys.StopLock(); Say("Restarting PlayIsland..."); } else Say("Starting PlayIsland..."); Sys.StartLock(); RefreshStatus(); });
         var btns = HStack(lockBtn, runBtn); btns.Margin = new Thickness(0, 18, 0, 0); p.Children.Add(btns);
         navs["start"].Checked += delegate { UpdateHome(); };

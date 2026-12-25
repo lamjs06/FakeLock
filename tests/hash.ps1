@@ -12,7 +12,7 @@ foreach ($name in $functions) {
 if ($parseErrors.Count) { throw "lock.ps1 has PowerShell parse errors: $($parseErrors -join '; ')" }
 
 $cs = [IO.File]::ReadAllText((Join-Path $root 'installer\Settings.cs'))
-$methodNames = 'Hash', 'Derive', 'HashWithSalt', 'LegacyHash', 'IsLegacyHash', 'FixedTimeEquals', 'VerifyHash'
+$methodNames = 'Hash', 'Derive', 'HashWithSalt', 'LegacyHash', 'IsLegacyHash', 'HashParts', 'IsCurrentHash', 'FixedTimeEquals', 'VerifyHash'
 $methods = @()
 foreach ($name in $methodNames) {
   $pattern = '(?:(?:public|private|internal)\s+)?static [^{;]+\b' + $name + '\s*\([^{}]*\)\s*\{(?>[^{}]+|\{(?<d>)|\}(?<-d>))*(?(d)(?!))\}'
@@ -30,6 +30,7 @@ $([regex]::Match($cs, 'const string PasswordKind = [^;]+;').Value)
 $([regex]::Match($cs, 'const int PasswordIterations = \d+;').Value)
 $([regex]::Match($cs, '\[[\w.]+DllImport\("bcrypt\.dll"\)\] static extern [^;]+;').Value)
 $($methods -join "`n")
+public static bool Current(string s) { return IsCurrentHash(s); }
 }
 "@
 Add-Type -TypeDefinition $type
@@ -73,6 +74,15 @@ try {
   [IO.File]::WriteAllText($pwFile, $sha1, [Text.Encoding]::ASCII)
   Assert (Test-PasswordHash 'test-pass' $sha1 -UpgradeLegacy) 'PowerShell accepts and migrates PBKDF2-SHA1'
   Assert ([HashT]::VerifyHash('test-pass', [IO.File]::ReadAllText($pwFile)) -and [IO.File]::ReadAllText($pwFile).StartsWith('pbkdf2-sha256$')) 'C# verifies the migrated PBKDF2-SHA1 hash'
+
+  # the right kind with too few rounds, and small letters in a bare SHA-256
+  $few = [HashT]::HashWithSalt('few', (New-Object byte[] 16), 100000); $small = (Get-LegacyHash 'abc').ToLowerInvariant()
+  foreach ($pair in @('few', $few), @('abc', $small)) {
+    Assert ((Test-PasswordHash $pair[0] $pair[1]) -and [HashT]::VerifyHash($pair[0], $pair[1])) "Both accept $($pair[1].Substring(0, 20))"
+    $up = [PasswordKdf]::CheckAsync($pair[0], $pair[1]).GetAwaiter().GetResult(); Assert ($up.Valid -and $up.UpgradeHash.StartsWith('pbkdf2-sha256$600000$')) 'Async verifier upgrades it'
+    [IO.File]::WriteAllText($pwFile, $pair[1], [Text.Encoding]::ASCII); $null = Test-PasswordHash $pair[0] $pair[1] -UpgradeLegacy; Assert ([IO.File]::ReadAllText($pwFile).StartsWith('pbkdf2-sha256$600000$')) 'PowerShell upgrades it'
+  }
+  Assert ([HashT]::Current($sha256) -and -not [HashT]::Current($few) -and -not [HashT]::Current($sha1) -and -not [HashT]::Current('')) 'C# knows which hashes to renew'
 
   $legacyPassword = 'existing legacy password'
   $legacy = Get-LegacyHash $legacyPassword

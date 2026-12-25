@@ -49,7 +49,7 @@ fn han(s: &str) -> Option<&'static str> { Some(match s {
     // earbuds
     "Off" => "关闭", "ANC" => "降噪", "ANC off" => "降噪关闭", "Ambient" => "环境音", "Adaptive" => "自适应", "Noise Control Off" => "噪声控制关闭", "Noise Cancelling" => "主动降噪", "Ambient Sound" => "环境音", "Case" => "充电盒", "L" => "左", "R" => "右", "Mouse" => "鼠标", "Listening Mode" => "聆听模式", "Wear your buds to switch" => "戴上耳机才能切换", "Connected" => "已连接", "Disconnected" => "已断开",
     // lock
-    "Good" => "优", "Moderate" => "良", "Sensitive" => "轻度污染", "Unhealthy" => "中度污染", "Very bad" => "重度污染", "Checking…" => "正在验证…", "Enter Password" => "输入密码", "Wrong password" => "密码错误", "Press any key to open" => "按任意键打开", "Enter Password, or click the island for Face ID" => "输入密码，或点按灵动岛使用面容 ID", "Looking for your face…" => "正在识别面容…",
+    "Good" => "优", "Moderate" => "良", "Sensitive" => "轻度污染", "Unhealthy" => "中度污染", "Very bad" => "重度污染", "Checking…" => "正在验证…", "Enter Password" => "输入密码", "Wrong password" => "密码错误", "Password file is damaged" => "密码文件已损坏", "Press any key to open" => "按任意键打开", "Enter Password, or click the island for Face ID" => "输入密码，或点按灵动岛使用面容 ID", "Looking for your face…" => "正在识别面容…",
     "Not recognised. Click the island to try again, or type your password" => "无法识别。点按灵动岛重试，或输入密码", "Mostly clear" => "大致晴朗", "Partly cloudy" => "局部多云", "Cloudy" => "多云", "Drizzle" => "毛毛雨", "Fog" => "雾", "Rain" => "雨", "Snow" => "雪", "Storm" => "雷暴",
     // messages
     "Caps On" => "大写开", "Caps Off" => "大写关", "Numbers" => "数字", "Arrows" => "方向键", "Shortcuts" => "快捷键", "Touchpad on" => "触控板开", "Touchpad off" => "触控板关", "Camera On" => "摄像头开", "Camera Off" => "摄像头关", "Mic On" => "麦克风开", "Mic Off" => "麦克风关", "Copied" => "已拷贝", "Silent" => "静音", "Ring" => "响铃",

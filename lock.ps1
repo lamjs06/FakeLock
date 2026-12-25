@@ -33,7 +33,7 @@ function Test-FixedTimeBytes([byte[]]$left, [byte[]]$right) {
 function Test-PasswordHash([string]$password, [string]$stored, [switch]$UpgradeLegacy) {
   if ($UpgradeLegacy) {
     $valid = Test-PasswordHash $password $stored
-    if ($valid -and -not $stored.StartsWith('pbkdf2-sha256$')) {
+    if ($valid -and -not ($stored -cmatch '^pbkdf2-sha256\$(\d+)\$' -and [int]$Matches[1] -ge 600000)) {
       try {
         [IO.File]::WriteAllText($pwFile, (New-PasswordHash $password), [Text.Encoding]::ASCII)
         Write-Log 'password: upgraded an old hash to PBKDF2-SHA256'
@@ -41,7 +41,7 @@ function Test-PasswordHash([string]$password, [string]$stored, [switch]$UpgradeL
     }
     return $valid
   }
-  if ($stored -match '^[A-Fa-f0-9]{64}$') { return (Test-FixedTimeText (Get-LegacyHash $password) $stored) }
+  if ($stored -match '^[A-Fa-f0-9]{64}$') { return (Test-FixedTimeText (Get-LegacyHash $password) $stored.ToUpperInvariant()) }
   $parts = $stored -split '\$', 4
   if ($parts.Count -ne 4 -or $parts[0] -cnotin 'pbkdf2-sha256', 'pbkdf2-sha1' -or
       $parts[1] -notmatch '^\d+$' -or $parts[2] -notmatch '^[A-Za-z0-9+/]+={0,2}$' -or

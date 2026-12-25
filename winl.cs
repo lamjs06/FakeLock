@@ -733,7 +733,7 @@ public static class PasswordKdf {
   }
   public static bool VerifyHash(string password, string stored) {
     if (password == null || stored == null) return false;
-    if (IsLegacyHash(stored)) return FixedTimeEquals(LegacyHash(password), stored);
+    if (IsLegacyHash(stored)) return FixedTimeEquals(LegacyHash(password), stored.ToUpperInvariant());
     string[] parts = stored.Split('$');
     int iterations;
     if (parts.Length != 4 || (parts[0] != Kind && parts[0] != "pbkdf2-sha1") ||
@@ -747,7 +747,8 @@ public static class PasswordKdf {
   }
   static CheckResult Check(string password, string stored) {
     bool valid = VerifyHash(password, stored);
-    return new CheckResult(valid, valid && !stored.StartsWith(Kind + "$", StringComparison.Ordinal) ? Hash(password) : null);
+    int rounds; string[] p = (stored ?? "").Split('$'); bool current = p.Length == 4 && p[0] == Kind && int.TryParse(p[1], out rounds) && rounds >= Iterations;
+    return new CheckResult(valid, valid && !current ? Hash(password) : null);
   }
   public static System.Threading.Tasks.Task<CheckResult> CheckAsync(string password, string stored) {
     return System.Threading.Tasks.Task.Run(() => Check(password, stored));
