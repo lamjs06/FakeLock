@@ -34,7 +34,7 @@ impl Channel {
     /// nothing for a frame that is damaged, forged or old
     fn open(&mut self, f: &[u8]) -> Option<Value> { let n = u64::from_be_bytes(f.get(..8)?.try_into().ok()?); if n <= self.got { return None; } let mut b = f[8..].to_vec(); let p = self.get.open_in_place(Self::iv(n), aead::Aad::empty(), &mut b).ok()?; let v = serde_json::from_slice(p).ok()?; self.got = n; Some(v) }
 }
-fn b64(b: &[u8]) -> String { const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; b.chunks(3).map(|c| { let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32; (0..4).map(|i| if i <= c.len() { T[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' }).collect::<String>() }).collect() }
+pub fn b64(b: &[u8]) -> String { const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; b.chunks(3).map(|c| { let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32; (0..4).map(|i| if i <= c.len() { T[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' }).collect::<String>() }).collect() }
 fn unb64(s: &str) -> Option<Vec<u8>> { let (mut o, mut n, mut k) = (vec![], 0u32, 0); for c in s.bytes().filter(|c| *c != b'=') { let v = match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63, _ => return None }; n = n << 6 | v as u32; k += 6; if k >= 8 { k -= 8; o.push((n >> k) as u8); n &= (1 << k) - 1; } } Some(o) }
 
 // ---- a web socket, only what this needs ----

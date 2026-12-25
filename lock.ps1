@@ -8,17 +8,17 @@ function Get-LegacyHash([string]$s) {
   [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($s))) -replace '-'
 }
 function New-PasswordHash([string]$password, [byte[]]$salt = $null) {
-  $iterations = 150000
+  $iterations = 600000
   if ($null -eq $salt) {
     $salt = New-Object byte[] 16
     $random = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $random.GetBytes($salt) } finally { $random.Dispose() }
   }
   if ($salt.Length -ne 16) { throw 'Password salt must be 16 bytes.' }
-  $derive = [Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, $iterations)
+  $derive = [Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, $iterations, [Security.Cryptography.HashAlgorithmName]::SHA256)
   try {
     $hash = $derive.GetBytes(32)
-    return ('pbkdf2-sha1$' + $iterations + '$' + [Convert]::ToBase64String($salt) + '$' + [Convert]::ToBase64String($hash))
+    return ('pbkdf2-sha256$' + $iterations + '$' + [Convert]::ToBase64String($salt) + '$' + [Convert]::ToBase64String($hash))
   } finally { $derive.Dispose() }
 }
 function Test-FixedTimeBytes([byte[]]$left, [byte[]]$right) {
@@ -28,18 +28,19 @@ function Test-FixedTimeBytes([byte[]]$left, [byte[]]$right) {
   return $diff -eq 0
 }
 function Test-PasswordHash([string]$password, [string]$stored, [switch]$UpgradeLegacy) {
-  if ($stored -match '^[A-Fa-f0-9]{64}$') {
-    $valid = Test-FixedTimeText (Get-LegacyHash $password) $stored
-    if ($valid -and $UpgradeLegacy) {
+  if ($UpgradeLegacy) {
+    $valid = Test-PasswordHash $password $stored
+    if ($valid -and -not $stored.StartsWith('pbkdf2-sha256$')) {
       try {
         [IO.File]::WriteAllText($pwFile, (New-PasswordHash $password), [Text.Encoding]::ASCII)
-        Write-Log 'password: upgraded legacy SHA-256 hash to PBKDF2'
+        Write-Log 'password: upgraded an old hash to PBKDF2-SHA256'
       } catch { Write-Log "password hash migration failed: $_" }
     }
     return $valid
   }
+  if ($stored -match '^[A-Fa-f0-9]{64}$') { return (Test-FixedTimeText (Get-LegacyHash $password) $stored) }
   $parts = $stored -split '\$', 4
-  if ($parts.Count -ne 4 -or $parts[0] -cne 'pbkdf2-sha1' -or
+  if ($parts.Count -ne 4 -or $parts[0] -cnotin 'pbkdf2-sha256', 'pbkdf2-sha1' -or
       $parts[1] -notmatch '^\d+$' -or $parts[2] -notmatch '^[A-Za-z0-9+/]+={0,2}$' -or
       $parts[3] -notmatch '^[A-Za-z0-9+/]+={0,2}$') { return $false }
   $iterations = 0
@@ -48,7 +49,8 @@ function Test-PasswordHash([string]$password, [string]$stored, [switch]$UpgradeL
   try { $salt = [Convert]::FromBase64String($parts[2]); $expected = [Convert]::FromBase64String($parts[3]) }
   catch [FormatException] { return $false }
   if ($salt.Length -ne 16 -or $expected.Length -ne 32) { return $false }
-  $derive = [Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, $iterations)
+  $algorithm = if ($parts[0] -ceq 'pbkdf2-sha1') { [Security.Cryptography.HashAlgorithmName]::SHA1 } else { [Security.Cryptography.HashAlgorithmName]::SHA256 }
+  $derive = [Security.Cryptography.Rfc2898DeriveBytes]::new($password, $salt, $iterations, $algorithm)
   try { return (Test-FixedTimeBytes $derive.GetBytes($expected.Length) $expected) }
   finally { $derive.Dispose() }
 }
@@ -1053,7 +1055,7 @@ $passwordCheckPoll.Add_Tick({
       try {
         if ((Get-Content -LiteralPath $pwFile -Raw -ErrorAction Stop).Trim() -ceq $stored) {
           [IO.File]::WriteAllText($pwFile, $result.UpgradeHash, [Text.Encoding]::ASCII)
-          Write-Log 'password: upgraded legacy SHA-256 hash to PBKDF2'
+          Write-Log 'password: upgraded an old hash to PBKDF2-SHA256'
         }
       } catch { Write-Log "password hash migration failed: $_" }
     }

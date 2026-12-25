@@ -48,7 +48,19 @@ static class Sys
     public static string InstallDir = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FakeLock");
     static string System32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
 
-    const int PasswordIterations = 150000;
+    // auth.rs, winl.cs and lock.ps1 read the same formats. The older ones, "pbkdf2-sha1$..." and a bare SHA-256, are renewed after the next right password
+    const string PasswordKind = "pbkdf2-sha256";
+    const int PasswordIterations = 600000;
+    // the one in .NET needs over a second for this and would hold up the window
+    [System.Runtime.InteropServices.DllImport("bcrypt.dll")] static extern int BCryptDeriveKeyPBKDF2(IntPtr prf, byte[] password, int passwordLength, byte[] salt, int saltLength, ulong iterations, byte[] key, int keyLength, int flags);
+    static byte[] Derive(string kind, string s, byte[] salt, int iterations)
+    {
+        byte[] pw = Encoding.UTF8.GetBytes(s), key = new byte[32];
+        // the fixed handles of Windows for HMAC-SHA1 and HMAC-SHA256
+        int r = BCryptDeriveKeyPBKDF2(new IntPtr(kind == "pbkdf2-sha1" ? 0xA1 : 0xB1), pw, pw.Length, salt, salt.Length, (ulong)iterations, key, key.Length, 0);
+        if (r != 0) throw new CryptographicException(r);
+        return key;
+    }
     public static string Hash(string s)
     {
         byte[] salt = new byte[16];
@@ -59,9 +71,8 @@ static class Sys
     {
         if (salt == null || salt.Length != 16) throw new ArgumentException("Password salt must be 16 bytes", "salt");
         if (iterations < 100000 || iterations > 1000000) throw new ArgumentOutOfRangeException("iterations");
-        using (var derive = new Rfc2898DeriveBytes(s, salt, iterations))
-            return "pbkdf2-sha1$" + iterations.ToString(System.Globalization.CultureInfo.InvariantCulture) + "$" +
-                Convert.ToBase64String(salt) + "$" + Convert.ToBase64String(derive.GetBytes(32));
+        return PasswordKind + "$" + iterations.ToString(System.Globalization.CultureInfo.InvariantCulture) + "$" +
+            Convert.ToBase64String(salt) + "$" + Convert.ToBase64String(Derive(PasswordKind, s, salt, iterations));
     }
     static string LegacyHash(string s)
     {
@@ -88,15 +99,14 @@ static class Sys
         if (IsLegacyHash(stored)) return FixedTimeEquals(LegacyHash(password), stored);
         string[] parts = stored.Split('$');
         int iterations;
-        if (parts.Length != 4 || parts[0] != "pbkdf2-sha1" ||
+        if (parts.Length != 4 || (parts[0] != PasswordKind && parts[0] != "pbkdf2-sha1") ||
             !int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out iterations) ||
             iterations < 100000 || iterations > 1000000) return false;
         byte[] salt, expected;
         try { salt = Convert.FromBase64String(parts[2]); expected = Convert.FromBase64String(parts[3]); }
         catch (FormatException) { return false; }
         if (salt.Length != 16 || expected.Length != 32) return false;
-        using (var derive = new Rfc2898DeriveBytes(password, salt, iterations))
-            return FixedTimeEquals(derive.GetBytes(expected.Length), expected);
+        return FixedTimeEquals(Derive(parts[0], password, salt, iterations), expected);
     }
     public static bool IsValidSha256Digest(string digest)
     {
@@ -117,8 +127,8 @@ static class Sys
     {
         if (!HasPassword()) return true;
         string stored = File.ReadAllText(P("password.txt")).Trim();
-        bool legacy = IsLegacyHash(stored), valid = VerifyHash(pw, stored);
-        if (legacy && valid)
+        bool valid = VerifyHash(pw, stored);
+        if (valid && !stored.StartsWith(PasswordKind + "$", StringComparison.Ordinal))
         {
             try { File.WriteAllText(P("password.txt"), Hash(pw), Encoding.ASCII); AuditPasswordChange("legacy password hash upgraded"); }
             catch (Exception e) { Log("upgrading legacy password hash", e); }

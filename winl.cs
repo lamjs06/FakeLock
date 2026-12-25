@@ -695,7 +695,12 @@ public static class ClockBevel {
 
 // global namespace: lock.ps1 calls it as [PasswordKdf]
 public static class PasswordKdf {
-  const int Iterations = 150000;
+  const string Kind = "pbkdf2-sha256";
+  const int Iterations = 600000;
+  static byte[] Derive(string kind, string password, byte[] salt, int iterations) {
+    var alg = kind == "pbkdf2-sha1" ? System.Security.Cryptography.HashAlgorithmName.SHA1 : System.Security.Cryptography.HashAlgorithmName.SHA256;
+    using (var derive = new System.Security.Cryptography.Rfc2898DeriveBytes(password, salt, iterations, alg)) return derive.GetBytes(32);
+  }
   public sealed class CheckResult {
     public readonly bool Valid;
     public readonly string UpgradeHash;
@@ -704,9 +709,8 @@ public static class PasswordKdf {
   public static string Hash(string password) {
     byte[] salt = new byte[16];
     using (var random = System.Security.Cryptography.RandomNumberGenerator.Create()) random.GetBytes(salt);
-    using (var derive = new System.Security.Cryptography.Rfc2898DeriveBytes(password, salt, Iterations))
-      return "pbkdf2-sha1$" + Iterations.ToString(System.Globalization.CultureInfo.InvariantCulture) + "$" +
-        Convert.ToBase64String(salt) + "$" + Convert.ToBase64String(derive.GetBytes(32));
+    return Kind + "$" + Iterations.ToString(System.Globalization.CultureInfo.InvariantCulture) + "$" +
+      Convert.ToBase64String(salt) + "$" + Convert.ToBase64String(Derive(Kind, password, salt, Iterations));
   }
   static string LegacyHash(string password) {
     using (var sha = System.Security.Cryptography.SHA256.Create())
@@ -732,19 +736,18 @@ public static class PasswordKdf {
     if (IsLegacyHash(stored)) return FixedTimeEquals(LegacyHash(password), stored);
     string[] parts = stored.Split('$');
     int iterations;
-    if (parts.Length != 4 || parts[0] != "pbkdf2-sha1" ||
+    if (parts.Length != 4 || (parts[0] != Kind && parts[0] != "pbkdf2-sha1") ||
         !int.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out iterations) ||
         iterations < 100000 || iterations > 1000000) return false;
     byte[] salt, expected;
     try { salt = Convert.FromBase64String(parts[2]); expected = Convert.FromBase64String(parts[3]); }
     catch (FormatException) { return false; }
     if (salt.Length != 16 || expected.Length != 32) return false;
-    using (var derive = new System.Security.Cryptography.Rfc2898DeriveBytes(password, salt, iterations))
-      return FixedTimeEquals(derive.GetBytes(expected.Length), expected);
+    return FixedTimeEquals(Derive(parts[0], password, salt, iterations), expected);
   }
   static CheckResult Check(string password, string stored) {
-    bool legacy = IsLegacyHash(stored), valid = VerifyHash(password, stored);
-    return new CheckResult(valid, legacy && valid ? Hash(password) : null);
+    bool valid = VerifyHash(password, stored);
+    return new CheckResult(valid, valid && !stored.StartsWith(Kind + "$", StringComparison.Ordinal) ? Hash(password) : null);
   }
   public static System.Threading.Tasks.Task<CheckResult> CheckAsync(string password, string stored) {
     return System.Threading.Tasks.Task.Run(() => Check(password, stored));

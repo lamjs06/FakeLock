@@ -1,18 +1,24 @@
-//! Checks the password typed on the lock against password.txt (same file and formats as before; never written, never logged),
+//! Checks the password typed on the lock against password.txt (the same formats as in Settings; never logged; written only to renew an old format),
 //! and runs the Face ID helper.
 use crate::{events::*, util::*};
 use windows::{core::*, Win32::Security::Cryptography::*};
 fn b64(s: &str) -> Option<Vec<u8>> { let w = HSTRING::from(s); let mut n = 0; unsafe { CryptStringToBinaryW(w.as_wide(), CRYPT_STRING_BASE64, None, &mut n, None, None).ok()?; let mut v = vec![0; n as usize]; CryptStringToBinaryW(w.as_wide(), CRYPT_STRING_BASE64, Some(v.as_mut_ptr()), &mut n, None, None).ok()?; v.truncate(n as usize); Some(v) } }
 fn same(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0 }
+/// the format of today. The older ones, "pbkdf2-sha1$..." and a bare SHA-256, still open the lock once and are renewed then
+const NOW: &str = "pbkdf2-sha256"; const ROUNDS: u64 = 600_000;
+fn derive(alg: &str, pw: &str, salt: &[u8], n: u64) -> Option<[u8; 32]> { let mut o = [0u8; 32]; let h = match alg { NOW => BCRYPT_HMAC_SHA256_ALG_HANDLE, "pbkdf2-sha1" => BCRYPT_HMAC_SHA1_ALG_HANDLE, _ => return None }; unsafe { BCryptDeriveKeyPBKDF2(h, Some(pw.as_bytes()), Some(salt), n, &mut o, 0) }.is_ok().then_some(o) }
+fn hash(pw: &str) -> Option<String> { let mut salt = [0u8; 16]; unsafe { BCryptGenRandom(None, &mut salt, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().ok()?; Some(format!("{NOW}${ROUNDS}${}${}", crate::connect::b64(&salt), crate::connect::b64(&derive(NOW, pw, &salt, ROUNDS)?))) }
+/// `pw` was right for `old`: the file gets the format of today, unless it was changed in the meantime
+fn renew(f: &std::path::Path, pw: &str, old: &str) -> bool { let t = f.with_extension("tmp"); hash(pw).filter(|h| verify(pw, h) && std::fs::read_to_string(f).map_or(false, |s| s == old)).map_or(false, |h| std::fs::write(&t, h).is_ok() && std::fs::rename(&t, f).is_ok()) }
 pub fn verify(pw: &str, stored: &str) -> bool {
     let s = stored.trim().trim_start_matches('\u{feff}');
     if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) { let mut h = [0u8; 32]; return unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, pw.as_bytes(), &mut h) }.is_ok() && same(h.iter().map(|b| format!("{b:02X}")).collect::<String>().as_bytes(), s.to_ascii_uppercase().as_bytes()); }
-    let p: Vec<_> = s.split('$').collect(); if p.len() != 4 || p[0] != "pbkdf2-sha1" { return false; }
+    let p: Vec<_> = s.split('$').collect(); if p.len() != 4 { return false; }
     let Some(n) = p[1].parse::<u64>().ok().filter(|n| (100_000..=1_000_000).contains(n)) else { return false }; let (Some(salt), Some(want)) = (b64(p[2]), b64(p[3])) else { return false }; if salt.len() != 16 || want.len() != 32 { return false; }
-    let mut out = [0u8; 32]; unsafe { BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA1_ALG_HANDLE, Some(pw.as_bytes()), Some(&salt), n, &mut out, 0) }.is_ok() && same(&out, &want)
+    derive(p[0], pw, &salt, n).map_or(false, |o| same(&o, &want))
 }
 pub fn has_password() -> bool { std::fs::read_to_string(data_dir().join("password.txt")).map_or(false, |s| !s.trim().is_empty()) }
-pub fn check(pw: String) { small_thread("password", move || { let ok = std::fs::read_to_string(data_dir().join("password.txt")).map_or(false, |s| verify(&pw, &s)); send(Ev::Password(ok)); }); }
+pub fn check(pw: String) { small_thread("password", move || { let f = data_dir().join("password.txt"); let s = std::fs::read_to_string(&f).unwrap_or_default(); let ok = verify(&pw, &s); send(Ev::Password(ok)); if ok && !s.contains(NOW) { log(if renew(&f, &pw, &s) { "password: the old hash was renewed" } else { "password: the old hash could not be renewed" }); } }); }
 /// The camera from Settings. Without a choice (or with the old default) the first one this PC has. Listed in the background, because that takes a moment
 pub fn camera(style: &serde_json::Value) -> String {
     static FIRST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]); const OLD: &str = "Integrated Camera";
@@ -48,6 +54,17 @@ mod tests {
         // made with .NET Rfc2898DeriveBytes("test-pass", bytes 0..15, 100000) and SHA-256("abc")
         let good = "pbkdf2-sha1$100000$AAECAwQFBgcICQoLDA0ODw==$q6mPLAkJqksUOq5CJQ3EzoQlEr+lc6X+tDcfDTo+K9g="; assert!(verify("test-pass", good)); assert!(!verify("test-pasS", good)); assert!(!verify("", good)); assert!(!verify("test-pass", &good.replace("100000", "10")));
         let old = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"; assert!(verify("abc", old)); assert!(!verify("abd", old)); assert!(!verify("abc", "")); assert!(!verify("", ""));
+        // made with .NET Rfc2898DeriveBytes("test-pass", 16 zero bytes, 600000, SHA256)
+        let new = "pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==$lvqfY20ij0sUm+da4uXRXkUS01P7R7mjFAeIai+e+5E="; assert!(verify("test-pass", new)); assert!(!verify("test-pasS", new)); assert!(!verify("test-pass", &new.replace("sha256", "sha1"))); assert!(!verify("test-pass", &new.replace("sha256", "md5")));
+        let (a, b) = (hash("pässwörd").unwrap(), hash("pässwörd").unwrap()); assert!(a.starts_with("pbkdf2-sha256$600000$") && a != b, "every hash has its own salt"); assert!(verify("pässwörd", &a) && !verify("passwort", &a));
+    }
+    /// both old formats become the new one, a file that was changed in the meantime stays
+    #[test] fn an_old_hash_is_renewed() {
+        let f = std::env::temp_dir().join(format!("playisland-password-test-{}.txt", std::process::id()));
+        for (pw, old) in [("abc", "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD\r\n"), ("test-pass", "pbkdf2-sha1$100000$AAECAwQFBgcICQoLDA0ODw==$q6mPLAkJqksUOq5CJQ3EzoQlEr+lc6X+tDcfDTo+K9g=")] {
+            std::fs::write(&f, old).unwrap(); assert!(verify(pw, old) && renew(&f, pw, old)); let new = std::fs::read_to_string(&f).unwrap(); assert!(new.starts_with(NOW) && verify(pw, &new) && !verify("other", &new)); assert!(!renew(&f, pw, old)); assert_eq!(std::fs::read_to_string(&f).unwrap(), new);
+        }
+        std::fs::remove_file(&f).unwrap(); assert!(!renew(&f, "abc", "")); assert!(!f.exists());
     }
 }
 /// a request signed by the Settings app: (action, nonce)

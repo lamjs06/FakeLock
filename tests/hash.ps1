@@ -12,7 +12,7 @@ foreach ($name in $functions) {
 if ($parseErrors.Count) { throw "lock.ps1 has PowerShell parse errors: $($parseErrors -join '; ')" }
 
 $cs = [IO.File]::ReadAllText((Join-Path $root 'installer\Settings.cs'))
-$methodNames = 'Hash', 'HashWithSalt', 'LegacyHash', 'IsLegacyHash', 'FixedTimeEquals', 'VerifyHash'
+$methodNames = 'Hash', 'Derive', 'HashWithSalt', 'LegacyHash', 'IsLegacyHash', 'FixedTimeEquals', 'VerifyHash'
 $methods = @()
 foreach ($name in $methodNames) {
   $pattern = '(?:(?:public|private|internal)\s+)?static [^{;]+\b' + $name + '\s*\([^{}]*\)\s*\{(?>[^{}]+|\{(?<d>)|\}(?<-d>))*(?(d)(?!))\}'
@@ -26,7 +26,9 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 public static class HashT {
-private const int PasswordIterations = 150000;
+$([regex]::Match($cs, 'const string PasswordKind = [^;]+;').Value)
+$([regex]::Match($cs, 'const int PasswordIterations = \d+;').Value)
+$([regex]::Match($cs, '\[[\w.]+DllImport\("bcrypt\.dll"\)\] static extern [^;]+;').Value)
 $($methods -join "`n")
 }
 "@
@@ -55,21 +57,36 @@ try {
     Assert (-not [HashT]::VerifyHash(($password + '!'), $fromPowerShell)) "C# rejects incorrect password: $password"
   }
   $asyncHash = [PasswordKdf]::CheckAsync($password, $fromPowerShell).GetAwaiter().GetResult()
-  Assert $asyncHash.Valid 'Async verifier accepts a PBKDF2 password hash'
+  Assert ($asyncHash.Valid -and -not $asyncHash.UpgradeHash) 'Async verifier accepts a PBKDF2 password hash and leaves it as it is'
+
+  # made with .NET Rfc2898DeriveBytes("test-pass", bytes 0..15, 100000): the format up to 2.0
+  $sha1 = 'pbkdf2-sha1$100000$AAECAwQFBgcICQoLDA0ODw==$q6mPLAkJqksUOq5CJQ3EzoQlEr+lc6X+tDcfDTo+K9g='
+  # made with .NET Rfc2898DeriveBytes("test-pass", 16 zero bytes, 600000, SHA256): the same text is in auth.rs
+  $sha256 = 'pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==$lvqfY20ij0sUm+da4uXRXkUS01P7R7mjFAeIai+e+5E='
+  foreach ($known in $sha1, $sha256) {
+    $kind = $known.Split('$')[0]
+    Assert ((Test-PasswordHash 'test-pass' $known) -and -not (Test-PasswordHash 'test-pasS' $known)) "PowerShell checks a known $kind hash"
+    Assert ([HashT]::VerifyHash('test-pass', $known) -and -not [HashT]::VerifyHash('test-pasS', $known)) "C# checks a known $kind hash"
+  }
+  $asyncSha1 = [PasswordKdf]::CheckAsync('test-pass', $sha1).GetAwaiter().GetResult()
+  Assert ($asyncSha1.Valid -and [HashT]::VerifyHash('test-pass', $asyncSha1.UpgradeHash) -and $asyncSha1.UpgradeHash.StartsWith('pbkdf2-sha256$')) 'Async verifier upgrades PBKDF2-SHA1'
+  [IO.File]::WriteAllText($pwFile, $sha1, [Text.Encoding]::ASCII)
+  Assert (Test-PasswordHash 'test-pass' $sha1 -UpgradeLegacy) 'PowerShell accepts and migrates PBKDF2-SHA1'
+  Assert ([HashT]::VerifyHash('test-pass', [IO.File]::ReadAllText($pwFile)) -and [IO.File]::ReadAllText($pwFile).StartsWith('pbkdf2-sha256$')) 'C# verifies the migrated PBKDF2-SHA1 hash'
 
   $legacyPassword = 'existing legacy password'
   $legacy = Get-LegacyHash $legacyPassword
   Assert (Test-PasswordHash $legacyPassword $legacy) 'PowerShell verifies legacy SHA-256'
   Assert ([HashT]::VerifyHash($legacyPassword, $legacy)) 'C# verifies legacy SHA-256'
   $asyncLegacy = [PasswordKdf]::CheckAsync($legacyPassword, $legacy).GetAwaiter().GetResult()
-  Assert ($asyncLegacy.Valid -and $asyncLegacy.UpgradeHash -and $asyncLegacy.UpgradeHash.StartsWith('pbkdf2-sha1$')) 'Async verifier accepts and upgrades legacy SHA-256'
+  Assert ($asyncLegacy.Valid -and $asyncLegacy.UpgradeHash -and $asyncLegacy.UpgradeHash.StartsWith('pbkdf2-sha256$')) 'Async verifier accepts and upgrades legacy SHA-256'
   Assert ([HashT]::VerifyHash($legacyPassword, $asyncLegacy.UpgradeHash)) 'Settings verifies async-upgraded legacy hash'
   Assert (-not (Test-PasswordHash $legacyPassword 'pbkdf2-sha1$99999$YWFhYWFhYWFhYWFhYWFhYQ==$YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=')) 'PowerShell rejects out-of-range iterations'
   Assert (-not [HashT]::VerifyHash($legacyPassword, 'pbkdf2-sha1$1000001$YWFhYWFhYWFhYWFhYWFhYQ==$YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=')) 'C# rejects out-of-range iterations'
   [IO.File]::WriteAllText($pwFile, $legacy, [Text.Encoding]::ASCII)
   Assert (Test-PasswordHash $legacyPassword $legacy -UpgradeLegacy) 'PowerShell accepts and migrates legacy password'
   $migrated = [IO.File]::ReadAllText($pwFile)
-  Assert ($migrated.StartsWith('pbkdf2-sha1$')) 'Legacy migration writes PBKDF2 format'
+  Assert ($migrated.StartsWith('pbkdf2-sha256$')) 'Legacy migration writes the new format'
   Assert ([HashT]::VerifyHash($legacyPassword, $migrated)) 'C# verifies migrated PowerShell hash'
 } finally {
   Remove-Item -LiteralPath $pwFile -Force -ErrorAction SilentlyContinue
