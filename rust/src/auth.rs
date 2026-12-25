@@ -31,7 +31,8 @@ pub fn has_password() -> bool { set(&data_dir().join("password.txt")) }
 /// it can be read and holds no hash: no password can be right. Settings sets a new one without asking for the old
 fn broken(f: &std::path::Path) -> bool { std::fs::read(f).map_or(false, |b| { let s = String::from_utf8_lossy(&b); !bare(s.trim().trim_start_matches('\u{feff}')) && parts(&s).is_none() }) }
 pub fn damaged() -> bool { broken(&data_dir().join("password.txt")) }
-pub fn check(pw: String) { small_thread("password", move || { let f = data_dir().join("password.txt"); let s = std::fs::read_to_string(&f).unwrap_or_default(); let ok = verify(&pw, &s); send(Ev::Password(ok)); if ok && !current(&s) { log(if renew(&f, &pw, &s) { "password: the old hash was renewed" } else { "password: the old hash could not be renewed" }); } }); }
+/// `n`: which question this is, an older answer does not count
+pub fn check(pw: String, n: u32) { small_thread("password", move || { let f = data_dir().join("password.txt"); let s = std::fs::read_to_string(&f).unwrap_or_default(); let ok = verify(&pw, &s); send(Ev::Password(n, ok)); if ok && !current(&s) { log(if renew(&f, &pw, &s) { "password: the old hash was renewed" } else { "password: the old hash could not be renewed" }); } }); }
 /// The camera from Settings. Without a choice (or with the old default) the first one this PC has. Listed in the background, because that takes a moment
 pub fn camera(style: &serde_json::Value) -> String {
     static FIRST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]); const OLD: &str = "Integrated Camera";
