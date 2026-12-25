@@ -16,7 +16,8 @@ struct App { /// a code of BitChord is on the island; the song whose cover was l
     pair: bool, asked: String, /// drawing time of each frame, for the benchmark
     slow: Vec<f32>, /// the tools are saved then; the reply on its way; the black window of KeyWipe; the numbers are read; our own copy, no message for it
     keep: Option<f64>, sending: Option<String>, look_on: bool, hush: f64, /// what was on the clipboard before we copied; the notes could not be read, so they are not written; a share that never starts is forgotten then
-    held: Option<crate::clip::What>, spot: crate::work::Spot, no_script: bool, sent_at: Option<f64>,
+    held: Option<crate::clip::What>, spot: crate::work::Spot, /// which selection is asked for, and until when a slow program may still hand it over
+    pick: u32, slow_until: f64, no_script: bool, sent_at: Option<f64>,
     g: Gfx, rx: Receiver<Ev>, t0: Instant, m: Model, i: Island, l: Lock, style: serde_json::Value, geo: Geo,
     vis: HWND, inp: HWND, lockw: HWND, blanks: Vec<HWND>, isurf: Option<Surface>, see: Option<crate::behind::Behind>, /// no new try before this
     see_at: f64, shot_at: f64, /// the blur behind an open page; Some(None) = this Windows cannot
@@ -145,7 +146,7 @@ impl Bench { fn run(&mut self, a: &mut App) {
 } }
 impl App {
     fn new(g: Gfx, rx: std::sync::mpsc::Receiver<Ev>, t0: Instant, style: serde_json::Value, geo: Geo, (vis, inp, lockw): (HWND, HWND, HWND), demo: Option<f64>) -> App {
-        App { pair: false, asked: String::new(), slow: vec![], keep: None, sending: None, look_on: false, hush: 0.0, held: None, spot: Default::default(), no_script: false, sent_at: None, g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, see: None, see_at: 0.0, shot_at: 0.0, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![], hello: None }
+        App { pair: false, asked: String::new(), slow: vec![], keep: None, sending: None, look_on: false, hush: 0.0, held: None, spot: Default::default(), pick: 0, slow_until: 0.0, no_script: false, sent_at: None, g, rx, t0, m: Model::default(), i: Island::new(), l: Lock::new(), style, geo, vis, inp, lockw, blanks: vec![], isurf: None, see: None, see_at: 0.0, shot_at: 0.0, blur: None, lsurf: None, engine: None, glass: None, rect: RECT::default(), moving: false, last: t0, dirty: true, locked: false, full: false, leave: None, down: None, clear: 0.0, look_at: 0.0, trim: Some(6.0), wall_stamp: String::new(), art: None, face: None, opened: None, rec: None, muted: sys::get_volume().map(|v| v.1), power0: (false, false), real: None, low: 0, demo, grab: None, then_music: false, goal: None, ask: 0.0, frames: vec![], quiet: None, paused_at: 0.0, rest: None, wheel: 0.0, chime: 0.0, track: false, miss: false, review: false, broken: std::env::var("FAKELOCK_GLASS_BREAK").ok().and_then(|s| s.parse().ok()), relook: None, tuck: Tuck { up: Spring::at(0.0), under: false, out: 4.0, check: Some(0.0), peek: None, last: (View::Idle, String::new()) }, stat: std::env::var_os("FAKELOCK_STATS").map(|_| ([0; 3], 0.0)), nonces: HashMap::new(), back: None, half: 0, look_s: 0.0, work: 0.0, rang: 0, joined: vec![], hello: None }
     }
     fn on(&self, k: &str, d: bool) -> bool { self.style["enabled"].as_bool().unwrap_or(true) && self.style[k].as_bool().unwrap_or(d) }
     fn clock(&mut self) { let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; self.m.clock = Clock { y: t.wYear as i32, mo: t.wMonth as u32, d: t.wDay as u32, h: t.wHour as u32, mi: t.wMinute as u32, s: t.wSecond as u32, wd: (t.wDayOfWeek as u32 + 6) % 7 }; self.m.unix = unix() as i64; }
@@ -397,9 +398,15 @@ impl App {
                 let b = self.m.buds_on.as_ref().filter(|o| o.0 == n).and_then(|o| o.1); self.note(Note::Hear(n, k, b), 3.0);
             }
             Ev::Mouse(b) => { let b = b.filter(|_| self.on("devices", true)); let old = std::mem::replace(&mut self.m.mouse, b.map(|b| b.0)); if let Some((b, c)) = b { if crate::mouse::runs_low(old, b, c) { self.note(Note::MouseLow(b), 3.5); } } }
-            // our own copies: a picture to read, a text to translate
+            // our own copies: a picture to read
             Ev::Clip(crate::clip::What::Picture(d), ..) if now < self.m.x.ocr_wait => { self.m.x.ocr_wait = 0.0; self.m.x.reading = true; self.m.x.ocr.clear(); crate::work::ocr(d); self.open(View::Ocr); }
-            Ev::Clip(crate::clip::What::Text(s), ..) if self.m.x.tr.grab > 0.0 => { self.m.x.tr.grab = 0.0; let old = self.held.take(); let g = crate::tools::Got::new(self.spot.clone(), &s); self.m.x.tr.from.set(&g.text); self.m.x.tr.got = Some(g); self.m.x.tr.out.clear(); if let Some(w) = old { self.hush = now + 0.6; crate::clip::put(&w, self.inp, true); } self.open(View::Trans); self.leave = Some(now + 12.0); self.translate(); }
+            Ev::Picked(n, w, copy) => {
+                if n != self.pick { return; } self.pick += 1; self.slow_until = 0.0; let old = self.held.take();
+                // back to what you had copied, unless something else was copied since
+                if let Some(o) = old.filter(|_| crate::clip::number() == copy) { self.hush = now + 0.6; crate::clip::put(&o, self.inp, true); }
+                // a picture or a file: there is nothing to translate, the page asks for the words. After the page came you may have begun to type
+                let Some(crate::clip::What::Text(s)) = w else { if self.m.x.tr.grab > 0.0 { self.m.x.tr.grab = now; } return }; if std::mem::take(&mut self.m.x.tr.grab) <= 0.0 && !self.m.x.tr.from.s.is_empty() { return; } let g = crate::tools::Got::new(self.spot.clone(), &s); self.m.x.tr.from.set(&g.text); self.m.x.tr.got = Some(g); self.m.x.tr.out.clear(); self.open(View::Trans); if !self.m.x.typing { self.leave = Some(now + 12.0); } self.translate();
+            }
             Ev::Icon(f, h) => { let b = self.g.ctx().ok().and_then(|c| self.g.from_hbitmap(&c, h).ok()); self.m.icons.insert(f, b); }
             Ev::File(f, h, s) => { let b = self.g.ctx().ok().filter(|_| h != 0).and_then(|c| self.g.from_hbitmap(&c, h).ok()); if self.m.tray.contains(&f) { self.m.files.insert(f, (b, s)); } }
             Ev::Chosen(p) => self.remove(&[p]),
@@ -437,7 +444,7 @@ impl App {
             Ev::ProgGone(id) => { if id == "qs" { self.m.x.file = None; self.m.x.thumb = None; } self.m.progs.retain(|p| p.id != id) }
             Ev::Key(Key::Lock) => if self.on("lockScreen", true) { self.lock("Win+L") } else { self.real_lock() }, Ev::Key(Key::Record) => self.record(),
             Ev::Key(Key::Remind) => self.write(),
-            Ev::Key(Key::Translate) => if !self.locked && !self.full && self.on("notch", true) { self.spot = crate::work::spot(unsafe { GetForegroundWindow() }); self.held = crate::clip::read(); self.m.x.tr.grab = now + 0.9; crate::work::copy_key(); },
+            Ev::Key(Key::Translate) => if !self.locked && !self.full && self.on("notch", true) && self.m.x.tr.grab <= 0.0 { self.pick += 1; self.slow_until = now + 3.0; self.spot = crate::work::spot(unsafe { GetForegroundWindow() }); self.held = crate::clip::read(); self.m.x.tr.grab = now + 0.9; crate::work::copy_key(); },
             Ev::Key(Key::Scan) => if !self.locked && self.on("notch", true) { self.act(Act::Scan, 0.0) },
             Ev::Key(Key::Saved) => { self.settings(); }
             Ev::Key(Key::Usage) => { let v = if self.opened == Some(View::Agents) { None } else { Some(View::Agents) }; match v { Some(v) => { self.open(v); self.leave = Some(now + 6.0) } None => self.opened = None } }
@@ -601,7 +608,11 @@ impl App {
     fn message(&mut self, h: HWND, msg: u32, w: WPARAM, l: LPARAM) {
         self.m.now = self.t0.elapsed().as_secs_f64(); let now = self.m.now;
         match msg {
-            WM_CLIPBOARDUPDATE => if now > 3.0 && !self.locked { if self.m.x.tr.grab > 0.0 || now < self.m.x.ocr_wait && unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(8).is_ok() } { crate::clip::fetch(String::new()) } else if now >= self.hush && self.on("clipboard", true) { self.copied() } },
+            WM_CLIPBOARDUPDATE => if now > 3.0 && !self.locked {
+                // the selection we asked for. After the page came it can only be a slow program, as long as the keys go to us: then nobody copies there by hand
+                let mine = self.m.x.tr.grab > 0.0 || now < self.slow_until && unsafe { GetForegroundWindow() } == self.inp;
+                if mine && crate::work::copied_from(&self.spot, unsafe { windows::Win32::System::DataExchange::GetClipboardOwner() }.map_or(0, crate::needs::pid)) { self.hush = now + 0.6; let n = self.pick; crate::clip::take(move |w, c| Ev::Picked(n, w, c)); }
+                else if now < self.m.x.ocr_wait && unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(8).is_ok() } { crate::clip::fetch(String::new()) } else if now >= self.hush && self.on("clipboard", true) { self.copied() } },
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE => { let was = (self.geo.mon, self.geo.u); self.geo = geometry(&self.style); if msg == WM_DISPLAYCHANGE || was.1 != self.geo.u { self.place(); } if self.locked && was.0 != self.geo.mon { self.lsurf = None; let m = self.geo.mon; unsafe { let _ = SetWindowPos(self.lockw, HWND_TOPMOST, 0, 0, m.right, m.bottom, SWP_NOACTIVATE); } self.lsurf = Surface::new(&self.g, self.lockw, m.right as u32, m.bottom as u32).ok(); self.lock_images(); self.cover_others(); } else { self.wall_ahead(); } self.dirty = true; }
             WM_POWERBROADCAST => if w.0 as u32 == PBT_APMRESUMEAUTOMATIC { log("wake from sleep"); if self.on("lockScreen", true) { self.lock("wake"); } },
             WM_WTSSESSION_CHANGE => if w.0 as u32 == WTS_SESSION_UNLOCK { self.real_done(); self.check_full(); self.show_island(!self.full && !self.locked); },
@@ -902,6 +913,10 @@ fn the_tools_work_together() { unsafe {
     // a note that cannot be read is kept, not written over
     std::fs::write(d.join("notes.txt"), [0xFF, 0xD8, 0x41]).unwrap(); a.m.x.notes = Default::default(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("notes.txt.bad")).unwrap(), [0xFF, 0xD8, 0x41]); assert!(!d.join("notes.txt").exists()); std::fs::write(d.join("notes.dat"), "broken").unwrap(); a.load_tools(); a.save_tools(); assert_eq!(std::fs::read(d.join("notes.dat.bad")).unwrap(), b"broken");
     // an old answer of the translator does not replace a newer one
+    // the selection to translate. Only the answer to the last question counts; a picture asks for words; a late one never takes what you type. Nothing is copied here
+    { let pick = |a: &mut App, n: u32, s: Option<&str>| a.event(Ev::Picked(n, s.map(|s| crate::clip::What::Text(s.into())), 0)); a.opened = None; a.m.x.typing = false; a.held = Some(crate::clip::What::Text("before".into())); a.pick = 5; a.m.x.tr.grab = a.m.now + 0.9; a.m.x.tr.from.set(""); pick(&mut a, 4, Some("old")); assert!(a.m.x.tr.grab > 0.0 && a.held.is_some() && a.m.x.tr.from.s.is_empty());
+      pick(&mut a, 5, None); assert!(a.m.x.tr.grab == a.m.now && a.held.is_none() && a.opened.is_none()); a.deadlines(a.m.now); assert!(a.opened == Some(View::Trans) && a.m.x.tr.got.is_none()); pick(&mut a, 5, Some("twice")); assert!(a.m.x.tr.from.s.is_empty(), "one answer for one question");
+      a.m.x.tr.from.set("typed"); a.pick = 6; pick(&mut a, 6, Some("late")); assert_eq!(a.m.x.tr.from.s, "typed"); a.m.x.tr.from.set(""); a.m.x.tr.grab = 0.0; a.opened = None; a.m.x.typing = false; }
     a.m.x.tr.n = 2; a.m.x.tr.busy = true; a.event(Ev::Translated(1, Some(("old".into(), "en".into(), "de".into())))); assert!(a.m.x.tr.busy); a.event(Ev::Translated(2, None)); assert!(a.m.x.tr.bad && !a.m.x.tr.busy);
     // Focus and Break keep their own length; after Focus comes Break
     a.m.x.typing = false; a.act(Act::Tab(View::TimerSet), 0.0); assert_eq!(a.m.ruler.minute(), 25); a.act(Act::Pick(Seg::Focus, 1), 0.0); a.m.ruler.p = 7.0; a.act(Act::TimerSet(0), 0.0); assert_eq!(a.m.x.len, [25, 7]); assert!(a.m.x.rest); a.m.timer = Some((30.0, 1.0)); a.m.now = 31.0; a.deadlines(31.0); assert!(!a.m.x.rest); a.act(Act::TimerStop, 0.0);

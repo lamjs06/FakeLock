@@ -123,6 +123,8 @@ pub fn wipe_end() { for s in [&KEYS, &MOUSE, &BLACK] { s.store(0, Relaxed); } }
 fn combo(vk: u8, more: KEYBD_EVENT_FLAGS) { unsafe { for k in [VK_MENU, VK_SHIFT, VK_T, VK_LWIN] { if GetAsyncKeyState(k.0 as i32) < 0 { keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0); keybd_event(k.0 as u8, 0, KEYEVENTF_KEYUP, 0); } } let held = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0; if !held { keybd_event(VK_CONTROL.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0); } keybd_event(vk, 0, more, 0); keybd_event(vk, 0, more | KEYEVENTF_KEYUP, 0); if !held { keybd_event(VK_CONTROL.0 as u8, 0, KEYEVENTF_KEYUP, 0); } } }
 /// Ctrl + Insert: in a terminal Ctrl + C would stop the program that runs there
 pub fn copy_key() { combo(VK_INSERT.0 as u8, KEYEVENTF_EXTENDEDKEY) }
+/// does this copy come from there? `owner`: the program that has the clipboard, 0 = Windows does not say. The window of a Store app belongs to a frame, not to the app
+pub fn copied_from(s: &Spot, owner: u32) -> bool { let mut b = [0u16; 64]; let n = unsafe { GetClassNameW(HWND(s.win as _), &mut b) } as usize; owner != std::process::id() && (owner == 0 || owner == s.pid || String::from_utf16_lossy(&b[..n]) == "ApplicationFrameWindow") }
 /// a place in another program: its window, its title, and the field with the keyboard, as far as Windows knows it. A chat or a tab is mostly in the title.
 /// shortcut: another field of the same page looks the same from here
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -171,6 +173,7 @@ mod tests {
     #[test] #[ignore] fn real_translation() { println!("{:?}", ask("Good morning", "ms")); println!("{:?}", ask("Good morning", "zh-CN")); }
     #[test] #[ignore] fn real_numbers() { let r = channel(); stats(); for _ in 0..3 { if let Ok(Ev::Stats(n)) = r.recv() { println!("{n:?}"); } } stats_end(); }
     #[test] fn another_place_gets_nothing() { unsafe {
+        let at = Spot { pid: 7, ..Default::default() }; assert!(copied_from(&at, 7) && copied_from(&at, 0) && !copied_from(&at, 8) && !copied_from(&Spot { pid: std::process::id(), ..at }, std::process::id()), "only what the asked program copied");
         let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), w!("(2) Chat with Sam"), WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap(); let s = spot(h); assert_eq!((s.pid, s.title.as_str()), (std::process::id(), "Chat with Sam")); assert!(same_spot(&s, &spot(h), true));
         let _ = SetWindowTextW(h, w!("(3) Chat with Sam")); assert!(same_spot(&s, &spot(h), true), "one more message"); let _ = SetWindowTextW(h, w!("Chat with Kim")); assert!(!same_spot(&s, &spot(h), false), "another chat"); let _ = SetWindowTextW(h, w!("Chat with Sam")); assert!(!same_spot(&s, &Spot { pid: s.pid + 1, ..s.clone() }, false));
         let f = |n| Spot { focus: n, ..s.clone() }; assert!(!same_spot(&f(5), &f(6), true) && same_spot(&f(5), &f(6), false) && same_spot(&f(5), &f(0), true)); DestroyWindow(h).unwrap(); assert!(!same_spot(&s, &spot(h), false) && !same_spot(&Spot::default(), &Spot::default(), false));
