@@ -113,7 +113,7 @@ No admin rights are needed. To update from 1.8, use **Updates** in Settings or r
 
 ## Your data
 
-Your password, face, clips, notes and reminders stay on your PC, in `%LOCALAPPDATA%\FakeLock`. The password is a salted PBKDF2 hash. Pinned texts, reminders, notes, the teleprompter script and, if you set up Discord, its app secret and access token are encrypted for your Windows user. Other clips are never saved.
+Your password, face, clips, notes and reminders stay on your PC, in `%LOCALAPPDATA%\FakeLock`. The password is a salted PBKDF2 hash. Pinned texts, reminders, notes and the teleprompter script are encrypted for your Windows user. If you set up Discord, `discord.json` with its app secret is encrypted when PlayIsland starts and the readable file is deleted, and so is its access token. A `discord.json` that is not complete is not used and stays readable; `log-rust.txt` says so. Other clips are never saved.
 
 What some tools do with your text and pictures:
 

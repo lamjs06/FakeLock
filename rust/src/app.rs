@@ -105,7 +105,7 @@ pub fn run(o: Opts) -> Result<()> { unsafe {
     let _ = WTSRegisterSessionNotification(vis, NOTIFY_FOR_THIS_SESSION); let _ = windows::Win32::System::DataExchange::AddClipboardFormatListener(vis); let _ = RegisterDragDrop(inp, &IDropTarget::from(Drop_));
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS); follow(GetForegroundWindow());
     let _ = windows::Win32::System::Recovery::RegisterApplicationRestart(w!("--restarted"), windows::Win32::System::Recovery::REGISTER_APPLICATION_RESTART_FLAGS(0));
-    a.show_island(true); APP.with(|c| *c.borrow_mut() = Some(a));
+    a.show_island(true); APP.with(|c| *c.borrow_mut() = Some(a)); crate::discord::tidy(&data_dir());
     if o.bench.is_none() { sys::keys(); sys::language(); crate::lenovo::start(); crate::mouse::start(); } sys::volume(); sys::privacy(); if o.bench.is_none() { crate::agents::serve(); } if std::env::var_os("FAKELOCK_NOMEDIA").is_none() { media::start(t0); } crate::agents::start(); sys::toasts(); sys::bluetooth(); sys::downloads(); sys::quick_share(); sys::windows_shown(); sys::network(); if o.bench.is_none() { crate::needs::watch(); } online::weather(); online::calendar();
     watch_dir(data_dir(), false, 120, || { if data_dir().join("request.txt").exists() || STYLE.swap(style_time(), Relaxed) != style_time() { send(Ev::Key(Key::Saved)); } }); STYLE.store(style_time(), Relaxed);
     log(&format!("ready after {} ms", t0.elapsed().as_millis()));
