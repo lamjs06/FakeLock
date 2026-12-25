@@ -161,7 +161,7 @@ fn find(p: &Path) -> std::result::Result<Item, &'static str> {
     if name.is_empty() { name = full.to_string_lossy().to_string(); } let (bytes, files) = walk(p, FILES); fits(bytes, bin_room(p))?; Ok(Item { run: running(&full, &files), data: g.data(&full), part: false, path: p.into(), name, bytes, app: None })
 }
 /// what runs from it now
-fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = i.app.as_ref().and_then(|a| homes(a, &|p| !g.stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path)); p.map_or(vec![], |p| running(&p, &walk(&p, FILES).1)) }
+fn again(i: &Item) -> Vec<Run> { let g = Guard::new(); let p = i.app.as_ref().and_then(|a| homes(a, &|p| !g.stays(p)).into_iter().min_by_key(|h| h.components().count())).or_else(|| norm(&i.path).filter(|p| !g.stays(p))); p.map_or(vec![], |p| running(&p, &walk(&p, FILES).1)) }
 /// what may be ended without asking again: nothing while a window is still open, for the others can hold what that window wants to save
 fn leftovers<'a>(run: &'a [Run], open: &[u32]) -> &'a [Run] { if open.is_empty() { run } else { &[] } }
 /// asks the programs to close, as their own X does, so they can still save. `force`: you said yes to losing what is not saved
@@ -321,6 +321,10 @@ mod tests {
         // the program ends, the app stays on the list: that was Cancel. Taken off the list: done at once
         let run = || hidden(std::process::Command::new("ping").args(["-n", "2", "127.0.0.1"])).stdout(std::process::Stdio::null()).spawn().unwrap(); let (mut c, t) = (run(), Instant::now()); wait(c.id(), Duration::from_millis(300), || true); assert!(matches!(c.try_wait(), Ok(Some(_))) && t.elapsed() < Duration::from_secs(10)); let mut c = run(); wait(c.id(), Duration::from_secs(9), || false); let _ = c.kill(); let _ = c.wait();
     }
+    /// the icon of an app without a folder of its own can be a file of Windows: whoever uses that file is no part of the app
+    #[test] fn users_of_a_windows_file_are_not_the_app() {
+        let w = known(&FOLDERID_Windows).unwrap(); for f in [r"System32\shell32.dll", "explorer.exe"] { let i = Item { path: w.join(f), app: Some(App { name: "A".into(), cmd: "MsiExec.exe /X{1}".into(), ..Default::default() }), ..Default::default() }; assert_eq!(again(&i), [], "{f}"); }
+    }
     /// svchost runs as a service and, since Windows 10, also for the user: none of the services may be offered
     #[test] fn services_are_left_out() {
         let sys = norm(&known(&FOLDERID_System).unwrap()).unwrap(); let all = crate::sys::processes(); let session = |pid: u32| unsafe { let mut s = 0; windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s).ok().map(|_| s) };
@@ -328,5 +332,5 @@ mod tests {
     }
     #[test] fn words() { let r = |n: &str| Run { name: n.into(), ..Default::default() }; assert_eq!(names(&[r("A"), r("A")]), "A"); assert_eq!(names(&[r("A"), r("B"), r("C"), r("D")]), "A, B and 2 more"); assert_eq!([size(10), size(5 << 20), size(1_310_000_000)], ["1 KB", "5 MB", "1.22 GB"]); }
     /// what this PC has: cargo test installed -- --ignored --nocapture
-    #[test] #[ignore] fn installed() { let g = Guard::new(); let l = apps(); let ok = |p: &Path| !g.stays(p); for a in &l { let h = homes(a, &ok); println!("{:<44} homes {}", crate::needs::short(&a.name, 42), h.len()); } println!("{} apps", l.len()); }
+    #[test] #[ignore] fn installed() { let g = Guard::new(); let l = apps(); let ok = |p: &Path| !g.stays(p); for a in &l { let h = homes(a, &ok); println!("{:<44} homes {}", crate::needs::short(&a.name, 42), h.len()); if let (true, Some(p)) = (h.is_empty(), &a.icon) { println!("   no folder; runs: {:?}", again(&Item { path: p.clone(), app: Some(a.clone()), ..Default::default() }).iter().map(|r| r.name.clone()).collect::<Vec<_>>()); } } println!("{} apps", l.len()); }
 }
