@@ -438,7 +438,7 @@ impl App {
             Ev::Ask(a) => if self.locked && !self.l.unlocking && self.on("agents", true) { log("Claude asks for a permission"); self.m.asks.push(a) } else { crate::agents::answer(a.id, None) },
             Ev::AskGone(id) => { self.m.asks.retain(|a| a.id != id); if self.m.asks.is_empty() { self.review = false; } }
             Ev::Face(s) => match s { 1 => self.m.scan(Scan::Wait), 2 => self.m.scan(Scan::Seen), 3 => { log("Face ID: matched"); if (self.on("faceAuto", true) && !std::mem::take(&mut self.review)) || self.l.big.scanning() { self.start_unlock("face") } else { self.face = None; self.m.ready = true; self.l.pw.clear(); self.l.say = Say::Open; self.m.scan(Scan::Yes); self.moving = true; log("waiting for a key"); } } 4 => { self.m.scan(Scan::No); if let Some(f) = &mut self.face { f.1 = now + 60.0; } self.l.say = Say::FaceNo; self.miss = true; if let Big::In(_) = self.l.big { self.l.big = Big::Fail(now); self.moving = true; } } 9 => { self.face = None; self.m.scan(Scan::Rest); self.l.say = Say::Hint; self.l.close_big(now, true); } _ => {} },
-            Ev::Password(ok) => if self.locked && !self.l.unlocking { if ok { if std::mem::take(&mut self.miss) { if let Some((f, _)) = &mut self.face { f.learn(); } } self.start_unlock("password") } else { log("wrong password"); self.l.wrong(); } }, Ev::Quit => {}
+            Ev::Password(ok) => if self.locked && !self.l.unlocking { if ok { if std::mem::take(&mut self.miss) { if let Some((f, _)) = &mut self.face { f.learn(); } } self.start_unlock("password") } else { log("wrong password"); self.l.wrong(self.m.now); } }, Ev::Quit => {}
         }
     }
     /// request.txt from the Settings app, or a changed style.json. False = neither (it was the key)
@@ -570,7 +570,7 @@ impl App {
         let e = match &mut self.glass { Some((x, t)) if !live => { x.sheet.a = ((m.now - *t) / 0.3).clamp(0.0, 1.0) as f32; if x.sheet.a < 1.0 { self.dirty = true; } s.frame_glass(&self.g, x, &mut page) } _ => s.frame(&self.g, |p| { page(p); }).map(|_| true) };
         match e { Ok(true) => {} Ok(false) => { self.glass = None; self.engine = None; self.dirty = true; } Err(e) => self.lost(e) }
     }
-    fn start_unlock(&mut self, how: &str) { if !self.locked || self.l.unlocking { return; } log(&format!("unlock ({how})")); self.face = None; self.m.scan(Scan::Yes); // a password plays the same as Face ID
+    fn start_unlock(&mut self, how: &str) { if !self.locked || self.l.unlocking { return; } log(&format!("unlock ({how})")); self.l.fails = 0; self.l.until = 0.0; self.face = None; self.m.scan(Scan::Yes); // a password plays the same as Face ID
         self.l.close_big(self.m.now, false); self.l.unlock(if self.m.ready { 0.0 } else { 700.0 }); for h in self.blanks.drain(..) { unsafe { let _ = DestroyWindow(h); } } sys::LOCKED.store(false, Relaxed); self.dirty = true; self.moving = true; self.last = Instant::now(); }
     fn end_lock(&mut self) {
         // the island window shows the same island before the lock window goes, so it never blinks
@@ -759,7 +759,7 @@ impl App {
                 // Space on an empty password box: the big Face ID. Space again, or any other key, brings the password back
                 if self.l.big.scanning() { self.l.close_big(self.m.now, true); self.moving = true; if c == ' ' { self.face = None; self.m.scan(Scan::Rest); self.l.say = Say::Hint; return; } }
                 else if c == ' ' && self.l.pw.is_empty() { if !auth::has_password() { self.start_unlock("no password set"); return; } if self.face.is_none() || self.l.say == Say::FaceNo { self.face = None; self.look(true); } if self.face.is_some() { self.l.big = Big::In(self.m.now); self.moving = true; } return; }
-                match c { '\r' => { if !auth::has_password() { self.start_unlock("no password set") } else if !self.l.pw.is_empty() { self.l.say = Say::Checking; auth::check(std::mem::take(&mut self.l.pw)) } else { self.l.say = Say::Entry } } '\u{8}' => { self.l.pw.pop(); } '\u{7f}' => self.l.pw.clear(), c if !c.is_control() && self.l.pw.len() < 256 => { self.l.say = Say::Entry; self.l.pw.push(c) } _ => {} } }
+                match c { '\r' => { if !auth::has_password() { self.start_unlock("no password set") } else if let Some(p) = self.l.enter(self.m.now) { auth::check(p) } } '\u{8}' => { self.l.pw.pop(); } '\u{7f}' => self.l.pw.clear(), c if !c.is_control() && self.l.pw.len() < 256 => { self.l.say = Say::Entry; self.l.pw.push(c) } _ => {} } }
             WM_LBUTTONDOWN => { self.focus_lock(); let (x, y) = lp(l); let hit = self.l.at(x, y); self.m.press = Some(Press::new(x, y, self.m.now)); self.dirty = true; if hit.map_or(true, |h| h.1 == LAct::Entry) && self.open_ready() { return; }
                 // the island: scan (again)
                 let q = self.i.rect(self.geo.mon.right as f32 / 2.0, self.geo.top, self.geo.u); if q.has(x, y) && (self.face.is_none() || self.l.say == Say::FaceNo) { self.face = None; self.look(true); return; }

@@ -37,7 +37,8 @@ pub struct Lock {
     pub under: bool, /// a video plays there, in place of the wallpaper
     pub live: bool, /// or the page draws its frames, so the glass can bend them: the frame, and its number
     pub film: Option<(Bmp, u64)>, pub ui: Fade, pub out: Fade,
-    pub say: Say, pub pw: String, pub shake: Fade, card: [Spring; CARDS], /// the cards from top to bottom, how many are folded behind the front one, the wheel past an end and when, where each one stands, how far it still is from there, the bigger card of a request
+    pub say: Say, pub pw: String, /// wrong passwords in a row, and until when the next one has to wait
+    pub fails: u32, pub until: f64, pub shake: Fade, card: [Spring; CARDS], /// the cards from top to bottom, how many are folded behind the front one, the wheel past an end and when, where each one stands, how far it still is from there, the bigger card of a request
     order: [usize; CARDS], pub fold: Spring, raw: Option<(f64, f64)>, count: usize, place: [Place; CARDS], slide: [Spring; CARDS], moved: bool, ask: Spring, /// the request on the card, open or not, since when: a click only counts once it could be read
     seen: (u32, bool, f64), pub hits: Vec<(R, LAct)>, pub name: String, pub avatar: Option<Bmp>, pub font: (Fam, i32), pub volume: f32, pub unlocking: bool, first: bool,
 }
@@ -54,6 +55,8 @@ fn clocks(m: &Model) -> [Option<(String, f64)>; 4] {
     [m.timer_left().filter(|v| m.timer_paused.is_none() && *v > 0.0).map(|v| (mmss(v.ceil() + 1.0), v.ceil() - v)), m.awake.map(up), m.agent().filter(|a| !matches!(a.work, Work::Approval | Work::Input) && m.live.iter().any(|l| l.0 == Live::Ai)).map(|a| up(a.since)), m.rec.map(up)]
 }
 /// the caret of the password box, `t` seconds after the last letter
+/// three wrong passwords are free, then each one makes the next wait 2 s longer, 30 s at most. Face ID never waits
+fn wait(fails: u32) -> f64 { (fails.saturating_sub(2) * 2).min(30) as f64 }
 fn caret(t: f64) -> bool { t < 0.5 || (t / 0.53) as i64 % 2 == 0 }
 /// how wide `rolled` draws it: every digit takes the same room, so nothing shakes
 fn clock_w(p: &Pen, s: &str, px: f32, wt: i32) -> f32 { if !s.contains(':') { return p.g.text_w(s, Fam::Text, px, wt); } s.chars().map(|c| if c == ':' { 0.5 } else { 1.0 }).sum::<f32>() * p.g.text_w("0", Fam::Text, px, wt) }
@@ -87,7 +90,7 @@ impl Lock {
     pub fn along(&self, x: f32) -> f32 { let at = |f: &dyn Fn(&LAct) -> bool| self.hits.iter().find(|h| f(&h.1)).map(|h| h.0); match self.grab {
         Some(Grab::Tabs(..)) => match (at(&|a| *a == LAct::Lyrics), at(&|a| *a == LAct::Queue)) { (Some(a), Some(b)) => (1.0 + (x - a.cx()) / (b.cx() - a.cx())).clamp(0.9, 2.1), _ => 1.0 },
         g => at(&|a| if g == Some(Grab::Seek) { matches!(a, LAct::V(Act::Seek(_))) } else { *a == LAct::Volume }).map_or(0.0, |q| ((x - q.x) / q.w).clamp(0.0, 1.0)) } }
-    pub fn new() -> Self { Lock { color: None, shape: Default::default(), clock: true, boxed: Boxed::Glass, face: false, big: Big::Off, wall: None, blur: None, art: None, old: None, swap: Fade::at(1.0), full: Fade::at(0.0), split: Spring::at(0.0), tab: 0, shown: 0, page: Fade::at(0.0), dot: Spring::at(0.0), spot: crate::drop::Knob::at(1.0), gone: vec![], rise: Spring::at(0.0), picked: None, menu: Fade::at(0.0), pop: Spring::at(0.0), cut: Default::default(), field: Default::default(), typed: 0.0, grab: None, knob: crate::drop::Knob::at(0.0), on: Grab::Volume, seek: None, outs: vec![], drift: 0.0, going: None, still: false, under: false, live: false, film: None, ui: Fade::at(1.0), out: Fade::at(1.0), say: Say::Hint, pw: String::new(), shake: Fade::at(0.0), card: std::array::from_fn(|_| Spring::at(0.0)), order: [0, 3, 4, 5, 1, 2, 6], fold: Spring::at(0.0), raw: None, count: 0, place: [Place { y: 0.0, s: 1.0, a: 0.0, strip: None, free: false }; CARDS], slide: std::array::from_fn(|_| Spring::at(0.0)), moved: false, ask: Spring::at(0.0), seen: (0, false, 0.0), hits: vec![], name: String::new(), avatar: None, font: (Fam::Round, 700), volume: 0.5, unlocking: false, first: true } }
+    pub fn new() -> Self { Lock { color: None, shape: Default::default(), clock: true, boxed: Boxed::Glass, face: false, big: Big::Off, wall: None, blur: None, art: None, old: None, swap: Fade::at(1.0), full: Fade::at(0.0), split: Spring::at(0.0), tab: 0, shown: 0, page: Fade::at(0.0), dot: Spring::at(0.0), spot: crate::drop::Knob::at(1.0), gone: vec![], rise: Spring::at(0.0), picked: None, menu: Fade::at(0.0), pop: Spring::at(0.0), cut: Default::default(), field: Default::default(), typed: 0.0, grab: None, knob: crate::drop::Knob::at(0.0), on: Grab::Volume, seek: None, outs: vec![], drift: 0.0, going: None, still: false, under: false, live: false, film: None, ui: Fade::at(1.0), out: Fade::at(1.0), say: Say::Hint, pw: String::new(), fails: 0, until: 0.0, shake: Fade::at(0.0), card: std::array::from_fn(|_| Spring::at(0.0)), order: [0, 3, 4, 5, 1, 2, 6], fold: Spring::at(0.0), raw: None, count: 0, place: [Place { y: 0.0, s: 1.0, a: 0.0, strip: None, free: false }; CARDS], slide: std::array::from_fn(|_| Spring::at(0.0)), moved: false, ask: Spring::at(0.0), seen: (0, false, 0.0), hits: vec![], name: String::new(), avatar: None, font: (Fam::Round, 700), volume: 0.5, unlocking: false, first: true } }
     pub fn reset(&mut self) { let (w, b, a, n, f, v, art) = (self.wall.take(), self.blur.take(), self.avatar.take(), std::mem::take(&mut self.name), self.font, self.volume, self.art.take()); *self = Lock { wall: w, blur: b, avatar: a, name: n, font: f, volume: v, art, color: self.color, shape: self.shape, clock: self.clock, boxed: self.boxed, ..Lock::new() }; }
     pub fn show_art(&mut self, on: bool) { if on && self.art.is_none() { return; } if on { self.full.go(1.0, 216.0, 0.0) } else { self.full.go(0.0, 165.0, 0.0); self.menu.go(0.0, 100.0, 0.0); self.side(0); } }
     /// lyrics (1), queue (2), or the picture alone (0). Between the two pages the old one goes in 65 ms, the new one comes in 65 ms, and the white dot slides over
@@ -127,7 +130,11 @@ impl Lock {
         let full = self.full.x as f32; let x = if full > 0.0 { self.sway(m, w).0.round() as i32 } else { 0 }; let on = full > 0.0;
         crate::glass::Back { wall: self.film.as_ref().map(|f| &f.0).or(self.wall.as_ref()).cloned(), old: self.old.clone().filter(|_| on), art: self.art.clone().filter(|_| on), swap: if on && self.old.is_some() { self.swap.x as f32 } else { 1.0 }, full, q: (x, (-0.015 * h) as i32, (1.545 * w) as i32, (1.03 * h) as i32), frame: self.film.as_ref().filter(|_| full < 1.0).map_or(0, |f| f.1) }
     }
-    pub fn wrong(&mut self) { self.say = Say::Wrong; self.pw.clear(); self.shake = Fade::at(1.0); self.shake.go(0.0, 420.0, 0.0); }
+    fn shake(&mut self) { self.shake = Fade::at(1.0); self.shake.go(0.0, 420.0, 0.0); }
+    pub fn wrong(&mut self, now: f64) { self.say = Say::Wrong; self.pw.clear(); self.shake(); self.fails += 1; self.until = now + wait(self.fails); }
+    /// Enter: the password to check. While you have to wait it stays in the box, and the box shakes.
+    /// shortcut: counted in memory only, so a restart of the app starts at 0 again; keep it in a file if this ever has to be real security
+    pub fn enter(&mut self, now: f64) -> Option<String> { if self.pw.is_empty() { self.say = Say::Entry; return None; } if now < self.until { self.shake(); return None; } self.say = Say::Checking; Some(std::mem::take(&mut self.pw)) }
     pub fn step(&mut self, dt: f64, m: &Model) -> bool {
         let mut on = false; for f in [&mut self.swap, &mut self.full, &mut self.page, &mut self.menu, &mut self.ui, &mut self.out, &mut self.shake] { on |= f.step(dt); }
         if self.tab == 2 && m.media.is_none() { self.side(0); } if self.tab > 0 && self.shown != self.tab && self.page.x <= 0.0 { self.shown = self.tab; self.page.go(1.0, 65.0, 0.0); on = true; }
@@ -256,8 +263,9 @@ impl Lock {
                 let glass = self.boxed == Boxed::Glass; let q = r((cx - bw / 2.0).round() + sh, (y - 0.0165 * h).round(), bw, bh); let rad = q.h / 2.0; let real = if let Some(d) = field.as_ref().filter(|_| glass) { let q = r(q.x - PAD, q.y - PAD, bw + 2.0 * PAD, bh + 2.0 * PAD); self.lay(p, d, q, q, s); p.rr(r(q.x + PAD, q.y + PAD, bw, bh), rad, BLACK.a(0.36 * d.bright)); true } else { false }; if real {} else if let (Boxed::Glass | Boxed::Frosted, Some(b)) = (self.boxed, &self.blur) { p.layer(q, rad, 1.0, || p.image(b, s, 0.0, 1.0)); }
                 match self.boxed { _ if real => {} Boxed::Glass => { p.rr(q, rad, BLACK.a(0.14)); p.grad(q, rad, &[(0.0, WHITE.a(0.14)), (1.0, WHITE.a(0.05))], false) } Boxed::Frosted => p.rr(q, rad, WHITE.a(0.19)), Boxed::Clear => p.rr(q, rad, WHITE.a(0.1)), Boxed::Dark => p.rr(q, rad, BLACK.a(0.5)) } if self.boxed != Boxed::Dark && !real { p.stroke_rr(q, rad, WHITE.a(0.34), 1.0); }
                 // as on the Mac: from the left, behind a caret
-                let x = q.x + rad * 0.8; let d = q.h * 0.3; let n = self.pw.chars().count().min(18); for i in 0..n { p.dot(x + (i as f32 + 0.4) * d, q.cy(), d * 0.34, WHITE); }
-                if n == 0 { t(match self.say { Say::Checking => tr("Checking…"), Say::Wrong => tr("Wrong password"), _ => tr("Enter Password") }, x + 3.0, q.cy(), q.w - rad, px, 500, Al::L, WHITE.a(0.6)); }
+                let x = q.x + rad * 0.8; let d = q.h * 0.3; let left = (self.until - m.now).max(0.0).ceil(); let wait = left > 0.0; let n = self.pw.chars().count().min(if wait { 14 } else { 18 }); for i in 0..n { p.dot(x + (i as f32 + 0.4) * d, q.cy(), d * 0.34, WHITE); }
+                if wait && n > 0 { t(&if lang::zh() { format!("{left} 秒") } else { format!("{left} s") }, q.x, q.cy(), q.w - rad * 0.8, px, 500, Al::R, WHITE.a(0.6)); }
+                let again = if lang::zh() { format!("{left} 秒后重试") } else { format!("Try again in {left} s") }; if n == 0 { t(match self.say { _ if wait => &again, Say::Checking => tr("Checking…"), Say::Wrong => tr("Wrong password"), _ => tr("Enter Password") }, x + 3.0, q.cy(), q.w - rad, px, 500, Al::L, WHITE.a(0.6)); }
                 if self.say != Say::Checking && caret(m.now - self.typed) { let ch = q.h * 0.56; p.rr(r((x + n as f32 * d).round(), q.cy() - ch / 2.0, (h / 700.0).round().max(1.0), ch), 1.0, WHITE); }
             }
             Say::Open => { let t = ((m.now - m.scan.1).max(0.0) * 1000.0) % 3700.0; tinted(tr("Press any key to open"), y - 0.006 * h, px, 500, WHITE.a(atf(t, &[(0.0, 0.0, E::Lin), (350.0, 1.0, E::Out), (2850.0, 1.0, E::Lin), (3200.0, 0.0, E::Out)]))) }
@@ -312,6 +320,12 @@ impl Lock {
     }
     pub fn at(&self, x: f32, y: f32) -> Option<(R, LAct)> { self.hits.iter().find(|h| h.0.has(x, y)).copied() }
 }
+#[test] fn wrong_passwords_make_you_wait() {
+    assert_eq!([0, 2, 3, 4, 17, 99].map(wait), [0.0, 0.0, 2.0, 4.0, 30.0, 30.0]); let mut l = Lock::new(); let mut go = |l: &mut Lock, now: f64| { l.pw = "x".into(); l.enter(now) };
+    for _ in 0..3 { assert!(go(&mut l, 100.0).is_some() && l.say == Say::Checking); l.wrong(100.0); } assert!(go(&mut l, 101.9).is_none()); assert!(l.pw == "x" && l.say == Say::Wrong, "what you typed stays"); assert!(go(&mut l, 102.0).is_some()); l.wrong(102.0); assert!(go(&mut l, 105.9).is_none() && go(&mut l, 106.0).is_some());
+    l.pw.clear(); assert!(l.enter(200.0).is_none() && l.say == Say::Entry);
+}
+#[cfg(test)]
 #[test] fn the_cover_on_the_card_opens_the_artwork_page() {
     unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); } let g = Gfx::new().unwrap(); let c = g.ctx().unwrap(); let t = g.target(&c, 1920, 1080).unwrap(); let m = crate::shots::demo(&g, None); let mut l = Lock::new(); for _ in 0..300 { l.step(1.0 / 144.0, &m); }
     unsafe { c.SetTarget(&t); c.BeginDraw(); l.draw(&Pen::new(&g, &c), &m, 1920.0, 1080.0); c.EndDraw(None, None).unwrap(); }
