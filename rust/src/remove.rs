@@ -46,7 +46,9 @@ impl Guard {
     }
     /// `p` as `norm` gives it
     fn stays(&self, p: &Path) -> bool {
-        let system = p.components().nth(2).map_or(true, |c| ["$recycle.bin", "system volume information", "recovery", "boot", "$windows.~bt"].contains(&c.as_os_str().to_string_lossy().as_ref()));
+        let system = p.components().nth(2).map_or(true, |c| ["$recycle.bin", "system volume information", "recovery", "boot", "$windows.~bt", "windows"].contains(&c.as_os_str().to_string_lossy().as_ref()));
+        // another Windows on another drive: these stay, what is in them may go
+        let system = system || p.components().count() == 3 && ["program files", "program files (x86)", "programdata", "users"].iter().any(|n| p.ends_with(n));
         let other = self.users.as_ref().map_or(false, |(all, mine)| p.starts_with(all) && !mine.iter().any(|m| p.starts_with(m)));
         system || other || self.keep.iter().any(|k| k.starts_with(p)) || self.whole.iter().any(|k| p.starts_with(k) || k.starts_with(p))
     }
@@ -240,8 +242,8 @@ mod tests {
         let g = Guard { keep: vec![p(r"c:\users\me\downloads"), p(r"c:\program files")], whole: vec![p(r"c:\windows"), p(r"c:\users\me\appdata\local\fakelock")], data: vec![p(r"c:\users\me\appdata\local")], users: Some((p(r"c:\users"), vec![p(r"c:\users\me"), p(r"c:\users\public")])) };
         for s in [r"c:\users\other", r"c:\users\other\desktop\app", r"c:\users\me2\app"] { assert!(g.stays(&p(s)), "of somebody else: {s}"); } assert!(!g.stays(&p(r"c:\users\public\app")));
         for (s, on) in [(r"c:\users\me\appdata\local\app", true), (r"c:\users\me\appdata\local\app\saves", true), (r"c:\users\me\appdata\local\programs\app", false), (r"c:\users\me\downloads\app", false), (r"d:\games", false)] { assert_eq!(g.data(&p(s)), on, "{s}"); }
-        for s in [r"c:\", r"d:\", r"c:\users", r"c:\users\me", r"c:\users\me\downloads", r"c:\program files", r"c:\windows", r"c:\windows\system32\x", r"c:\users\me\appdata", r"c:\users\me\appdata\local\fakelock\a", r"d:\$recycle.bin\a", r"d:\system volume information"] { assert!(g.stays(&p(s)), "{s}"); }
-        for s in [r"c:\windows2", r"c:\program files\app", r"c:\program files (x86)\app", r"c:\users\me\downloads\app", r"d:\games", r"c:\users\me\appdata\local\fakelock2"] { assert!(!g.stays(&p(s)), "{s}"); }
+        for s in [r"c:\", r"d:\", r"c:\users", r"c:\users\me", r"c:\users\me\downloads", r"c:\program files", r"c:\windows", r"c:\windows\system32\x", r"c:\users\me\appdata", r"c:\users\me\appdata\local\fakelock\a", r"d:\$recycle.bin\a", r"d:\system volume information", r"d:\windows", r"d:\windows\system32", r"e:\program files", r"d:\program files (x86)", r"d:\programdata", r"d:\users"] { assert!(g.stays(&p(s)), "{s}"); }
+        for s in [r"d:\program files\app", r"d:\games\windows", r"d:\games\users", r"c:\windows2", r"c:\program files\app", r"c:\program files (x86)\app", r"c:\users\me\downloads\app", r"d:\games", r"c:\users\me\appdata\local\fakelock2"] { assert!(!g.stays(&p(s)), "{s}"); }
         // the real one of this PC
         let g = Guard::new(); let real = |id: &GUID| norm(&known(id).unwrap()).unwrap(); for id in [FOLDERID_Profile, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_ProgramData, FOLDERID_Windows, FOLDERID_System, FOLDERID_LocalAppData, FOLDERID_RoamingAppData] { assert!(g.stays(&real(&id)), "{:?}", real(&id)); }
         for id in [FOLDERID_LocalAppData, FOLDERID_RoamingAppData, FOLDERID_ProgramData] { assert!(g.data(&real(&id).join("app"))); } assert!(!g.data(&real(&FOLDERID_Downloads).join("app"))); assert!(!g.stays(&real(&FOLDERID_Profile).join("app")) && g.stays(&real(&FOLDERID_UserProfiles).join("somebody else")));
