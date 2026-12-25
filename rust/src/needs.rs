@@ -119,17 +119,18 @@ pub fn unseal(f: &std::path::Path) -> Option<Vec<u8>> { guard(&std::fs::read(f).
 pub fn fetch(f: &std::path::Path, tries: u32) -> std::io::Result<Option<Vec<u8>>> { let mut n = 1; loop { match std::fs::read(f) { Ok(b) => return Ok(Some(b)), Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) if n >= tries => return Err(e), _ => { n += 1; std::thread::sleep(std::time::Duration::from_millis(40)); } } } }
 /// a private text. Err(true): this user cannot open it, Err(false): Windows does not hand it out now
 pub fn private(f: &std::path::Path, tries: u32) -> std::result::Result<Option<String>, bool> { match fetch(f, tries) { Ok(None) => Ok(None), Ok(Some(b)) => guard(&b, false).and_then(|b| String::from_utf8(b).ok()).map(Some).ok_or(true), Err(_) => Err(false) } }
-fn bad(f: &std::path::Path) -> impl Iterator<Item = std::path::PathBuf> { let f = f.to_string_lossy().to_string(); (1..100).map(move |i| format!("{f}.bad{}", if i > 1 { i.to_string() } else { String::new() }).into()) }
+/// "notes.dat.bad", "notes.dat.bad2" and so on
+fn beside(f: &std::path::Path, end: &'static str) -> impl Iterator<Item = std::path::PathBuf> { let f = f.to_string_lossy().to_string(); (1..100).map(move |i| format!("{f}.{end}{}", if i > 1 { i.to_string() } else { String::new() }).into()) }
 /// puts a file that cannot be used beside its place. An older one there is not written over
-pub fn aside(f: &std::path::Path, why: &str) -> bool { let ok = bad(f).find(|b| !b.exists()).map_or(false, |b| std::fs::rename(f, b).is_ok()); log(&format!("{} could not be read ({why}); {}", f.file_name().unwrap_or_default().to_string_lossy(), if ok { "it is now .bad" } else { "it stays as it is" })); ok }
+pub fn aside(f: &std::path::Path, why: &str) -> bool { let ok = beside(f, "bad").find(|b| !b.exists()).map_or(false, |b| std::fs::rename(f, b).is_ok()); log(&format!("{} could not be read ({why}); {}", f.file_name().unwrap_or_default().to_string_lossy(), if ok { "it is now .bad" } else { "it stays as it is" })); ok }
 /// the private text in `f`, whether it has to be saved, and whether `f` must not be written now. `plain`: what an older version left readable. It is newer,
 /// so it wins, but not when it is blank, and what it replaces stays beside it, still encrypted
 pub fn unpack(f: &std::path::Path, plain: Option<&str>) -> (String, bool, bool) {
-    let blank = |s: &str| s.trim().is_empty(); let (mut s, shut) = match private(f, 5) { Ok(s) => (s.unwrap_or_default(), false), Err(true) => (String::new(), !aside(f, "not encrypted for this user")), Err(false) => { log(&format!("{} cannot be read now, it is tried again", f.file_name().unwrap_or_default().to_string_lossy())); (String::new(), true) } };
-    // one that was put aside can be opened again: after the old Windows password is back, for example
-    if !shut { if let Some((b, t)) = bad(f).take_while(|b| b.exists()).find_map(|b| private(&b, 1).ok()?.filter(|t| !blank(t)).map(|t| (b, t))) { if blank(&s) && std::fs::rename(&b, f).is_ok() { log("a private file that was .bad can be read again"); s = t; } } }
+    let blank = |s: &str| s.trim().is_empty(); let mut lost = false; let (mut s, shut) = match private(f, 5) { Ok(s) => { lost = s.is_none(); (s.unwrap_or_default(), false) } Err(true) => { lost = aside(f, "not encrypted for this user"); (String::new(), !lost) } Err(false) => { log(&format!("{} cannot be read now, it is tried again", f.file_name().unwrap_or_default().to_string_lossy())); (String::new(), true) } };
+    // one that was put aside can be opened again: after the old Windows password is back, for example. A file that is there and empty was emptied by you
+    if lost { if let Some((b, t)) = beside(f, "bad").take_while(|b| b.exists()).find_map(|b| private(&b, 1).ok()?.filter(|t| !blank(t)).map(|t| (b, t))) { if std::fs::rename(&b, f).is_ok() { log("a private file that was .bad can be read again"); s = t; } } }
     let Some(p) = plain else { return (s, false, shut) }; if blank(p) { return (s, !shut, shut); }
-    if !shut && !blank(&s) && s != p { let _ = std::fs::copy(f, format!("{}.old", f.display())); } (p.into(), !shut, shut)
+    if !shut && !blank(&s) && s != p { if let Some(o) = beside(f, "old").find(|o| !o.exists()) { let _ = std::fs::copy(f, o); } } (p.into(), !shut, shut)
 }
 pub fn save(m: &Model) {
     let pins: Vec<&str> = m.clips.iter().filter(|c| c.pin).filter_map(|c| match &c.what { What::Text(s) => Some(s.as_str()), _ => None }).collect(); let rem: Vec<_> = m.reminders.iter().map(|r| serde_json::json!({ "at": r.at, "text": r.text })).collect();
@@ -255,12 +256,12 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt; let d = std::env::temp_dir().join(format!("playisland-private-test-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let f = d.join("notes.dat"); let old = d.join("notes.dat.old"); let s = |t: &str| t.to_string();
         assert_eq!(unpack(&f, None), (s(""), false, false)); assert_eq!(unpack(&f, Some("old")), (s("old"), true, false)); assert!(seal(&f, b"mine"));
         // an empty readable file does not win, one with words does, and the encrypted text stays beside it
-        for p in ["", " \r\n"] { assert_eq!(unpack(&f, Some(p)), (s("mine"), true, false)); } assert!(!old.exists()); assert_eq!(unpack(&f, Some("newer")), (s("newer"), true, false)); assert_eq!(private(&old, 1), Ok(Some(s("mine"))));
+        for p in ["", " \r\n"] { assert_eq!(unpack(&f, Some(p)), (s("mine"), true, false)); } assert!(!old.exists()); assert_eq!(unpack(&f, Some("newer")), (s("newer"), true, false)); assert_eq!(private(&old, 1), Ok(Some(s("mine")))); assert!(seal(&f, b"second")); unpack(&f, Some("newer")); assert_eq!((private(&old, 1), private(&d.join("notes.dat.old2"), 1)), (Ok(Some(s("mine"))), Ok(Some(s("second")))), "no kept text is written over"); assert!(seal(&f, b"mine"));
         // held by another program: nothing is renamed, and it can be read later
         let hold = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap(); assert_eq!(private(&f, 1), Err(false)); assert_eq!(unpack(&f, None), (s(""), false, true)); assert!(f.exists() && !d.join("notes.dat.bad").exists()); drop(hold); assert_eq!(unpack(&f, None).0, "mine");
         // cannot be opened: put aside, twice without loss, and back once it can be opened again and nothing newer is there
         let good = std::fs::read(&f).unwrap(); for (t, n) in [("one", "notes.dat.bad"), ("two", "notes.dat.bad2")] { std::fs::write(&f, t).unwrap(); assert_eq!(unpack(&f, None), (s(""), false, false)); assert_eq!(std::fs::read(d.join(n)).unwrap(), t.as_bytes()); }
-        std::fs::write(d.join("notes.dat.bad"), &good).unwrap(); assert!(seal(&f, b"new")); assert_eq!(unpack(&f, None).0, "new"); assert!(d.join("notes.dat.bad").exists()); std::fs::remove_file(&f).unwrap(); assert_eq!(unpack(&f, None).0, "mine"); assert!(f.exists() && !d.join("notes.dat.bad").exists()); std::fs::remove_dir_all(&d).unwrap();
+        std::fs::write(d.join("notes.dat.bad"), &good).unwrap(); assert!(seal(&f, b"new")); assert_eq!(unpack(&f, None).0, "new"); assert!(d.join("notes.dat.bad").exists()); assert!(seal(&f, b"")); assert_eq!(unpack(&f, None).0, "", "you emptied it"); assert_eq!(unpack(&f, Some("")).0, ""); std::fs::remove_file(&f).unwrap(); assert_eq!(unpack(&f, None).0, "mine"); assert!(f.exists() && !d.join("notes.dat.bad").exists()); std::fs::remove_dir_all(&d).unwrap();
     }
     #[test] fn kept_file_is_locked() { let s = b"call mom"; let g = guard(s, true).unwrap(); assert!(!g.windows(8).any(|w| w == s)); assert_eq!(guard(&g, false).unwrap(), s); assert!(guard(b"broken", false).is_none()); }
     #[test] fn the_most_urgent_first() {
