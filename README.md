@@ -1,96 +1,90 @@
-<div align="center">
-
 # PlayIsland
 
-**A Dynamic Island and a liquid glass lock screen for Windows.**<br>
-Free. Open source.
+**A Dynamic Island and liquid-glass lock screen for Windows 11, with Apple-like animation.**
 
-![PlayIsland film: the island turns into the player, lyrics, files, an AI agent, earbuds, a timer and a login code, then the album cover becomes the glass lock screen](assets/film.webp)
+![The island opens for a song and shows synced lyrics](docs/hero.gif)
 
-[**Download for Windows 11**](https://github.com/lamjs06/PlayIsland/releases/latest) &nbsp;·&nbsp; [What is new](https://github.com/lamjs06/PlayIsland/releases/tag/v2.0.0)
+PlayIsland brings the island to your Windows desktop: a living pill at the top of your screen that expands with springy, physical animation for music, calls, timers, AI agents and more. With it comes a full liquid-glass lock screen with face unlock and video wallpapers.
 
-![Windows 11](https://img.shields.io/badge/Windows-11-0078D6?logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-B7410E?logo=rust&logoColor=white)
-![C#](https://img.shields.io/badge/C%23-512BD4?logoColor=white)
-[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
+Free and open source (MIT). Inspired by Dynamic Island; not affiliated with Apple.
 
-</div>
+[**Download the latest release**](https://github.com/lamjs06/PlayIsland/releases/latest) · [What is new](WHATS_NEW.md) · [Report a bug](https://github.com/lamjs06/PlayIsland/issues) · English / 简体中文
 
 > [!WARNING]
-> **PlayIsland is for looks, not for security.** It does not replace the Windows sign-in. Face ID is a 2D check, so a photo of you may open it, and `Ctrl + Alt + Del` still works. Use it on your own PC, where that is fine.
+> **PlayIsland is for looks, not for security.** It does not replace the Windows sign-in. Face unlock is a 2D check, so a photo of you may open it, and `Ctrl + Alt + Del` always works.
 
-PlayIsland was called FakeLock before version 2.0. The folder and some file names still say FakeLock, so an update keeps your password, face, pictures and settings.
+## Why PlayIsland
 
-## The island
+Most island apps for Windows are piles of features with a default look. PlayIsland is built the other way around: **animation and material first**. The island moves on springs, the glass really bends and blurs what is behind it, and the lock screen looks like it belongs on the same device.
 
-A small black pill at the top of your screen. It grows when something happens, shows the one thing that matters, and opens when you click it.
+## Features
 
-### Your music
+### The island
 
-Cover, controls and lyrics that follow the song. It works with the media players that Windows can control.
+- **Music:** cover, controls and synced lyrics that follow the song
+- **AI agent status:** see Claude Code or Copilot working, waiting or done, right in the pill. [Set it up](#connect-an-ai-agent)
+- **Timer and reminders:** right-click for a timer, `Ctrl + Alt + M` for a quick reminder
+- **Screen recording:** `Ctrl + Alt + R`, with a live sign in the island
+- **Clipboard history:** your last 24 copies; the ones you pin are encrypted
+- **Calls and meetings:** WhatsApp and Discord calls, and one click to join the next meeting
+- **Notifications:** sender, message and picture. Rest the pointer on one to answer, if the app allows it
+- **Galaxy Buds:** battery and sound mode at a glance
+- **Shelf and Quick Share:** drag files to the island to keep or share them
+- **Drag to uninstall:** drop an app on the island and its own uninstaller removes it, with safety checks
+- **Login codes:** copy a one-time code without the digits ever showing on the island
+- **System:** volume, brightness, battery and network, in island form
+- **Your own Home page:** up to four widgets, such as player, calendar, focus timer and notes
 
-![The music pill opens into the player, then the lyrics](assets/loop-island.webp)
+### Tools
 
-### Your AI, at work
+Teleprompter · Translate (`Ctrl + Alt + T`) · Text Capture (`Ctrl + Alt + O`) · Notes · KeyWipe (locks the keyboard while you clean it, for 15, 30 or 60 seconds) · Breather · System Stats · Focus and Break timer
 
-While Claude Code works, the pill shows its star and the tokens of the session. Open it to see the steps, the file it edits and the time. It says "Approve" or "Answer" when it needs you. Copilot works too. [Set it up](#connect-an-ai-agent).
+### The lock screen
 
-![The AI agent page ticks off its steps](assets/loop-ai-agent.webp)
+- **Liquid-glass clock** in six styles, which bends your wallpaper
+- **Face unlock**, fast and fun (see [Honesty notes](#honesty-notes))
+- **Password unlock** without the Enter key
+- **Video wallpapers** and wallpaper folders
+- **Glass cards** for music, notifications and more, which melt together and fold into a stack
 
-### Your time, your screen, your codes
+### Also
 
-Right-click the island for a timer. Press `Ctrl + Alt + R` to record the screen. When a notification brings a login code, one click copies it, and the island never shows the digits.
+- English and Simplified Chinese, with a welcome tour in both
+- Settings with a live preview
+- Scroll on the island to change what the pill shows
 
-![A timer is set and runs, a recording joins it, and a login code is copied](assets/loop-time.webp)
+## Screenshots
 
-### Your buds
+| Music and lyrics | Lock screen |
+|---|---|
+| ![Music page of the island](docs/music.png) | ![Lock screen with the glass clock](docs/lockscreen.png) |
+| **Clipboard** | **Tools** |
+| ![Clipboard page of the island](docs/clipboard.png) | ![Tools page of the island](docs/tools.png) |
 
-Batteries and the sound mode of Galaxy Buds, on a glass slider. Tested with Buds4 Pro only. Redmi, Xiaomi and Soundcore buds are built in, but not tested yet.
+With [WacOS](https://github.com/renzyxreal/WacOS) it becomes a full Mac-style desktop:
 
-![The earbuds page with sound modes and batteries](assets/loop-buds.webp)
-
-### And the small things
-
-- **Files:** keep files on the island for a moment, or send them with Quick Share.
-- **Clipboard:** your last 24 copies, sorted by kind, each with the app it came from. Pin two of them, or turn a link into a QR code for your phone.
-- **Calls:** who is calling on WhatsApp or Discord, and how long you have talked.
-- **Meetings and reminders:** join a Meet, Zoom or Teams call in one click. Write `call mom 6pm` and it reminds you.
-- **System:** volume, brightness, battery, Wi-Fi, VPN, keyboard language, downloads and copies, apps that stopped responding, and dots for camera, microphone, screen and location use.
-
-Several things at once? The newest is the pill, and the others wait beside it as small balls. You can turn features off in Settings.
-
-## The lock screen
-
-### Real liquid glass
-
-The cards bend the wallpaper behind them, melt together when they come close, and fold into a stack. Use your desktop wallpaper, a picture of your own or a video.
-
-![Glass cards on the lock screen unfold and fold again](assets/loop-glass.webp)
-
-### It knows your face
-
-Your webcam scans, a green tick draws, and the desktop opens. Or just type: the lock opens as soon as the password is right, without Enter.
-
-![Face ID: the face is scanned, a green tick, and the desktop opens](assets/loop-face-id.webp)
+![PlayIsland together with WacOS](docs/wacos-combo.png)
 
 ## Install
 
 1. Download **PlayIsland.exe** from the [latest release](https://github.com/lamjs06/PlayIsland/releases/latest).
-2. Open it. The file is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
-3. Follow the welcome tour. It sets up your password, Face ID and `Win + L`.
+2. Open it. **The file is not code-signed yet, so Windows SmartScreen will warn you:** choose **More info**, then **Run anyway**.
+3. Follow the welcome tour. It sets up your password, face unlock and `Win + L`.
 
-No admin rights are needed. To update from 1.8, use **Updates** in Settings or run the new file. To remove it, use **Settings → Apps → Installed apps**.
+No admin rights are needed. To update, use **Updates** in Settings or run the new file. To remove it, use **Settings → Apps → Installed apps**. `FakeLock.exe` in the release is the same file; version 1.8 looks for that name. `SHA256SUMS.txt` holds the checksums of both.
 
-`FakeLock.exe` in the release is the same file. Version 1.8 looks for that name when it updates.
-
-### What you need
-
-| | |
+| You need | |
 |---|---|
-| **Windows 11** | Windows 10 was not tried |
+| **Windows 11, 64-bit** | Windows 10 was not tried |
 | **A graphics card** | For the glass. Without it the cards are plain, and everything else works |
-| **[ffmpeg](https://ffmpeg.org/)** | For Face ID, screen recording and video wallpapers. The tour can install it, or run `winget install Gyan.FFmpeg` |
-| **A webcam** | Only for Face ID |
+| **[ffmpeg](https://ffmpeg.org/)** | For face unlock, screen recording and video wallpapers. The tour can install it, or run `winget install Gyan.FFmpeg` |
+| **A webcam** | Only for face unlock |
+
+## Honesty notes
+
+- **Face unlock is cosmetic, not security.** It is 2D camera matching; a photo of you may open it. `Ctrl + Alt + Del` always works, and your Windows password still protects your account. Do not rely on PlayIsland to keep people out.
+- **Privacy:** clipboard pins, reminders, notes and teleprompter scripts stay on your PC, encrypted with Windows DPAPI. Translate sends the selected text to Google Translate. A reply to a notification goes through the app it came from. There are no analytics and no tracking. The full list is in [Your data](#your-data).
+- PlayIsland is a young project by one student developer. There are bugs. Please [report them](https://github.com/lamjs06/PlayIsland/issues) with your Windows version, screen scale and monitors.
 
 ## Shortcuts
 
@@ -99,6 +93,8 @@ No admin rights are needed. To update from 1.8, use **Updates** in Settings or r
 | `Win + L` | Lock, after you let PlayIsland take it over |
 | `Ctrl + Alt + R` | Start and stop a screen recording, saved in `Videos\Recordings` |
 | `Ctrl + Alt + M` | Write a quick reminder |
+| `Ctrl + Alt + T` | Translate the selected text |
+| `Ctrl + Alt + O` | Capture text from the screen |
 | `Ctrl + Alt + U` | See the AI agent page |
 | Right-click the island | Set a timer |
 | Scroll on the island | Change what the pill shows |
@@ -108,6 +104,7 @@ No admin rights are needed. To update from 1.8, use **Updates** in Settings or r
 - **Tested on one PC:** a Lenovo LOQ with Windows 11, 1920 × 1080 at 125 %. If something looks wrong on yours, please [open an issue](https://github.com/lamjs06/PlayIsland/issues) with your Windows version, graphics card and screen scale.
 - **Lenovo only:** the power mode pill (`Fn + Q`) and the switch between the two graphics cards were made for the LOQ.
 - **Mouse battery:** tested with a Logitech G304 only.
+- **Not tried yet:** a second screen. It was used mostly together with WacOS.
 - **Glass on open pages** needs "Transparency effects" in Windows, and battery saver off. Without them the page is black, so text stays readable.
 - **Calendar and time zones:** an event that was made in another time zone is shown at the time written in it, not in your time.
 - **Galaxy Buds app:** it uses the same Bluetooth channel, so only one of the two can control the buds at a time.
@@ -146,41 +143,26 @@ Claude Code tells PlayIsland about each step through its hooks. Add this command
 
 Set `statusLine` to the same program with `--statusline` to see your usage limits. For Copilot, use `--hook copilot <event>` in `~/.copilot/hooks/fakelock.json`.
 
-## Build it yourself
+## Build from source
 
 You need [Rust](https://rustup.rs/) with the MSVC build tools.
 
 ```powershell
 git clone https://github.com/lamjs06/PlayIsland.git
 cd PlayIsland
+git config core.hooksPath .githooks
 powershell -ExecutionPolicy Bypass -File .\installer\build.ps1
 .\dist\PlayIsland.exe
 ```
 
-The app is in `rust` (Direct2D for the island, wgpu for the glass), Settings and the installer are in `installer` (C#), and the face models are in `models`. Run the tests with `cargo test` in `rust`. The old PowerShell version 1.8 (`lock.ps1`) is deprecated: it gets no new features and is only here as the way back.
+The app is in `rust` (Direct2D for the island, wgpu for the glass), Settings and the installer are in `installer` (C#), and the face models are in `models`. Run the tests with `cargo test` in `rust`. `installer\release.ps1` makes the files of a release and checks that nothing private is inside. The old PowerShell version 1.8 (`lock.ps1`) gets no new features and is only here as the way back.
 
 > [!WARNING]
-> Two old setup scripts of 1.8, `fix.ps1` and `autologon.ps1`, turn **off** the lock and the sign-in password of Windows itself. Version 2.0 does not need them.
+> Two old setup scripts of 1.8, `fix.ps1` and `autologon.ps1`, turn **off** the lock and the sign-in password of Windows itself. PlayIsland does not need them.
 
-<details>
-<summary><b>Make the film</b></summary>
+## Contributing
 
-<br>
-
-The real island and lock code draws the film off screen, with a made-up song, name and numbers. Nothing is recorded from a screen. `promo/music3.py` makes the music, and [Remotion](https://www.remotion.dev/) puts it together. You also need ffmpeg and `pip install -r promo/requirements.txt`.
-
-```powershell
-$env:PROMO_DIR = "$PWD\promo\out"; mkdir $env:PROMO_DIR
-python promo\wall.py $env:PROMO_DIR
-cd rust; cargo test --release promo_ -- --ignored --test-threads 1; cd ..
-python promo\music3.py $env:PROMO_DIR\wide.wav 72.5 8 44 52 60 66 "2.6 5.2 8.4 15.8 19 23.9 28.6 30.6 33 36.2 37.7 39.2 40.4 46.9 49.4 62.1"
-python promo\music3.py $env:PROMO_DIR\tall.wav 59 6 34 42 48 54 "2 4 6.4 12.6 15 18.8 22.4 24.4 26.2 27.7 29 30 36.6 38.8 50"
-cd promo\app; npm install
-npx remotion render Wide ..\final\PlayIsland-landscape.mp4 --public-dir $env:PROMO_DIR --color-space=bt709
-npx remotion render Tall ..\final\PlayIsland-portrait.mp4 --public-dir $env:PROMO_DIR --color-space=bt709
-```
-
-</details>
+Issues and pull requests are welcome. If PlayIsland looks good on your setup, a screenshot in an [issue](https://github.com/lamjs06/PlayIsland/issues) makes my day.
 
 ## Built for WacOS
 
@@ -188,4 +170,4 @@ PlayIsland was made on top of **[WacOS](https://github.com/renzyxreal/WacOS)** b
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Inspired by Dynamic Island; not affiliated with or endorsed by Apple Inc.
