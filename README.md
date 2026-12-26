@@ -8,7 +8,7 @@ PlayIsland brings the island to your Windows desktop: a living pill at the top o
 
 Free and open source (MIT). Inspired by Dynamic Island; not affiliated with Apple.
 
-[**Download the latest release**](https://github.com/lamjs06/PlayIsland/releases/latest) · [What is new](WHATS_NEW.md) · [Report a bug](https://github.com/lamjs06/PlayIsland/issues) · English / 简体中文
+[**Download the latest release**](https://github.com/lamjs06/PlayIsland/releases/latest) · [What is new](https://github.com/lamjs06/PlayIsland/releases/latest) · [Report a bug](https://github.com/lamjs06/PlayIsland/issues) · English / 简体中文
 
 > [!WARNING]
 > **PlayIsland is for looks, not for security.** It does not replace the Windows sign-in. Face unlock is a 2D check, so a photo of you may open it, and `Ctrl + Alt + Del` always works.
@@ -128,6 +128,8 @@ PlayIsland goes online for these things only:
 - **Updates:** it asks GitHub for the latest release. A download only runs if its SHA-256 is the one GitHub shows for it. That finds a damaged file, but it would not help if somebody took over the GitHub account, because the file and its SHA-256 come from the same place. The file is not signed.
 - **Copilot limits:** if you use the GitHub command line tool `gh`, it asks GitHub for them when you open the AI agent page.
 - **Google Calendar and Discord controls:** only if you set them up.
+
+BitChord is not on this list: if you connect it, PlayIsland talks only to the BitChord on the same PC.
 
 Something went wrong? Look in `log-rust.txt` in the same folder.
 
