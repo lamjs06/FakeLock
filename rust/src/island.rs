@@ -12,8 +12,8 @@ pub struct Island { /// where the glass lies behind the open page and its tab ba
     drip: Spring, pub tab: Knob, pub bar: R, pub held: bool, /// the film of the welcome tour: the bar drops later and slower
     pub film: bool, lift: Spring, then: Option<View>, flow: Option<Flow>, note: Option<Shown>, gone: Option<Shown>, scan: Scan, balls: Balls, /// when this view and the one before it came
     came: f64, went: f64, /// a swipe: the content slides this way
-    pub slide: f32, /// the earbuds have a tab, and how far their second sign is out
-    buds: bool, pair: Spring, pub hits: Vec<Hit>, pub hover: Option<Act>, pub over: bool, pub shown: Fade }
+    pub slide: f32, /// the earbuds and the batteries have a tab, and how far the sign of the earbuds is out
+    buds: bool, power: bool, pair: Spring, pub hits: Vec<Hit>, pub hover: Option<Act>, pub over: bool, pub shown: Fade }
 fn round(h: f64) -> f64 { (h / 2.0).min(1.05) }
 /// the window the island needs, in P: the largest page or pill, the swing of its springs, what grows under the mouse, the balls beside it and the tab bar below
 pub fn room(m: &Model) -> (f32, f32) {
@@ -26,7 +26,7 @@ pub fn room(m: &Model) -> (f32, f32) {
 const SWING: f32 = 1.17;
 pub fn bar_zoom(m: &Model) -> f32 { 1.0 + 0.7 * (m.x.zoom - 1.0) }
 impl Island {
-    pub fn new() -> Self { Island { glass: Default::default(), cur: View::Idle, prev: None, w: Spring::at(BLOB as f64), h: Spring::at(1.0), rad: Spring::at(0.5), fin: Fade::at(1.0), fout: Fade::at(0.0), tabs: Fade::at(0.0), drip: Spring::at(0.0), tab: Knob::at(0.0), bar: r(0.0, 0.0, 0.0, 0.0), held: false, film: false, lift: Spring::at(0.0), then: None, flow: None, note: None, gone: None, scan: Scan::Rest, balls: Balls::default(), came: -9.0, went: -9.0, slide: 0.0, buds: false, pair: Spring::at(0.0), hits: vec![], hover: None, over: false, shown: Fade::at(1.0) } }
+    pub fn new() -> Self { Island { glass: Default::default(), cur: View::Idle, prev: None, w: Spring::at(BLOB as f64), h: Spring::at(1.0), rad: Spring::at(0.5), fin: Fade::at(1.0), fout: Fade::at(0.0), tabs: Fade::at(0.0), drip: Spring::at(0.0), tab: Knob::at(0.0), bar: r(0.0, 0.0, 0.0, 0.0), held: false, film: false, lift: Spring::at(0.0), then: None, flow: None, note: None, gone: None, scan: Scan::Rest, balls: Balls::default(), came: -9.0, went: -9.0, slide: 0.0, buds: false, power: false, pair: Spring::at(0.0), hits: vec![], hover: None, over: false, shown: Fade::at(1.0) } }
     pub fn busy_view(&self) -> View { self.then.unwrap_or(self.cur) }
     /// true when it starts to move
     pub fn go(&mut self, v: View, m: &Model) -> bool {
@@ -85,8 +85,8 @@ impl Island {
     fn arrive(&mut self, v: View, m: &Model, wait: f64) { self.size(v.size(m)); self.fin.go(1.0, 65.0, wait); if v.tabs() { self.tabs.go(1.0, 65.0, wait + if self.film { 200.0 } else { 17.0 }); } }
     /// true while anything still moves
     pub fn step(&mut self, dt: f64, m: &Model) -> bool {
-        self.buds = m.buds_mode.is_some(); let mut on = self.lift.step(dt);
-        let two = (self.buds && matches!(self.cur, View::Buds | View::Power)) as u8 as f64; if self.drip.x <= 0.0 { self.pair = Spring::at(two); } else if self.pair.to != two { self.pair.go(two, Kind { response: 0.36, damping: 0.78 }); } on |= self.pair.step(dt);
+        self.buds = m.buds_mode.is_some(); self.power = self.buds || crate::ears::has_power(m); let mut on = self.lift.step(dt);
+        let two = self.buds as u8 as f64; if self.drip.x <= 0.0 { self.pair = Spring::at(two); } else if self.pair.to != two { self.pair.go(two, Kind { response: 0.36, damping: 0.78 }); } on |= self.pair.step(dt);
         if let Some(f) = &mut self.flow {
             f.t += dt * 1000.0; let end = [&f.w, &f.h, &f.fin, &f.fout].iter().filter_map(|k| k.last()).fold(0.0, |a: f64, k| a.max(k.0));
             // the springs keep position and speed, so a page opened now goes on from here
@@ -146,9 +146,9 @@ impl Island {
         if self.cur.tabs() || d > 0.0 { let s = if self.film { smooth(0.84, 1.0, d) } else { smooth(0.55, 0.95, d) }; if s > 0.0 { ui.u = u * bar_zoom(m); ui.tab_bar(self.bar, self.has(), self.places(), &self.tab, s * a, self.busy_view()); } }
         self.hits = hits;
     }
-    fn places(&self) -> [f32; 6] { places(self.buds, self.pair.x as f32) }
+    fn places(&self) -> [f32; 6] { places(self.power, self.pair.x as f32) }
     /// which tabs are there now
-    pub fn has(&self) -> [bool; 6] { [true, true, self.buds, self.buds && self.pair.to > 0.0, true, true] }
+    pub fn has(&self) -> [bool; 6] { [true, true, self.buds, self.power, true, true] }
     /// the tab nearest to `x`
     pub fn tab_near(&self, x: f32) -> usize { let (v, h, t) = (self.places(), self.has(), self.tab_at(x)); let x = place(&v, t); (0..6).filter(|i| h[*i]).min_by(|a, b| (v[*a] - x).abs().total_cmp(&(v[*b] - x).abs())).unwrap_or(0) }
     /// the place between the tabs under `x`: 0 to the last

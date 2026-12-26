@@ -373,7 +373,7 @@ impl App {
         for f in self.m.clips.iter().map(|k| k.exe.clone()).filter(|f| !f.is_empty()).collect::<Vec<_>>() { self.icon(f); } }
     /// asks once for the picture of a program or a file
     fn icon(&mut self, f: String) { if !self.m.icons.contains_key(&f) { self.m.icons.insert(f.clone(), None); crate::work::icon(f); } }
-    fn no_mode(&mut self) { self.m.buds_mode = None; self.m.ear_held = false; if matches!(self.opened, Some(View::Buds | View::Power)) { self.opened = Some(View::Home); } self.moving = true; }
+    fn no_mode(&mut self) { self.m.buds_mode = None; self.m.ear_held = false; if self.opened == Some(View::Buds) { self.opened = Some(if crate::ears::has_power(&self.m) { View::Power } else { View::Home }); } self.moving = true; }
     fn buds_picture(&mut self) { if self.m.buds.is_none() { self.m.buds = self.g.ctx().ok().and_then(|c| self.g.load(&c, &data_dir().join("buds.png"), Some((160, 160))).ok()); } }
     fn note(&mut self, n: Note, s: f64) {
         // the switches of the Settings app

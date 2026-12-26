@@ -445,9 +445,9 @@ impl Ui<'_, '_> {
     }
     /// the tab bar `q` with its drop of glass. On a page of Tools the sign of Tools becomes an arrow: the same place leads back
     pub fn tab_bar(&mut self, q: R, has: [bool; 6], v: [f32; 6], k: &crate::drop::Knob, a: f32, cur: View) {
-        let u = self.u; let at = |i: f32| q.cx() + TAB * (place(&v, i) - v[5] / 2.0) * u; let l = k.lift.x as f32; let icons = [0xEA8A, if cur.deep() { 0xE76B } else { crate::signs::SQUARES }, 0xE7F6, 0xE83F, 0xE77F, 0xE8B7]; let open = (v[3] - v[2]).clamp(0.0, 1.0); let seen = |i: usize| match i { 2 => has[2] as u8 as f32, 3 => open, _ => 1.0 };
+        let u = self.u; let at = |i: f32| q.cx() + TAB * (place(&v, i) - v[5] / 2.0) * u; let l = k.lift.x as f32; let icons = [0xEA8A, if cur.deep() { 0xE76B } else { crate::signs::SQUARES }, 0xE7F6, 0xE83F, 0xE77F, 0xE8B7]; let open = (v[3] - v[2]).clamp(0.0, 1.0); let seen = |i: usize| match i { 2 => open, 3 => has[3] as u8 as f32, _ => 1.0 };
         let (t, old) = turned(Act::Tab(View::Grid), &Face { sign: icons[1], word: String::new(), size: 0.0, fg: WHITE, sub: None }, BLACK, self.m.now, q); let old = old.map(|o| o.0.sign); let hop = hop(t); let dark = if self.m.behind.is_some() { ((self.m.clear - 0.8) / 0.15).clamp(0.0, 1.0) } else { 0.0 }; self.p.rr(q, q.h / 2.0, WHITE.a((0.03 + 0.08 * dark) * a)); self.p.rim(q, q.h / 2.0, 0.22 * a);
-        // the two pages of the earbuds share one pill
+        // the earbuds and the batteries share one pill
         if open > 0.0 { let (x, h) = (at(2.0) - 0.5 * u, 0.385 * u); self.p.rr(r(x, q.cy() - h, at(3.0) + 0.5 * u - x, 2.0 * h), h, WHITE.a(0.12 * open * a)); }
         let spot = k.shape(at(k.pos.x as f32), q.cy(), 0.5 * u, 0.385 * u, 1.05);
         self.p.layer(q.inset(-0.8 * u), 0.0, a, || crate::drop::draw(self.p, spot, l, BLACK.a(0.44), 1.0, |p, part| if part != crate::drop::Part::Back { for (i, ic) in icons.into_iter().enumerate().filter(|x| seen(x.0) > 0.02) {
@@ -458,10 +458,10 @@ impl Ui<'_, '_> {
         for (i, v) in TABS.into_iter().enumerate().filter(|x| has[x.0]) { self.hit(r(at(i as f32) - 0.52 * u, q.y, 1.04 * u, q.h), Act::Tab(v)); }
     }
 }
-/// Buds is there only while the mode of the earbuds is known, and its battery page only while one of the two is open
+/// the battery page is there when anything has a battery. Buds joins it while the mode of the earbuds is known
 pub const TABS: [View; 6] = [View::Home, View::Grid, View::Buds, View::Power, View::Clips, View::Tray];
-/// where the tabs stand, one tab wide each. `buds`: they are there; `open`: how far their second sign is out. What is not there takes no room
-pub fn places(buds: bool, open: f32) -> [f32; 6] { let b = buds as u8 as f32; let o = b * open.max(0.0); [0.0, 1.0, 1.0 + b, 1.0 + b + o, 2.0 + b + o, 3.0 + b + o] }
+/// where the tabs stand, one tab wide each. `power`: the battery page is there; `open`: how far the sign of the earbuds has come out beside it. What is not there takes no room
+pub fn places(power: bool, open: f32) -> [f32; 6] { let b = power as u8 as f32; let o = b * open.max(0.0); [0.0, 1.0, 1.0 + b, 1.0 + b + o, 2.0 + b + o, 3.0 + b + o] }
 /// the place of a drop that is between two tabs
 pub fn place(v: &[f32; 6], i: f32) -> f32 { let n = (i.max(0.0) as usize).min(4); v[n] + (v[n + 1] - v[n]) * (i - n as f32) }
 /// the other way round: which tab lies at the place `x`

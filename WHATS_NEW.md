@@ -74,8 +74,8 @@ Inspired by Dynamic Island; not affiliated with Apple.
 - New: Settings is sorted. Short rows, the explanations behind a small info button, and the long lists as groups with their own page.
 - Fixed: with WacOS the island sometimes did not react to the mouse until a message came, because the menu bar lay over it.
 - New: a way back. On every page of Tools the sign of Tools in the tab bar turns into an arrow.
-- Better: Tools is the second tab now, the earbuds the third, then the clipboard, and the shelf is last, because a dragged file opens it anyway.
-- New: a battery page with a ring for the PC, the earbuds, their case and the mouse. The tab of the earbuds opens into two signs: headphones for the sound mode, a battery for this page.
+- Better: Tools is the second tab now, the batteries the third, then the clipboard, and the shelf is last, because a dragged file opens it anyway.
+- New: a battery page with a ring for the PC, the earbuds, their case and the mouse. It is always there. While your earbuds are connected, a sign for their sound mode joins it in the tab bar.
 - Better: on the slider for the sound mode the icons stay where they are and turn blue under the glass.
 - Better: a new reminder is written on the page of the timer. Its three signs stay, so one press leads back to Focus or Break.
 - Better: a button you pull moves and stretches much less, and never tilts. A button that changes its word blurs into the new one and swells for a moment.

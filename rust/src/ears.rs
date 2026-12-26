@@ -15,12 +15,13 @@ pub fn picture(p: &Pen, name: &str, photo: Option<&Bmp>, q: R, a: f32) {
         let w = 0.125 * s; p.rr(r(q.cx() + m * 0.325 * s - w / 2.0, q.cy() - 0.1 * s, w, 0.55 * s), w / 2.0, c); oval(0.255, -0.19, 0.225, 0.185, -38.0, c); oval(0.135, -0.085, 0.082, 0.05, 52.0, hole); oval(0.3, -0.285, 0.055, 0.032, 25.0, hole);
     }
 }
+pub fn has_power(m: &Model) -> bool { m.battery.is_some() || m.mouse.is_some() || m.buds_on.as_ref().map_or(false, |o| o.1.is_some()) }
 /// what has a battery: its sign, its name, how full it is, whether it charges. Two buds that are equally full are one ring
 pub fn powers(m: &Model) -> Vec<(u32, &'static str, u8, bool)> {
     use crate::signs::*; let mut v = vec![]; if let Some((b, ac)) = m.battery { v.push((0xE7F8, tr("PC"), b, ac)); }
     let name = m.buds_mode.as_ref().map(|b| &b.0); match m.buds_power.as_ref().filter(|o| Some(&o.0) == name) {
         Some((_, [l, r, case])) => { match (l, r) { (Some(l), Some(r)) if l == r => v.push((EARBUDS, tr("Buds"), *l, false)), _ => for (n, b) in [("L", l), ("R", r)] { if let Some(b) = b { v.push((EARBUDS, tr(n), *b, false)); } } } if let Some(b) = case { v.push((CASE, tr("Case"), *b, false)); } }
-        None => if let Some(b) = m.buds_on.as_ref().filter(|o| Some(&o.0) == name).and_then(|o| o.1) { v.push((EARBUDS, tr("Buds"), b, false)); }
+        None => if let Some(b) = m.buds_on.as_ref().filter(|o| name.map_or(true, |n| *n == o.0)).and_then(|o| o.1) { v.push((EARBUDS, tr("Buds"), b, false)); }
     }
     if let Some(b) = m.mouse { v.push((0xE962, tr("Mouse"), b, false)); } v
 }

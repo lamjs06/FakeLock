@@ -236,5 +236,5 @@ The owner sent pictures of the new Siri cards, Notes, Translate, Health and the 
 ## Earbuds, 26 December 2026
 The owner sent pictures of the iPhone, of two battery pages and a drawing of the tab bar.
 - **The slider for the sound mode:** the icons never move. Inside the lifted drop they are blue, at rest the drop is a white pill, as on the iPhone. The icon in the middle of the drop is drawn straight, because the edge of the glass mirrored parts of it.
-- **Tabs:** Home, Tools, Buds, Clipboard, Shelf. While the earbuds are open their tab holds two signs in one pill, headphones and battery.
+- **Tabs:** Home, Tools, Battery, Clipboard, Shelf. The battery is always there, because the PC and the mouse have one too. While earbuds are connected, headphones stand before it and both share one pill. Without any battery the tab is not there.
 - **Battery** left the page of the sound mode and has rings on a page of its own. Two buds that are equally full are one ring, otherwise there is one for left and one for right.
