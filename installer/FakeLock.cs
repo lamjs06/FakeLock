@@ -16,7 +16,6 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("PlayIsland")]
 [assembly: AssemblyProduct("PlayIsland")]
 [assembly: AssemblyDescription("Mac-style lock screen and Dynamic Island for Windows")]
-[assembly: AssemblyVersion("1.0.0.0")]
 
 static class Program
 {

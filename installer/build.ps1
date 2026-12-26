@@ -1,10 +1,12 @@
 # Builds dist\PlayIsland.exe: the one file people download from GitHub Releases.
-#   powershell -ExecutionPolicy Bypass -File .\installer\build.ps1 [-Version 2.0.0]
+#   powershell -ExecutionPolicy Bypass -File .\installer\build.ps1 [-Version 2.1.0]
 # Uses only what ships with Windows (.NET Framework csc + System.Drawing).
-param([string]$Version = '2.0.0')
+param([string]$Version)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.IO.Compression, System.IO.Compression.FileSystem
 $repo = Split-Path $PSScriptRoot -Parent
+# rust\Cargo.toml is the one place for the version
+if (-not $Version) { $Version = [regex]::Match([IO.File]::ReadAllText("$repo\rust\Cargo.toml"), '(?m)^version = "([^"]+)"').Groups[1].Value }
 $obj = Join-Path $PSScriptRoot 'obj'; $dist = Join-Path $repo 'dist'
 Remove-Item $obj -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $obj, $dist | Out-Null
@@ -44,10 +46,6 @@ $stamp = Get-Date -Format 'yyyyMMddHHmm'
 Set-Content "$obj\version.txt" "$Version+$stamp" -NoNewline -Encoding ASCII
 $files = @('lock.ps1', 'winl.cs', 'facecam.cs','launcher.vbs', 'record-toggle.vbs', 'buds.png', 'LICENSE', 'rust\fonts\LICENSES.txt', 'agents\chime.wav', 'agents\timer-alert.wav', 'agents\agent-usage.ps1', 'tick.wav',
            'models\face_detection_yunet_2023mar.onnx', 'models\face_recognition_sface_2021dec.onnx', 'models\README.md')
-$budsDir = Join-Path $repo 'buds3d'
-if (Test-Path -LiteralPath $budsDir -PathType Container) {
-  $files += @(Get-ChildItem -LiteralPath $budsDir -File | ForEach-Object { "buds3d\$($_.Name)" })
-}
 # ---- the Rust app and the Face ID helper ----
 Push-Location "$repo\rust"; try { cargo build --release --locked; if ($LASTEXITCODE) { throw 'cargo build failed' } } finally { Pop-Location }
 & "$repo\rust\face\build.ps1" -Out "$obj\face"
@@ -67,13 +65,18 @@ public static byte[] Compile(byte[] src) { IntPtr c, e; if (D3DCompile(src, (Int
 
 # ---- compile ----
 $fw = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
-$tour = @(Get-ChildItem "$PSScriptRoot\tour" | % { "/resource:$($_.FullName),$($_.Name)" }) + @(Get-ChildItem "$repo\rust\icons\*.png" | % { "/resource:$($_.FullName),icon-$($_.Name)" }) + @(Get-ChildItem "$repo\rust\fonts\*.ttf" | % { "/resource:$($_.FullName),font-$($_.Name)" })
+# every embedded file by its name, so a stray file in these folders is never shipped
+$pics = 'cover.png', 'home-en.png', 'home-zh.png', 'island-dark.jpg', 'island-dark.mp4', 'island-light.jpg', 'island-light.mp4', 'reply-en.png', 'reply-zh.png', 'tools-en.png', 'tools-zh.png', 'wave-dark.png', 'wave-light.png'
+$fonts = @(foreach ($n in 'serif', 'slab') { foreach ($w in 3..8) { "$n-${w}00.ttf" } })
+$tour = @($pics | % { "/resource:$PSScriptRoot\tour\$_,$_" }) + @($fonts | % { "/resource:$repo\rust\fonts\$_,font-$_" }) + @(Get-ChildItem "$repo\rust\icons\*.png" | % { "/resource:$($_.FullName),icon-$($_.Name)" })
+$v = ($Version -replace '[+-].*$')
+Set-Content "$obj\Version.cs" "[assembly: System.Reflection.AssemblyVersion(`"$v`")]" -Encoding ASCII
 $out = & "$fw\csc.exe" /nologo /target:winexe /optimize "/out:$dist\PlayIsland.exe" "/win32icon:$obj\icon.ico" `
   "/resource:$zipPath,app.zip" "/resource:$obj\version.txt,version.txt" `
   "/resource:$PSScriptRoot\Settings.xaml,Settings.xaml" "/resource:$PSScriptRoot\Tour.xaml,Tour.xaml" $tour "/resource:$obj\icon.png,icon.png" "/resource:$obj\lens.ps,lens.ps" "/win32manifest:$PSScriptRoot\app.manifest" "/lib:$fw\WPF" `
   /r:System.Windows.Forms.dll /r:System.Management.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll `
   /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll /r:System.Xaml.dll /r:System.Xml.dll `
-  "$PSScriptRoot\FakeLock.cs" "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Liquid.cs" "$PSScriptRoot\Tour.cs" "$PSScriptRoot\Lang.cs" "$PSScriptRoot\Hello.cs" "$PSScriptRoot\Home.cs" "$PSScriptRoot\Walls.cs" "$PSScriptRoot\Preview.cs" "$PSScriptRoot\Clock.cs" "$PSScriptRoot\Edit.cs" "$PSScriptRoot\News.cs"
+  "$PSScriptRoot\FakeLock.cs" "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Liquid.cs" "$PSScriptRoot\Tour.cs" "$PSScriptRoot\Lang.cs" "$PSScriptRoot\Hello.cs" "$PSScriptRoot\Home.cs" "$PSScriptRoot\Walls.cs" "$PSScriptRoot\Preview.cs" "$PSScriptRoot\Clock.cs" "$PSScriptRoot\Edit.cs" "$PSScriptRoot\News.cs" "$obj\Version.cs"
 if ($LASTEXITCODE) { throw "csc failed:`n$out" }
 $exe = Get-Item "$dist\PlayIsland.exe"
 Copy-Item $exe.FullName (Join-Path $repo 'FakeLock.exe') -Force   # dev copy next to lock.ps1 (gitignored)
