@@ -14,7 +14,7 @@
 - The shelf shows a preview, the name and the size of every file. Drop a file on Shelf or on Quick Share.
 - When Quick Share brings a file, the island shows it for six seconds.
 - Settings is redesigned, with a live island at the top and wallpaper folders for the lock screen.
-- An evening reminder for your Duolingo lesson. Turn it off in Settings, Activities.
+- An evening reminder for your Duolingo lesson. It is off until you turn it on in Settings, Activities.
 - Playing Next works with BitChord.
 
 ## Fixed
@@ -44,7 +44,7 @@
 - 文件架显示每个文件的预览、名称和大小。可以把文件拖到文件架或快速分享。
 - 快速分享收到文件时，岛会显示该文件六秒。
 - 设置全新设计，顶部有实时的岛，锁屏支持壁纸文件夹。
-- 每晚提醒你完成 Duolingo 课程。可在“设置 → 活动”中关闭。
+- 每晚提醒你完成 Duolingo 课程。默认关闭，可在“设置 → 活动”中打开。
 - “接下来播放”支持 BitChord。
 
 ## 修复
@@ -66,7 +66,7 @@
 - Better: Breather is calm. A flower that opens as your day fills up, the next break in large numbers, and three small rings.
 - New: buttons are soft glass, measured on iOS 26. A button swells and glows under the finger, stretches like rubber when you pull it, melts into the button beside it and springs back. Pull it far away and let go: nothing happens. When a button changes, for example Record to Stop, its words and its colour blur into the new ones.
 - New: one family of 132 solid signs with round corners for the island, the lock screen and Settings. Many do a little of what they stand for when the mouse comes: the bin opens, the bell swings, the gear turns.
-- New: Duolingo. From the evening on a small pill shows how long the day still is, until you press Done today. It becomes a small ball when something else runs, and it has a card on the lock screen. The figure is Pip, or pictures of your own from a folder. The time, a switch and a preview are in Settings, Activities.
+- New: Duolingo, off until you turn it on in Settings, Activities. From the evening on a small pill shows how long the day still is, until you press Done today. It becomes a small ball when something else runs, and it has a card on the lock screen. The figure is Pip, or pictures of your own from a folder. The time and a preview are there too.
 - New: Settings is sorted. Short rows, the explanations behind a small info button, and the long lists as groups with their own page.
 - Fixed: with WacOS the island sometimes did not react to the mouse until a message came, because the menu bar lay over it.
 - New: a way back. On every page of Tools the sign of Tools in the tab bar turns into an arrow.

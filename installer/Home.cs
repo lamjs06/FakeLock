@@ -206,7 +206,7 @@ partial class SettingsUi
         Act(c, "progress", "Downloads and file copies", null, On("progress"));
         Act(c, "meetings", "Join meetings", "Two minutes before a calendar event with a Google Meet, Zoom or Teams link", On("meetings"));
         Act(c, "reminders", "Reminders", "Press Ctrl + Alt + M and write, for example: call mom 6pm", On("reminders"), "Ctrl Alt M");
-        Act(c, "duolingo", "Duolingo", "Every evening: how long the day still is for your lesson, until you press Done today", On("duolingo"));
+        Act(c, "duolingo", "Duolingo", "Every evening: how long the day still is for your lesson, until you press Done today", S("duolingo") == "True");
         if (S("duoAt") == "") style["duoAt"] = "20:00"; AddRow(c, "Duolingo starts at", null, Pills("duoAt", new[] { "18:00", "20:00", "21:00", "22:00" }));
         AddRow(c, "Duolingo message", null, Btn("Preview", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } if (Asked("duoTry")) Say("Click the island to open it"); }));
         AddRow(c, "Your own figure", "Put PNG pictures with a clear background in this folder: happy, waits, bored, sad, angry and party. With only happy.png it stays the same all evening. Without pictures you see Pip.", Btn("Open folder", () => { System.IO.Directory.CreateDirectory(Sys.P("figure")); System.Diagnostics.Process.Start("explorer.exe", Sys.P("figure")); }));
