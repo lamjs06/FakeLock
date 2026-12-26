@@ -1,0 +1,53 @@
+name: Release
+
+# A tag like v2.1.0 builds the files and puts them on a DRAFT release. Nobody gets an update until you press Publish on GitHub.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and check
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        shell: powershell
+        working-directory: rust
+        run: cargo test --locked
+      - name: Build, check what is inside, write the checksums
+        shell: powershell
+        run: .\installer\release.ps1 -Tag $env:GITHUB_REF_NAME
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlayIsland
+          path: dist/upload/
+          if-no-files-found: error
+
+  draft:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PlayIsland
+          path: upload
+      - name: Create the draft
+        run: |
+          (cd upload && sha256sum -c SHA256SUMS.txt)
+          sums=$(cat upload/SHA256SUMS.txt)
+          notes=$(cat "docs/release-$TAG.md")
+          printf '%s' "${notes/CHECKSUMS/"$sums"}" > notes.md
+          gh release create "$TAG" --draft --verify-tag --title "PlayIsland ${TAG#v}" --notes-file notes.md upload/PlayIsland.exe upload/FakeLock.exe upload/SHA256SUMS.txt
