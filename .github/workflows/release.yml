@@ -9,16 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run all tests
+        shell: powershell
+        working-directory: rust
+        run: cargo test --locked
+
   build:
     name: Build and check
+    needs: test
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Test
-        shell: powershell
-        working-directory: rust
-        run: cargo test --locked
       - name: Build, check what is inside, write the checksums
         shell: powershell
         run: .\installer\release.ps1 -Tag $env:GITHUB_REF_NAME
@@ -26,6 +34,12 @@ jobs:
         with:
           name: PlayIsland
           path: dist/upload/
+          if-no-files-found: error
+      # the app alone, for signing. It is not put on the release page: people need PlayIsland.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fakelock-rust
+          path: rust/target/release/fakelock.exe
           if-no-files-found: error
 
   draft:
