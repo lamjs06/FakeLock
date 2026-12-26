@@ -64,4 +64,4 @@ jobs:
           sums=$(cat upload/SHA256SUMS.txt)
           notes=$(cat "docs/release-$TAG.md")
           printf '%s' "${notes/CHECKSUMS/"$sums"}" > notes.md
-          gh release create "$TAG" --draft --verify-tag --title "PlayIsland ${TAG#v}" --notes-file notes.md upload/PlayIsland.exe upload/FakeLock.exe upload/SHA256SUMS.txt
+          gh release create "$TAG" --draft --verify-tag --title "PlayIsland ${TAG#v}" --notes-file notes.md upload/PlayIsland.exe upload/FakeLock.exe upload/PlayIsland.zip upload/SHA256SUMS.txt

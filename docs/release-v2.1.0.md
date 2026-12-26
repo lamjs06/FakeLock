@@ -24,7 +24,7 @@ All changes: https://github.com/lamjs06/PlayIsland/blob/v2.1.0/WHATS_NEW.md
 
 You need Windows 11, 64-bit. Face unlock, screen recording and video wallpapers also need ffmpeg; the tour can install it. To update from 2.0, use Updates in Settings.
 
-FakeLock.exe is the same file. Version 1.8 looks for that name when it updates.
+PlayIsland.zip holds the same PlayIsland.exe, for browsers that block an exe. FakeLock.exe is the same file too: version 1.8 looks for that name when it updates.
 
 ## Good to know
 

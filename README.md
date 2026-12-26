@@ -71,7 +71,7 @@ With [WacOS](https://github.com/renzyxreal/WacOS) it becomes a full Mac-style de
 2. Open it. **The file is not code-signed yet, so Windows SmartScreen will warn you:** choose **More info**, then **Run anyway**.
 3. Follow the welcome tour. It sets up your password, face unlock and `Win + L`.
 
-No admin rights are needed. To update, use **Updates** in Settings or run the new file. To remove it, use **Settings → Apps → Installed apps**. `FakeLock.exe` in the release is the same file; version 1.8 looks for that name. `SHA256SUMS.txt` holds the checksums of both.
+No admin rights are needed. To update, use **Updates** in Settings or run the new file. To remove it, use **Settings → Apps → Installed apps**. `PlayIsland.zip` holds the same file, for browsers that block an exe. `FakeLock.exe` is the same file too; version 1.8 looks for that name. `SHA256SUMS.txt` holds the checksums.
 
 | You need | |
 |---|---|
