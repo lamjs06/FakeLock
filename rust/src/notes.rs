@@ -131,7 +131,7 @@ impl Ui<'_, '_> {
             Note::Toast(..) => self.msg_head(q, atf(t, &[(120.0, 0.0, Lin), (320.0, 1.0, Out)]), false),
             Note::Text(ic, c, a, b) => {
                 if b.is_empty() { self.row(q, *ic, *c, a, WHITE, t) }
-                else { p.icon(*ic, ix, cy, 0.7 * u * Self::pop(t), *c); let x = q.x + q.h; let w = q.x + q.w - 0.55 * u - x; self.t(a, x, cy - 0.27 * u, w, 0.44, 700, Al::L, WHITE); self.t(b, x, cy + 0.27 * u, w, 0.39, 400, Al::L, GREY); }
+                else { if *ic == crate::pip::PIP { p.scaled(Self::pop(t), ix, cy, || crate::pip::show(p, self.m, ix + 0.08 * u, cy + 0.04 * u, 1.3 * u, crate::pip::Mood::of(self.m), t / 1000.0)); } else { p.icon(*ic, ix, cy, 0.7 * u * Self::pop(t), *c); } let x = q.x + q.h; let w = q.x + q.w - 0.55 * u - x; self.t(a, x, cy - 0.27 * u, w, 0.44, 700, Al::L, WHITE); self.t(b, x, cy + 0.27 * u, w, 0.39, 400, Al::L, GREY); }
             }
         }
     }

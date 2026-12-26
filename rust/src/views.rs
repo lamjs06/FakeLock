@@ -2,7 +2,8 @@
 use crate::{bars::{self, Style}, gfx::*, lang::{self, tr}, model::*};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum View { Idle, /// small facts while nothing runs
-    Glance, Music, Agent, Timer, Prog, Rec, Call, Note, Home, Player, Lyrics, Agents, Calendar, Tray, Grid, CallCard, /// the clipboard shelf
+    Glance, Music, Agent, Timer, Prog, /// the lesson of Duolingo that waits, and its small page
+    Duo, DuoX, Rec, Call, Note, Home, Player, Lyrics, Agents, Calendar, Tray, Grid, CallCard, /// the clipboard shelf
     Clips, Lock, /// keyboard light with its brightness slider
     Keys, /// the small pages of a copy and of the timer
     /// the sound mode of the earbuds
@@ -22,7 +23,9 @@ pub enum Act { Prev, Toggle, Next, Shuffle, Repeat, Seek(f32), Volume, Lyrics, O
     TrayOpen(usize), TrayOff(usize), TrayAll, TrayRoll(usize), Clip(usize), /// a thin strip beside the cards: it comes to the front
     ClipRoll(usize), ClipClear, Pin(usize), ClipOpen(usize), ClipQr(usize), Done, Later, Forget(usize), Wait, End, OpenMusic, OpenMsg, Field, Send, Zone(usize), EditHome, Scan, /// one of a set of choices
     Pick(Seg, usize), PPlay, PBack, PStop, PSet, PPaste, PFile, PSpeed(i32), WipeKind(usize), WipeGo, TTo(usize), TPick, TCopy, TUse, NCopy, Care(usize), CareOn(usize), CareNext, CareHold, CareLater, OCopy, OTrans, Stat(usize), /// the Uninstall page: choose (a folder?), end what runs, end it by force, do it, leave it, put it back, open the bin, open Installed apps
-    RmPick(bool), RmEnd, RmForce, RmGo, RmNew, RmBack, RmBin, RmList }
+    DuoOpen, DuoDone, RmPick(bool), RmEnd, RmForce, RmGo, RmNew, RmBack, RmBin, RmList }
+impl Act { /// a button that swells and can be pulled. A slider, a set of choices and what can be dragged away have a motion of their own
+    pub fn pulls(self) -> bool { !matches!(self, Act::Pick(..) | Act::Seek(_) | Act::Volume | Act::KbLight(_) | Act::Ear(_) | Act::Ruler | Act::TrayItem(_) | Act::TrayOpen(_) | Act::Zone(_) | Act::Field) } }
 /// the one gap between a page's edge and what is on it: left, top, right and bottom the same. `--shots` measures it
 pub const EDGE: f32 = 0.6;
 /// the camera the island is drawn around, as on a phone: a hole in the middle of the first line. Half its width with the gap beside it;
@@ -37,11 +40,12 @@ pub const FILES: usize = 4;
 /// how far the files can move on
 pub fn shelf_most(m: &Model) -> f64 { m.tray.len().saturating_sub(FILES) as f64 }
 /// a name that is too long loses its middle: its start and its ending say what it is
-fn middle(s: &str, fits: impl Fn(&str) -> bool) -> String {
-    if fits(s) { return s.into(); } let c: Vec<char> = s.chars().collect(); let tail = c.iter().rev().position(|c| *c == '.').map_or(3, |n| n + 1).min(6) + 3; let end: String = c[c.len().saturating_sub(tail)..].iter().collect();
-    (1..c.len()).rev().map(|n| format!("{}…{end}", c[..n].iter().collect::<String>().trim_end())).find(|s| fits(s)).unwrap_or(end)
+pub(crate) fn middle(s: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(s) { return s.into(); } let c: Vec<char> = s.chars().collect(); let kind = c.iter().rev().position(|c| *c == '.').map_or(3, |n| n + 1).min(6); let end = |more: usize| c[c.len().saturating_sub(kind + more)..].iter().collect::<String>();
+    // at least four letters of its start, if need be with a shorter end
+    for more in [3, 0] { let e = end(more); let e = e.trim_start_matches('.'); if let Some(s) = (1..c.len()).rev().map(|n| (n, format!("{}…{e}", c[..n].iter().collect::<String>().trim_end()))).find(|s| fits(&s.1)).filter(|s| s.0 > 3 || more == 0) { return s.1; } } end(0)
 }
-#[test] fn long_names() { assert_eq!(middle("Notes.md", |s| s.chars().count() <= 12), "Notes.md"); let s = middle("Archive (4 items).zip", |s| s.chars().count() <= 14); assert!(s.starts_with("Archiv") && s.ends_with("s).zip") && s.chars().count() <= 14, "{s}"); assert_eq!(middle("abcdefgh", |_| false), "cdefgh"); }
+#[test] fn long_names() { assert_eq!(middle("Notes.md", |s| s.chars().count() <= 12), "Notes.md"); let s = middle("Archive (4 items).zip", |s| s.chars().count() <= 14); assert!(s.starts_with("Archiv") && s.ends_with("s).zip") && s.chars().count() <= 14, "{s}"); assert_eq!(middle("abcdefgh", |_| false), "fgh"); assert_eq!(middle("SourceOfTheHero.swift", |s| s.chars().count() <= 12), "SourceO…swift".chars().take(6).collect::<String>() + "…swift"); }
 /// how many cards of the clipboard page stand in front, at their full width
 pub const CARDS: usize = 3;
 /// where the cards stand after `roll` of `n` have passed: place, left edge, width, and how much of a full card each is (0 = a strip).
@@ -72,20 +76,26 @@ pub const TAB: f32 = 1.047;
 /// a title without "(Official Video)" and the like
 pub fn neat(s: &str) -> &str { let mut s = s; while let Some(i) = s.rfind(['(', '[']).filter(|i| *i > 0 && s.trim_end().ends_with([')', ']'])) { let l = s[i..].to_lowercase(); if ["official", "lyric", "audio", "video", "visuali"].iter().any(|k| l.contains(k)) { s = s[..i].trim_end() } else { break } } s }
 #[test] fn titles() { assert_eq!(neat("Say Something (Official Video)"), "Say Something"); assert_eq!(neat("Halo (Live) [Lyrics]"), "Halo (Live)"); assert_eq!(neat("(Official Video)"), "(Official Video)"); }
+#[derive(Clone)]
 pub struct Hit { pub q: R, pub act: Act }
 impl View {
     pub const ALL: &'static [View] = &[View::Idle, View::Glance, View::Music, View::Agent, View::Timer, View::Prog, View::Rec, View::Call, View::Note, View::Home, View::Player, View::Lyrics, View::Agents, View::Calendar, View::Tray, View::Grid, View::CallCard, View::Clips, View::Lock, View::Keys, View::Buds, View::ProgX, View::ProgDone, View::ProgDoneX, View::TimerX, View::TimerSet, View::Enroll,
-        View::Need, View::Due, View::Hung, View::Remind, View::Qr, View::Msg, View::Drop, View::Prompt, View::Wipe, View::Trans, View::Notes, View::Breathe, View::Ocr, View::Stats, View::Remove, View::Pause];
+        View::Duo, View::DuoX, View::Need, View::Due, View::Hung, View::Remind, View::Qr, View::Msg, View::Drop, View::Prompt, View::Wipe, View::Trans, View::Notes, View::Breathe, View::Ocr, View::Stats, View::Remove, View::Pause];
     /// a small pill that may slide away while a window is under it; messages, questions and pages stay
-    pub fn rests(self) -> bool { matches!(self, View::Idle | View::Glance | View::Music | View::Agent | View::Timer | View::Prog | View::Rec | View::Call) }
+    pub fn rests(self) -> bool { matches!(self, View::Idle | View::Glance | View::Music | View::Agent | View::Timer | View::Prog | View::Rec | View::Call | View::Duo) }
     pub fn big(self) -> bool { self.tool() || matches!(self, View::Home | View::Player | View::Lyrics | View::Agents | View::Calendar | View::Tray | View::Clips | View::Grid | View::Buds | View::CallCard) }
     /// small pages: they open like a pill, but close when the mouse leaves
-    pub fn page(self) -> bool { matches!(self, View::Keys | View::ProgX | View::ProgDoneX | View::TimerX | View::TimerSet | View::Due | View::Hung | View::Remind | View::Qr | View::Pause) }
+    pub fn page(self) -> bool { matches!(self, View::Keys | View::ProgX | View::ProgDoneX | View::TimerX | View::TimerSet | View::Due | View::Hung | View::Remind | View::Qr | View::Pause | View::DuoX) }
+    /// the pages of the tab bar have lighter buttons, as the Control Center
+    pub fn light(self) -> bool { matches!(self, View::Grid | View::Home | View::Player | View::Clips | View::Tray | View::Buds) }
     /// its bottom can be glass: every page, large or small
     pub fn glassy(self) -> bool { self.big() || self.page() }
     /// the live activity it shows
-    pub fn live(self) -> Option<Live> { Some(match self { View::Rec => Live::Rec, View::Agent => Live::Ai, View::Prog => Live::Prog, View::Timer => Live::Timer, View::Music => Live::Media, _ => return None }) }
-    pub fn tabs(self) -> bool { self.big() && !matches!(self, View::CallCard | View::Msg | View::Drop) }
+    pub fn live(self) -> Option<Live> { Some(match self { View::Rec => Live::Rec, View::Agent => Live::Ai, View::Prog => Live::Prog, View::Timer => Live::Timer, View::Music => Live::Media, View::Duo => Live::Duo, _ => return None }) }
+    /// it has the tab bar below it. The small pages that belong to Tools have it too: there it holds the way back
+    pub fn tabs(self) -> bool { self.big() && !matches!(self, View::CallCard | View::Msg | View::Drop) || matches!(self, View::TimerX | View::TimerSet | View::Remind) }
+    /// a page you came to from Tools
+    pub fn deep(self) -> bool { self != View::Grid && self.tabs() && tab_of(self) == 1 }
     pub fn tool(self) -> bool { matches!(self, View::Msg | View::Drop | View::Prompt | View::Wipe | View::Trans | View::Notes | View::Breathe | View::Ocr | View::Stats | View::Remove) }
     /// how much larger than the pill's own scale it is drawn: a large page has to be read. Pills and the small pages keep the scale they were made for
     pub fn zoom(self, m: &Model) -> f32 { match self { View::Note => m.note.as_ref().map_or(1.0, |n| n.n.zoom(m)), v if v.big() && v != View::CallCard || v == View::ProgDone && m.x.file.is_some() => m.x.zoom, _ => 1.0 } }
@@ -95,14 +105,14 @@ impl View {
     pub fn base(self, m: &Model) -> (f32, f32, f32) { if let Some(z) = crate::tools::size(self, m) { return z; }
         match self {
             View::Idle => (1.95, 1.0, 0.5),
-            View::Music | View::Prog | View::Glance => (4.4, 1.0, 0.5), View::Timer | View::ProgDone => (6.86, 1.0, 0.5), View::Rec => (4.85, 1.0, 0.5), View::Agent => match m.agent().map(|a| a.work) { None | Some(Work::Working) => (4.4, 1.0, 0.5), Some(w) => (trail(tr(if w == Work::Approval { "Approve" } else { "Answer" }), 0.42, 1.15, 0.0).max(4.4), 1.15, 0.5) },
-            View::TimerX => (9.45, 1.9, 0.95), View::ProgX | View::ProgDoneX => (9.45, 1.9, 1.05), View::TimerSet => (9.45, 3.25, 1.05), View::Call => (if m.the_call().map_or(false, |c| c.phase == Phase::Ringing) { trail(tr("Incoming"), 0.42, 1.0, 0.0).max(4.4) } else { 4.4 }, 1.0, 0.5),
+            View::Music | View::Prog | View::Glance => (4.4, 1.0, 0.5), View::Duo => (5.2, 1.0, 0.5), View::DuoX => (9.45, 3.4, 1.05), View::Timer | View::ProgDone => (6.86, 1.0, 0.5), View::Rec => (4.85, 1.0, 0.5), View::Agent => match m.agent().map(|a| a.work) { None | Some(Work::Working) => (4.4, 1.0, 0.5), Some(w) => (trail(tr(if w == Work::Approval { "Approve" } else { "Answer" }), 0.42, 1.15, 0.0).max(4.4), 1.15, 0.5) },
+            View::TimerX => (9.45, 1.9, 0.95), View::ProgX | View::ProgDoneX => (9.45, 1.9, 1.05), View::TimerSet => (10.6, 4.0, 1.2), View::Call => (if m.the_call().map_or(false, |c| c.phase == Phase::Ringing) { trail(tr("Incoming"), 0.42, 1.0, 0.0).max(4.4) } else { 4.4 }, 1.0, 0.5),
             View::Note => { let (w, h) = m.note.as_ref().map_or((1.95, 1.0), |n| n.n.size()); (w, h, (h / 2.0).min(1.05)) }
             View::Player => (9.4, 4.95, 1.2), // the tabs are as wide as your Home, so a press does not move the edge away from the mouse
-            View::Clips => (16.4, 5.5, 1.2), // three cards wide enough for the name of a program, and the strips beside them
-            View::Tray => (if m.tray.is_empty() || m.drag { 9.4 } else { 16.4 }, if m.tray.is_empty() || m.drag { 4.4 } else { 5.5 }, 1.2),
+            View::Clips => (16.4, 5.75, 1.2), // three cards wide enough for the name of a program, and the strips beside them
+            View::Tray => (if m.tray.is_empty() || m.drag { 9.4 } else { 16.4 }, if m.tray.is_empty() || m.drag { 4.4 } else { 5.7 }, 1.2),
             View::Buds => (crate::tools::home_size(&m.x.home).0.clamp(9.4, 16.2), 4.95, 1.2),
-            View::Lyrics => (9.4, 5.0, 1.2), View::Agents => (12.8, 5.2, 1.25), View::Calendar => (14.5, 8.1, 1.4),
+            View::Lyrics => (9.4, 5.0, 1.2), View::Agents => (11.4, 5.2, 1.25), View::Calendar => (14.5, 8.1, 1.4),
             View::CallCard => (7.85 + 1.65 * m.the_call().map_or(1, |c| call_buttons(c).len()) as f32, 2.4, 1.2), View::Lock => (4.4, 1.0, 0.5), View::Enroll => (11.85, 14.2, 1.55), View::Keys => (9.45, 2.4, 1.05),
             View::Need => m.need_size(), View::Due => m.due_size(), View::Hung | View::Pause => (9.45, 3.4, 1.05), View::Remind => m.remind_size(), View::Qr => (6.2, 6.2, 1.2), _ => (9.4, 4.95, 1.2), // the tools have their own sizes
         }
@@ -127,26 +137,6 @@ pub fn glyph(p: &Pen, k: Act, x: f32, y: f32, s: f32, playing: bool, c: C) {
         _ => p.path(&[(x - s * 0.42, y - s * 0.62), (x + s * 0.62, y), (x - s * 0.42, y + s * 0.62)], true, None, c),
     }
 }
-/// our own filled signs, where the symbol font of Windows has only thin ones
-pub const EYE: u32 = 1; pub const FLAME: u32 = 2; pub const PAGES: u32 = 3; pub const SUN: u32 = 4; pub const DISC: u32 = 5; pub const PADLOCK: u32 = 6; pub const SQUARES: u32 = 7; pub const FOLDER: u32 = 8; pub const BOARD: u32 = 9;
-/// a sign of the symbol font, or one of ours. `bg`: what shows through its holes
-pub fn sign(p: &Pen, k: u32, x: f32, y: f32, s: f32, c: C, bg: C) {
-    // cubic curves, three points for each
-    let shape = |v: &[(f32, f32)], c: C| { let mut o = vec![v[0]]; for i in (0..v.len() - 1).step_by(3) { for n in 1..=10 { let t = n as f32 / 10.0; let m = 1.0 - t; let f = |g: fn(&(f32, f32)) -> f32| m * m * m * g(&v[i]) + 3.0 * m * m * t * g(&v[i + 1]) + 3.0 * m * t * t * g(&v[i + 2]) + t * t * t * g(&v[i + 3]); o.push((f(|q| q.0), f(|q| q.1))); } } p.path(&o.iter().map(|q| (x + q.0 * s, y + q.1 * s)).collect::<Vec<_>>(), true, None, c); };
-    let flat = |v: &[(f32, f32)]| { let v: Vec<_> = v.iter().map(|q| (x + q.0 * s, y + q.1 * s)).collect(); p.path(&v, true, None, c); p.path(&v, true, Some(0.09 * s), c); };
-    match k {
-        EYE => { shape(&[(-0.56, 0.0), (-0.36, -0.28), (-0.18, -0.38), (0.0, -0.38), (0.18, -0.38), (0.36, -0.28), (0.56, 0.0), (0.36, 0.28), (0.18, 0.38), (0.0, 0.38), (-0.18, 0.38), (-0.36, 0.28), (-0.56, 0.0)], c); p.dot(x, y, 0.24 * s, bg); p.dot(x, y, 0.14 * s, c); }
-        FLAME => { shape(&[(0.02, -0.54), (0.06, -0.32), (0.38, -0.18), (0.39, 0.12), (0.4, 0.38), (0.22, 0.52), (0.0, 0.52), (-0.22, 0.52), (-0.39, 0.38), (-0.38, 0.13), (-0.375, -0.02), (-0.28, -0.12), (-0.22, -0.2), (-0.21, -0.1), (-0.17, -0.04), (-0.1, -0.02), (-0.13, -0.2), (-0.09, -0.4), (0.02, -0.54)], c); shape(&[(0.0, 0.06), (0.04, 0.16), (0.16, 0.2), (0.16, 0.31), (0.16, 0.42), (0.08, 0.45), (0.0, 0.45), (-0.08, 0.45), (-0.16, 0.41), (-0.16, 0.31), (-0.16, 0.22), (-0.05, 0.18), (0.0, 0.06)], bg); }
-        PAGES => { flat(&[(-0.08, -0.48), (0.19, -0.48), (0.4, -0.27), (0.4, 0.2), (0.32, 0.2), (0.32, -0.14), (0.08, -0.37), (-0.08, -0.37)]); flat(&[(-0.4, -0.24), (-0.05, -0.24), (0.15, -0.04), (0.15, 0.48), (-0.4, 0.48)]); }
-        SUN => { p.dot(x, y, 0.24 * s, c); for i in 0..8 { let (b, a) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos(); p.line((x + 0.38 * s * a, y + 0.38 * s * b), (x + 0.5 * s * a, y + 0.5 * s * b), 0.11 * s, c); } }
-        DISC => { p.ring(x, y, 0.46 * s, 0.1 * s, c); p.dot(x, y, 0.29 * s, c); }
-        PADLOCK => { p.arc(x, y - 0.18 * s, 0.22 * s, 0.75, 0.5, 0.11 * s, c); for d in [-0.22, 0.22] { p.line((x + d * s, y - 0.18 * s), (x + d * s, y), 0.11 * s, c); } p.rr(r(x - 0.38 * s, y - 0.06 * s, 0.76 * s, 0.56 * s), 0.13 * s, c); }
-        SQUARES => for (a, b) in [(-1.0, -1.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 0.0)] { p.rr(r(x + (a * 0.46 + if a < 0.0 { 0.0 } else { 0.06 }) * s, y + (b * 0.46 + if b < 0.0 { 0.0 } else { 0.06 }) * s, 0.4 * s, 0.4 * s), 0.11 * s, c); },
-        FOLDER => { p.rr(r(x - 0.52 * s, y - 0.4 * s, 0.46 * s, 0.4 * s), 0.1 * s, c); p.rr(r(x - 0.52 * s, y - 0.29 * s, 1.04 * s, 0.7 * s), 0.12 * s, c); p.rr(r(x - 0.42 * s, y - 0.15 * s, 0.84 * s, 0.06 * s), 0.03 * s, bg); }
-        BOARD => { p.rr(r(x - 0.38 * s, y - 0.4 * s, 0.76 * s, 0.92 * s), 0.14 * s, c); p.rr(r(x - 0.25 * s, y - 0.54 * s, 0.5 * s, 0.3 * s), 0.12 * s, bg); p.rr(r(x - 0.19 * s, y - 0.5 * s, 0.38 * s, 0.2 * s), 0.08 * s, c); for (i, w) in [0.44, 0.44, 0.28].into_iter().enumerate() { p.rr(r(x - 0.22 * s, y + (-0.08 + 0.17 * i as f32) * s, w * s, 0.07 * s), 0.035 * s, bg); } }
-        _ => p.icon(k, x, y, s, c),
-    }
-}
 /// the bars of the waveform: steady when paused
 pub fn wave(p: &Pen, x: f32, y: f32, u: f32, n: usize, m: &Model, big: bool) {
     let on = m.media.as_ref().map_or(false, |k| k.playing); let (w, gap) = (u * 0.055, u * 0.075);
@@ -161,61 +151,112 @@ pub fn mascot(p: &Pen, x: f32, y: f32, s: f32, c: C) {
     crate::balls::monster(p, x + s / 2.0, y + 0.52 * s, s, c, 0.0);
 }
 pub const CLAY: C = C::rgb(0xD97757);
+/// how tall a button and a set of choices is, and how large its words are: 28 pt and 11.6 pt on a 1080p screen at 125 %
+pub const TALL: f32 = 1.0;
+pub const TEXT: f32 = 0.42;
+fn smooth(a: f32, b: f32, t: f32) -> f32 { let t = ((t - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+/// what stands on a button
+#[derive(Clone, PartialEq)]
+pub struct Face { pub sign: u32, pub word: String, /// of a sign that stands alone, in P; 0 = as the button has room
+    pub size: f32, pub fg: C, /// a control of the tools page: sign and word together in the middle, and below the word how it stands now
+    pub sub: Option<&'static str> }
+/// what every button showed last, so it can change softly: action, face, colour, the ones before, since when, and when it was drawn last
+type Turned = (Act, Face, C, Option<(Face, C, R)>, f64, f64, R);
+thread_local! { static TURNED: std::cell::RefCell<Vec<Turned>> = const { std::cell::RefCell::new(vec![]) }; static BUSY: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) }; }
+/// buttons change or signs move until then
+pub fn busy() -> f64 { BUSY.get() }
+const TURN: f64 = 0.38;
+/// how far a button is on its way to `f` (0 to 1), and what it showed before
+fn turned(act: Act, f: &Face, bg: C, now: f64, q: R) -> (f32, Option<(Face, C, R)>) { TURNED.with(|v| {
+    let v = &mut *v.borrow_mut(); v.retain(|x| now - x.5 < 1.5 && now >= x.5); let Some(x) = v.iter_mut().find(|x| x.0 == act) else { v.push((act, f.clone(), bg, None, now - 9.0, now, q)); return (1.0, None) };
+    // the clock did not move: a picture for a test, or the same frame
+    if (x.1 != *f || x.2 != bg) && now > x.5 { x.3 = Some((x.1.clone(), x.2, x.6)); x.4 = now; BUSY.set(BUSY.get().max(now + TURN)); } x.1 = f.clone(); x.2 = bg; x.5 = now; x.6 = q; let t = ((now - x.4) / TURN).clamp(0.0, 1.0) as f32; if t >= 1.0 { x.3 = None; } (t, x.3.clone())
+}) }
+/// a button that changes swells a little and lands: 1 in the middle of the change. On the iPhone "December" becomes "2026" like this
+fn hop(t: f32) -> f32 { if t >= 1.0 { 0.0 } else { (std::f32::consts::PI * t.max(0.0).sqrt()).sin().max(0.0) } }
+/// the old goes into a blur, the new comes out of it. `draw` gets the pen, whether it is the new one, and how much of it is there
+fn swap(p: &Pen, t: f32, u: f32, draw: impl Fn(&Pen, bool, f32)) { let k = smooth(0.0, 0.45, t); if k < 1.0 { p.blurred(0.22 * u * k, |p| draw(p, false, 1.0 - k)); } let k = smooth(0.35, 1.0, t); if k > 0.0 { p.blurred(0.22 * u * (1.0 - k), |p| draw(p, true, k)); } }
+/// a sign that does a little of what it stands for when the mouse comes to it (`t` seconds ago), once
+pub fn lively(p: &Pen, code: u32, x: f32, y: f32, d: f32, c: C, t: f64) {
+    use crate::anim::{atf, E::*}; use crate::signs::*; if t >= LIVELY { return p.sign_or_icon(code, x, y, d, c); } let ms = t * 1000.0; let s = d / 256.0; let there = atf(ms, &[(0.0, 0.0, Lin), (170.0, 1.0, Out), (560.0, 0.0, Pop)]);
+    match code {
+        // the lid of the bin
+        0xE74D => { p.sign(BIN1, x, y, d, c); let hinge = (x - 84.0 * s, y - 60.0 * s); p.turned(-26.0 * there, 1.0, 1.0, hinge.0, hinge.1, || p.sign(BIN2, x, y - 6.0 * s * there, d, c)); }
+        0xE72D => for (n, from) in [(SHARE1, 0.0), (SHARE2, 60.0), (SHARE3, 130.0)] { let k = atf(ms, &[(from, 0.0, Lin), (from + 380.0, 1.0, Pop)]); let k = if n == SHARE1 { 1.0 } else { k }; p.sign(n, x, y, d * (0.6 + 0.4 * k), c.a(k.clamp(0.0, 1.0))); },
+        // a bell swings, a sun and a gear turn, a tick and an arrow go their way
+        0xEA8F | 0xE7ED => p.turned(15.0 * (ms / 85.0).sin() as f32 * (1.0 - ms as f32 / 600.0).max(0.0), 1.0, 1.0, x, y - 90.0 * s, || p.sign(code, x, y, d, c)),
+        0xE706 | 0xE713 | 0xE777 | 0xE8EE | 0xE8ED => p.turned(atf(ms, &[(0.0, 0.0, Lin), (560.0, if code == 0xE713 || code == 0xE706 { 45.0 } else { 360.0 }, Out)]), 1.0, 1.0, x, y, || p.sign(code, x, y, d, c)),
+        0xE8A7 | 0xE740 => p.sign(code, x + 16.0 * s * there, y - 16.0 * s * there, d, c), 0xE74A => p.sign(code, x, y - 20.0 * s * there, d, c), 0xE896 => p.sign(code, x, y + 14.0 * s * there, d, c), 0xE76C => p.sign(code, x + 20.0 * s * there, y, d, c), 0xE76B => p.sign(code, x - 20.0 * s * there, y, d, c),
+        0xE711 | 0xE710 => p.turned(90.0 * atf(ms, &[(0.0, 0.0, Lin), (380.0, 1.0, Pop)]), 1.0, 1.0, x, y, || p.sign_or_icon(code, x, y, d, c)),
+        _ => p.scaled(1.0 + 0.13 * there, x, y, || p.sign_or_icon(code, x, y, d, c)),
+    }
+}
+/// seconds a sign moves
+pub const LIVELY: f64 = 0.6;
 /// the two colours of a button: an ordinary one, and one with a meaning
 /// the dark grey a control stands on, with an edge you hardly see
-pub fn bed(p: &Pen, q: R, rad: f32, a: f32) { p.rr(q, rad, BLACK.a(0.5)); p.rr(q, rad, WHITE.a(a)); p.rim(q, rad, 0.16); }
+pub fn bed(p: &Pen, q: R, rad: f32, a: f32) { p.rr(q, rad, BLACK.a(if crate::jelly::frosted() { 0.2 } else { 0.5 })); p.rr(q, rad, WHITE.a(a)); p.rim(q, rad, 0.16); }
+/// the sign on a control that is on: blue on white, as in the Control Center
+pub const ON: C = C::rgb(0x0071E3);
 pub const GREYS: (C, C) = (WHITE.a(0.12), C(0.92, 0.92, 0.94, 1.0));
 pub fn tinted(c: C) -> (C, C) { (c.a(0.28), c.mix(WHITE, 0.25)) }
 impl Ui<'_, '_> {
     pub(crate) fn hit(&mut self, q: R, act: Act) { self.hits.push(Hit { q, act }); }
     pub(crate) fn lit(&self, a: Act) -> f32 { if self.hover == Some(a) { 1.0 } else { 0.0 } }
-    pub(crate) fn t(&self, s: &str, x: f32, y: f32, w: f32, k: f32, wt: i32, al: Al, c: C) { let u = self.u; self.p.text(s, r(x, y - u, w, u * 2.0), Fam::Text, k * u, wt, al, c) }
-    /// the body of every button, made of the glass of drop.rs. Where the desktop shines through the page it bends that desktop, as the page does at its edge; on black there is nothing to bend, so it is dark glass.
-    /// Pressed, it bends its own words too. `under` draws the words
-    pub(crate) fn glass(&self, q: R, rad: f32, act: Act, bg: C, under: impl Fn(&Pen)) {
-        let (m, p) = (self.m, self.p); let (l, push) = (self.lit(act), m.push(q)); let flat = crate::drop::flat(); let see = self.page.filter(|(k, low)| !flat && *low < 0.98 && q.y + q.h > k.y + 0.45 * k.h).zip(m.behind.as_ref());
-        p.squeezed(q, m.jelly(q), || {
-            let fill = |p: &Pen| { let w = q.inset(-q.h); p.rr(w, 0.0, bg); if l > 0.0 { p.rr(w, 0.0, WHITE.a(0.07)); } };
-            let desk = |p: &Pen| if let Some(((k, low), b)) = see { let s = unsafe { b.GetSize() }; let w = q.inset(-q.h); p.rr(w, 0.0, BLACK); p.image(b, r(0.0, 0.0, s.width, s.height), 0.0, 1.0); p.grad_over(w, 0.0, k, &crate::material::shade(1.0, low, true)); p.rr(w, 0.0, BLACK.a(0.22)); } else { p.rr(q.inset(-q.h), 0.0, BLACK.a(0.5)); };
-            if see.is_none() && (push <= 0.02 || flat) { p.rr(q, rad, BLACK.a(0.5)); p.rr(q, rad, bg); if l > 0.0 { p.rr(q, rad, WHITE.a(0.07)); } under(p); }
-            else { p.layer(q, rad, 1.0, || { if see.is_some() { p.bent(q, rad, 1.0, 0.1, desk); } else { desk(p); } fill(p); if push > 0.02 { p.bent(q, rad, push, 0.16, |p| under(p)); } else { under(p); } }); }
-            p.rim(q, rad, 0.17 + 0.16 * push);
-        });
+    /// words in one line. Grey ones let the glass shine through, so they stay readable on it
+    pub(crate) fn t(&self, s: &str, x: f32, y: f32, w: f32, k: f32, wt: i32, al: Al, c: C) { let u = self.u; let c = if crate::jelly::frosted() && c.3 == 1.0 && c.0 < 0.75 && (c.0 - c.2).abs() < 0.03 && c.0 > 0.5 { WHITE.a(0.76) } else { c }; self.p.text(s, r(x, y - u, w, u * 2.0), Fam::Text, k * u, wt, al, c) }
+    /// every button of a page: glass (jelly.rs) with a sign, a word or both on it. Where the desktop shines through the page it bends that desktop, as the page does at its edge; on black there is nothing to bend, so it is dark glass.
+    /// When its words or its colour change, the old ones blur into the new ones
+    pub(crate) fn glass(&mut self, q: R, act: Act, bg: C, f: Face) {
+        let (m, p, u) = (self.m, self.p, self.u); let frost = crate::jelly::frosted(); let see = self.page.filter(|(k, low)| !crate::drop::flat() && *low < 0.98 && (frost || q.y + q.h > k.y + (1.0 - 0.3 * k.w / k.h).max(0.15) * k.h)).zip(m.behind.as_ref());
+        let desk = |p: &Pen, w: R| if let Some(((k, low), b)) = see { let s = unsafe { b.GetSize() }; p.rr(w, 0.0, BLACK); let show = |p: &Pen| p.image(b, r(0.0, 0.0, s.width, s.height), 0.0, 1.0); if frost { p.clip(w, || p.frosted_glass(0.3 * u, 1.1, show)); } else { show(p); } p.grad_over(w, 0.0, k, &crate::material::shade(k, 1.0, low, true)); if !frost { p.rr(w, 0.0, BLACK.a(0.22)); } };
+        let (t, old) = turned(act, &f, bg, m.now, q);
+        // another word needs another width: the button grows into it, and swells a little on the way
+        let q = match &old { Some((_, _, o)) if !f.word.is_empty() && (o.y - q.y).abs() < 1.0 => { let k = smooth(0.0, 0.8, t); r(o.x + (q.x - o.x) * k, q.y, o.w + (q.w - o.w) * k, q.h) } _ => q }; let fat = 0.05 * q.h * if old.is_some() { hop(t) } else { 0.0 }; let q = q.inset(-fat); let mixed = old.as_ref().map_or(bg, |o| o.1.mix(bg, t)); crate::jelly::body(p, m, crate::jelly::Body { q, rad: q.h / 2.0, bg: mixed }, self.lit(act), see.is_some().then_some(&desk as &dyn Fn(&Pen, R)));
+        let (bend, dim) = crate::jelly::face(m, q); let hover = if self.hover == Some(act) { m.now - m.hover_at } else { 9.0 };
+        p.squeezed(q, bend, || match old { Some((o, ..)) if t < 1.0 => p.scaled(1.0 + 2.0 * fat / q.h, q.cx(), q.cy(), || swap(p, t, u, |p, new, a| self.words(p, q, if new { &f } else { &o }, a * dim, 9.0))), _ => self.words(p, q, &f, dim, hover) });
+        self.hit(q.inset(-0.1 * u), act);
     }
-    /// one of our solid signs (icons/marks.py), `d` wide
-    pub(crate) fn mark(&self, n: &str, x: f32, y: f32, d: f32, a: f32) { if let Some(b) = self.m.x.icons.get(format!("m-{n}").as_str()) { self.p.image(b, r(x - d / 2.0, y - d / 2.0, d, d), 0.0, a); } }
-    /// a round glass button with one of them; `on`: the colour of what is switched on
-    pub(crate) fn knob(&mut self, x: f32, y: f32, rad: f32, act: Act, n: &str, on: Option<C>) { let q = r(x - rad, y - rad, rad * 2.0, rad * 2.0); self.glass(q, rad, act, on.unwrap_or(GREYS.0), |_| self.mark(n, x, y, rad * 1.12, 1.0)); self.hit(q, act); }
-    /// a round button in a page. It lights up under the mouse, and swells while it is held
-    pub(crate) fn button(&mut self, x: f32, y: f32, rad: f32, act: Act, icon: u32, bg: C, fg: C) { let q = r(x - rad, y - rad, rad * 2.0, rad * 2.0); let p = self.p; self.glass(q, rad, act, bg, |_| p.icon(icon, x, y, rad * 0.88, fg)); self.hit(q, act); }
-    /// the same as a capsule with a word, and a sign before it if `icon` is not 0
-    pub(crate) fn cap(&mut self, q: R, act: Act, icon: u32, s: &str, (bg, fg): (C, C)) {
-        let (u, p) = (self.u, self.p); let k = if q.h > 0.95 * u { 0.42 } else { 0.38 }; let i = if icon > 0 { 0.46 * u } else { 0.0 }; let w = self.w(s, k);
-        self.glass(q, q.h / 2.0, act, bg, |_| { let x = q.cx() - (w + i) / 2.0; if icon > 0 { p.icon(icon, x + 0.14 * u, q.cy(), 0.36 * u, fg); } self.t(s, x + i, q.cy(), w + 4.0, k, 600, Al::L, fg); }); self.hit(q, act);
+    fn words(&self, p: &Pen, q: R, f: &Face, a: f32, hover: f64) {
+        let u = self.u; let d = f.size * u; if f.word.is_empty() { return lively(p, f.sign, q.cx(), q.cy(), if f.size > 0.0 { d } else { 0.56 * q.h }, f.fg.a(a), hover); }
+        if let Some(sub) = f.sub {
+            let (d, gap, big, small) = (0.56 * u, 0.15 * u, 0.38, 0.33); let room = q.w - 0.9 * u - d - gap; let wide = self.w(&f.word, big).max(self.w(sub, small)).min(room); let x = q.cx() - (d + gap + wide) / 2.0; let at = x + d + gap; lively(p, f.sign, if room < u { q.cx() } else { x + d / 2.0 }, q.cy(), d, f.fg.a(a), hover); if room < u { return; }
+            let line = |s: &str, k: f32, wt: i32, y: f32, a: f32| { let k = (k * room / self.w(s, k).max(1.0)).min(k); p.text(s, r(at, q.cy() + y * u - u, room + 4.0, 2.0 * u), Fam::Text, k * u, wt, Al::L, f.fg.a(a)); };
+            line(&f.word, big, 600, if sub.is_empty() { 0.0 } else { -0.19 }, a); return line(sub, small, 500, 0.27, 0.74 * a);
+        }
+        let d = if f.sign > 0 { 0.52 * u } else { 0.0 }; let gap = if f.sign > 0 { 0.14 * u } else { 0.0 }; let k = ((q.w - d - gap - 0.4 * u) / self.w(&f.word, TEXT).max(1.0)).min(1.0) * TEXT; let w = self.w(&f.word, k); let x = q.cx() - (d + gap + w) / 2.0; if f.sign > 0 { lively(p, f.sign, x + d / 2.0, q.cy(), d, f.fg.a(a), hover); } p.text(&f.word, r(x + d + gap, q.cy() - u, w + 4.0, 2.0 * u), Fam::Text, k * u, 600, Al::L, f.fg.a(a));
     }
+    /// one of our solid signs (icons/signs.py), `d` wide
+    pub(crate) fn mark(&self, code: u32, x: f32, y: f32, d: f32, a: f32) { self.p.sign(code, x, y, d, WHITE.a(a)); }
+    /// a round glass button; `on`: the colour of what is switched on
+    pub(crate) fn knob(&mut self, x: f32, y: f32, rad: f32, act: Act, sign: u32, on: Option<C>) { self.button(x, y, rad, act, sign, on.unwrap_or(GREYS.0), WHITE); }
+    pub(crate) fn button(&mut self, x: f32, y: f32, rad: f32, act: Act, sign: u32, bg: C, fg: C) { self.glass(r(x - rad, y - rad, rad * 2.0, rad * 2.0), act, bg, Face { sign, word: String::new(), size: 0.0, fg, sub: None }); }
+    /// the same as a capsule with a word, and a sign before it if `sign` is not 0
+    pub(crate) fn cap(&mut self, q: R, act: Act, sign: u32, s: &str, (bg, fg): (C, C)) { self.glass(q, act, bg, Face { sign, word: s.into(), size: 0.0, fg, sub: None }); }
     /// how wide it has to be
-    pub(crate) fn cap_w(&self, icon: u32, s: &str) -> f32 { self.w(s, 0.38) + if icon > 0 { 1.26 } else { 0.8 } * self.u }
+    pub(crate) fn cap_w(&self, sign: u32, s: &str) -> f32 { self.w(s, TEXT) + if sign > 0 { 1.56 } else { 0.9 } * self.u }
     /// a set of choices on one track, at most `room` wide. A drop of clear glass slides to the chosen one, bends the words it passes, and settles
     pub(crate) fn segment(&mut self, seg: Seg, x: f32, cy: f32, room: f32, items: &[&str], tint: Option<C>) -> f32 {
-        let (u, p) = (self.u, self.p); let (n, h, gap) = (items.len(), 0.8 * u, 0.05 * u); let ws: Vec<f32> = items.iter().map(|s| self.w(s, 0.38)).collect(); let all: f32 = ws.iter().sum(); let pad = ((room - all) / (2 * n) as f32).min(0.4 * u);
+        let (u, p) = (self.u, self.p); let (n, h, gap) = (items.len(), TALL * u, 0.05 * u); let k = &self.m.x.segs[seg as usize]; let (x, cy) = (x + k.dx.x as f32 * h, cy + k.dy.x as f32 * h); let code = |s: &str| s.strip_prefix('\u{1}').and_then(|s| s.chars().next()).map(|c| c as u32); let ws: Vec<f32> = items.iter().map(|s| if code(s).is_some() { 0.6 * u } else { self.w(s, TEXT) }).collect(); let all: f32 = ws.iter().sum(); let pad = ((room - all) / (2 * n) as f32).min(0.4 * u);
         let q = r(x, cy - h / 2.0, all + 2.0 * n as f32 * pad, h); let mut at = x; let cells: Vec<R> = ws.iter().map(|w| { let c = r(at, q.y, w + 2.0 * pad, h); at += c.w; c }).collect();
         let k = &self.m.x.segs[seg as usize]; let l = k.lift.x as f32; let t = k.pos.x as f32; let i = (t.floor().max(0.0) as usize).min(n - 2); let f = t - i as f32; let (a, b) = (cells[i], cells[i + 1]); let here = a.cx() + (b.cx() - a.cx()) * f;
         // the drop grows by as much on a wide word as on a narrow one
         let s = k.shape(here, cy, 0.5 * u, h / 2.0 - gap, 1.0); let w = a.w + (b.w - a.w) * f - 2.0 * gap + s.w - u + 0.12 * u * l; let more = 0.1 * u * l; let s = r(s.cx() - w / 2.0, s.y - more, w, s.h + 2.0 * more); let on = tint.unwrap_or(C::rgb(0x409CFF));
         // as on the iPhone: a black pill marks the choice. On its way it is clear, and only what lies inside it has the colour
         crate::drop::draw(p, s, l, BLACK.a(0.78), 1.0, |p, part| {
-            if part != crate::drop::Part::In { bed(p, q, h / 2.0, 0.115 + 0.05 * l.clamp(0.0, 1.0)); }
-            if part != crate::drop::Part::Back { for (c, s) in cells.iter().zip(items) { if l <= 0.02 && part == crate::drop::Part::Out && (c.cx() - here).abs() < 1.0 { continue; } p.text(s, r(c.x, cy - u, c.w, 2.0 * u), Fam::Text, 0.38 * u, 600, Al::M, if part == crate::drop::Part::In { on } else { C(0.92, 0.92, 0.94, 1.0) }); } }
+            if part != crate::drop::Part::In { let q = q.inset(-0.03 * h * l.clamp(0.0, 1.0)); bed(p, q, q.h / 2.0, 0.115 + 0.05 * l.clamp(0.0, 1.0)); }
+            if part != crate::drop::Part::Back { for (c, s) in cells.iter().zip(items) { if l <= 0.02 && part == crate::drop::Part::Out && (c.cx() - here).abs() < 1.0 { continue; } let ink = if part == crate::drop::Part::In { on } else { C(0.92, 0.92, 0.94, 1.0) }; p.scaled(if part == crate::drop::Part::In { 1.0 + 0.12 * l.clamp(0.0, 1.0) } else { 1.0 }, c.cx(), cy, || match code(s) { Some(k) => p.sign(k, c.cx(), cy, 0.6 * u, ink), None => p.text(s, r(c.x, cy - u, c.w, 2.0 * u), Fam::Text, TEXT * u, 600, Al::M, ink) }) } }
         });
         for (i, c) in cells.into_iter().enumerate() { self.hit(c, Act::Pick(seg, i)); } q.w
     }
     /// a button that floats over a page: what lies under it is only a soft Gaussian blur, so its words stay easy to read. `under` draws that page
     pub(crate) fn frosted(&mut self, q: R, act: Act, icon: u32, s: &str, under: impl Fn(&Pen)) {
         let (u, p) = (self.u, self.p); let l = self.lit(act); under(p);
-        p.squeezed(q, self.m.jelly(q), || { p.layer(q, q.h / 2.0, 1.0, || { p.rr(q, 0.0, C::rgb(0x1C1C1E)); p.blurred(0.42 * u, |p| under(p)); p.rr(q, 0.0, C::rgb(0x2C2C2E).a(0.55)); if l > 0.0 { p.rr(q, 0.0, WHITE.a(0.07)); } }); p.rim(q, q.h / 2.0, 0.16); let w = self.w(s, 0.38); let x = q.cx() - (w + 0.5 * u) / 2.0; sign(p, icon, x + 0.16 * u, q.cy(), 0.4 * u, WHITE, BLACK); self.t(s, x + 0.5 * u, q.cy(), w + 4.0, 0.38, 600, Al::L, WHITE); }); self.hit(q, act);
+        p.squeezed(q, self.m.jelly(q), || { p.layer(q, q.h / 2.0, 1.0, || { p.rr(q, 0.0, C::rgb(0x1C1C1E)); p.blurred(0.42 * u, |p| under(p)); p.rr(q, 0.0, C::rgb(0x2C2C2E).a(0.55)); if l > 0.0 { p.rr(q, 0.0, WHITE.a(0.07)); } }); p.rim(q, q.h / 2.0, 0.16); let w = self.w(s, 0.38); let x = q.cx() - (w + 0.5 * u) / 2.0; p.icon(icon, x + 0.16 * u, q.cy(), 0.4 * u, WHITE); self.t(s, x + 0.5 * u, q.cy(), w + 4.0, 0.38, 600, Al::L, WHITE); }); self.hit(q, act);
     }
     /// `q` is the full size of the view; the island clips it while it moves
     pub fn draw(&mut self, v: View, q: R) {
+        crate::jelly::page(v.light() && (self.m.behind.is_some() || self.m.clear > 0.0));
         let (u, m, p) = (self.u, self.m, self.p); let cy = q.cy();
         match v {
             View::Idle => {
@@ -237,7 +278,7 @@ impl Ui<'_, '_> {
             View::Lyrics => self.lyrics(q), View::Agents => self.agents(q), View::Tray => self.tray(q), View::Clips => self.clips(q), View::Grid => self.tiles_page(q), View::Buds => self.ears_page(q), View::CallCard => self.call(q),
             View::Calendar => { let c = q.inset(EDGE * u); let w = 6.0 * u; self.day(r(c.x, c.y, w, c.h), 5); let x = c.x + w + 0.9 * u; self.month(r(x, c.y, c.x + c.w - x, c.h)); }
             View::Lock => self.scan(q), View::Enroll => self.enroll(q), View::Keys => self.keys(q),
-            View::Need => self.need(q), View::Due => self.due_page(q), View::Hung => self.hung_page(q), View::Remind => self.remind_page(q), View::Qr => self.qr_page(q), View::Pause => self.pause_page(q), v => self.tool(v, q),
+            View::Duo => self.duo(q), View::DuoX => self.duo_page(q), View::Need => self.need(q), View::Due => self.due_page(q), View::Hung => self.hung_page(q), View::Remind => self.remind_page(q), View::Qr => self.qr_page(q), View::Pause => self.pause_page(q), v => self.tool(v, q),
         }
     }
     /// cover with the flip of a song change: squeeze away, open blurred, sharpen
@@ -279,27 +320,18 @@ impl Ui<'_, '_> {
         self.hit(q, Act::Tab(View::Player));
     }
     fn agents(&mut self, q: R) {
-        let (u, m, p) = (self.u, self.m, self.p); let e = EDGE * u; let x = q.x + e; let y0 = q.y + e + 0.34 * u;
-        p.icon(0xE9D5, x + (0.22 + CORNER) * u, y0, 0.42 * u, GREY); self.t(&m.agent().map_or(tr("Progress").into(), |a| a.facts(m)), x + (0.62 + CORNER) * u, y0, 8.6 * u, 0.4, 500, Al::L, GREY);
-        self.button(q.x + q.w - e - 1.19 * u, y0, 0.34 * u, Act::OpenAgent, 0xE8A7, C::rgb(0x12381F), GREEN); self.button(q.x + q.w - e - 0.34 * u, y0, 0.34 * u, Act::Close, 0xE711, C::rgb(0x2C2C2E), GREY);
+        let (u, m, p) = (self.u, self.m, self.p); let e = EDGE * u; let x = q.x + e; let y0 = q.y + e + 0.5 * TALL * u;
+        p.icon(0xE9D5, x + (0.22 + CORNER) * u, y0, 0.42 * u, GREY); self.t(&m.agent().map_or(tr("Progress").into(), |a| a.facts(m)), x + (0.62 + CORNER) * u, y0, q.w - 4.2 * u, 0.4, 500, Al::L, GREY);
+        self.button(q.x + q.w - e - 1.7 * u, y0, 0.5 * TALL * u, Act::OpenAgent, 0xE8A7, C::rgb(0x12381F), GREEN); self.button(q.x + q.w - e - 0.5 * u, y0, 0.5 * TALL * u, Act::Close, 0xE711, GREYS.0, WHITE);
         let Some(a) = m.agent() else { self.t(tr("No agent is working"), q.x, q.cy(), q.w, 0.45, 500, Al::M, GREY); return };
         let y = q.y + 1.95 * u; mascot(p, x, y - 0.42 * u, 0.8 * u, CLAY); self.t(&a.name, x + 1.1 * u, y, 4.0 * u, 0.55, 700, Al::L, WHITE);
         let nx = x + 1.3 * u + p.g.text_w(&a.name, Fam::Text, 0.55 * u, 700); let (s, c) = match a.work { Work::Working => (tr("Working on your task"), CLAY), Work::Approval => (tr("Needs your approval"), ORANGE), Work::Input => (tr("Waiting for your answer"), ORANGE), Work::Done => (tr("Finished"), GREEN) };
         p.dot(nx + 0.1 * u, y, 0.1 * u, c); self.t(s, nx + 0.36 * u, y, q.x + q.w - nx - 0.6 * u, 0.42, 600, Al::L, c);
-        let card = a.file.is_some(); let w = if card { 6.0 * u } else { q.w - 2.2 * u }; let n = a.steps.len().saturating_sub(3);
+        let w = q.w - 2.0 * e - 0.66 * u; let n = a.steps.len().saturating_sub(3);
         for (i, (s, done)) in a.steps[n..].iter().enumerate() {
             let y = q.y + (2.86 + 0.74 * i as f32) * u; let k = x + 0.25 * u;
             if *done { p.path(&[(k - 0.16 * u, y), (k - 0.04 * u, y + 0.13 * u), (k + 0.18 * u, y - 0.15 * u)], false, Some(0.075 * u), CLAY) } else { p.path(&[(k - 0.12 * u, y - 0.16 * u), (k + 0.18 * u, y), (k - 0.12 * u, y + 0.16 * u)], true, None, CLAY) }
             self.t(&lang::step(s), x + 0.66 * u, y, w, 0.42, 500, Al::L, WHITE);
-        }
-        if let Some((f, add, del)) = &a.file {
-            let c = r(q.x + q.w - e - 5.4 * u, q.y + q.h - e - 2.05 * u, 5.4 * u, 2.05 * u); crate::material::paint(p, c, 0.5 * u, crate::material::Kind::Chip, 1.0);
-            p.icon(0xE8A5, c.x + 0.6 * u, c.y + 0.62 * u, 0.42 * u, CLAY); let tw = |s: String| p.g.text_w(&s, Fam::Text, 0.38 * u, 700); let dw = tw(format!("−{del}")) + tw(format!("+{add}")) + 0.5 * u; self.t(f, c.x + 1.0 * u, c.y + 0.62 * u, c.w - 1.2 * u - dw, 0.4, 700, Al::L, CLAY);
-            self.t(&format!("−{del}"), c.x, c.y + 0.62 * u, c.w - 0.4 * u, 0.38, 700, Al::R, C::rgb(0xE5644E)); let d = p.g.text_w(&format!("−{del}"), Fam::Text, 0.38 * u, 700); self.t(&format!("+{add}"), c.x, c.y + 0.62 * u, c.w - 0.62 * u - d, 0.38, 700, Al::R, GREEN);
-            self.t(if a.saving { tr("Saving…") } else { tr("Saved") }, c.x + 0.4 * u, c.y + 1.2 * u, c.w, 0.37, 500, Al::L, GREY);
-            bars::draw(p, Style::Thin, r(c.x + 0.4 * u, c.y + 1.6 * u, c.w - 0.8 * u, 0.085 * u), if a.saving { None } else { Some(1.0) }, CLAY, m.now);
-        } else if !a.usage.is_empty() {
-            for (i, (l, left)) in a.usage.iter().take(2).enumerate() { let y = q.y + q.h - e - (0.12 + 0.6 * i as f32) * u; self.t(l, x, y, 3.6 * u, 0.37, 500, Al::L, GREY); bars::draw(p, Style::Thin, r(x + 3.7 * u, y - 0.05 * u, 5.4 * u, 0.1 * u), Some(left / 100.0), CLAY, m.now); self.t(&if lang::zh() { format!("剩余 {left:.0}%") } else { format!("{left:.0}% left") }, q.x, y, q.w - e, 0.37, 500, Al::R, GREY); }
         }
     }
     /// one row: who, and what can be done. Everything round lies on the circle of the card's own ends
@@ -318,7 +350,7 @@ impl Ui<'_, '_> {
         // the date: at the right on the home page, behind its two buttons, and at the left on the calendar page
         let (a, b, w) = (lang::day((day + 3).rem_euclid(7) as usize).to_uppercase(), civil(day).2.to_string(), if lang::zh() { format!("{wk}周") } else { format!("W{wk}") }); let tw = |s: &str, k: f32| p.g.text_w(s, Fam::Text, k * u, 700); let (wa, wb, ww) = (tw(&a, 0.42), tw(&b, 0.42), tw(&w, 0.37)); let g = 0.16 * u; let x = if small { q.x + q.w - wa - wb - ww - 2.0 * g - CORNER * u } else { q.x + CORNER * u };
         self.t(&a, x, y, wa + 4.0, 0.42, 700, Al::L, RED); self.t(&b, x + wa + g, y, wb + 4.0, 0.42, 700, Al::L, WHITE); self.t(&w, x + wa + wb + 2.0 * g, y, ww + 4.0, 0.37, 700, Al::L, RED.a(0.6));
-        if small { self.button(x - 0.55 * u, y, 0.3 * u, Act::Tab(View::Calendar), 0xE740, WHITE.a(0.16), WHITE); self.button(x - 1.3 * u, y, 0.3 * u, Act::NewEvent, 0xE710, WHITE.a(0.16), WHITE); }
+        if small { self.button(x - 0.65 * u, y, 0.4 * u, Act::Tab(View::Calendar), 0xE740, WHITE.a(0.16), WHITE); self.button(x - 1.6 * u, y, 0.4 * u, Act::NewEvent, 0xE710, WHITE.a(0.16), WHITE); }
         let evs = m.agenda(rows, !small); let hues = [C::rgb(0x7D6BE8), C::rgb(0x3E8EF7), C::rgb(0xE8A33D), C::rgb(0x4CC38A)];
         let gap = 0.14 * u; let top = q.y + 0.86 * u; let n = evs.len().max(1) as f32; let all = q.y + q.h - top; let h = ((all - gap * (n - 1.0)) / n).min(1.38 * u); let y0 = top + (all - h * n - gap * (n - 1.0)) / 2.0; // a few events stand in the middle
         for (i, e) in evs.iter().enumerate() {
@@ -333,8 +365,8 @@ impl Ui<'_, '_> {
     }
     fn month(&mut self, q: R) {
         let (u, m, p) = (self.u, self.m, self.p); let c = m.clock; let n = c.mo as i32 - 1 + m.month; let (yr, mo) = (c.y + n.div_euclid(12), n.rem_euclid(12) as u32 + 1); let name = lang::month(mo).to_uppercase(); let name = if yr == c.y { name } else { if lang::zh() { format!("{yr}年{name}") } else { format!("{name} {yr}") } };
-        let end = q.x + q.w - CORNER * u; self.t(&name, q.x, q.y + 0.3 * u, end - q.x, 0.42, 700, Al::R, RED); let x = end - p.g.text_w(&name, Fam::Text, 0.42 * u, 700) - 0.55 * u;
-        for (x, by, ic, can) in [(x, 1, 0xE76C, m.month < 11), (x - 0.75 * u, -1, 0xE76B, m.month > -1)] { if can { self.button(x, q.y + 0.3 * u, 0.3 * u, Act::Month(by), ic, WHITE.a(0.16), WHITE); } }
+        let end = q.x + q.w - CORNER * u; self.t(&name, q.x, q.y + 0.4 * u, end - q.x, 0.42, 700, Al::R, RED); let x = end - p.g.text_w(&name, Fam::Text, 0.42 * u, 700) - 0.7 * u;
+        for (x, by, ic, can) in [(x, 1, 0xE76C, m.month < 11), (x - 1.0 * u, -1, 0xE76B, m.month > -1)] { if can { self.button(x, q.y + 0.4 * u, 0.4 * u, Act::Month(by), ic, WHITE.a(0.16), WHITE); } }
         let cw = (q.w - 0.66 * u) / 6.0; let q0 = q; let q = r(q.x + 0.33 * u - cw / 2.0, q.y, q.w, q.h);
         for i in 0..7 { self.t(lang::day1(i), q.x + i as f32 * cw, q.y + 1.15 * u, cw, 0.37, 600, Al::M, if i > 4 { GREY } else { WHITE }); }
         let first = days(yr, mo, 1); let now = m.today(); let off = (first + 3).rem_euclid(7); let next = if mo == 12 { days(yr + 1, 1, 1) } else { days(yr, mo + 1, 1) };
@@ -350,18 +382,18 @@ impl Ui<'_, '_> {
     /// what you copied, the pinned ones first; a press copies it again. Every card is built the same: what it is, and below it the program it came from and when
     fn clips(&mut self, q: R) {
         let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u);
-        if m.clips.is_empty() { p.stroke_rr(k, 0.6 * u, WHITE.a(0.16), 1.5); self.mark("clipboard", q.cx(), q.cy() - 0.45 * u, 1.1 * u, 0.9); self.t(tr("What you copy shows here"), q.x, q.cy() + 0.5 * u, q.w, 0.42, 500, Al::M, GREY); return }
+        if m.clips.is_empty() { p.stroke_rr(k, 0.6 * u, WHITE.a(0.16), 1.5); self.mark(0xE77F, q.cx(), q.cy() - 0.45 * u, 1.1 * u, 0.9); self.t(tr("What you copy shows here"), q.x, q.cy() + 0.5 * u, q.w, 0.42, 500, Al::M, GREY); return }
         // the filter in the middle, one button at the end
-        let names = ["All", "Colors", "Links", "Images", "Code"].map(tr); let cy = k.y + 0.4 * u; let cw = self.cap_w(0, tr("Clear")); let room = k.w - 2.0 * (cw + 0.2 * u);
-        let w = (names.iter().map(|s| self.w(s, 0.38)).sum::<f32>() + 0.8 * u * names.len() as f32).min(room); self.segment(Seg::Clips, q.cx() - w / 2.0, cy, room, &names, None); self.cap(r(k.x + k.w - cw, k.y, cw, 0.8 * u), Act::ClipClear, 0, tr("Clear"), GREYS);
-        let area = r(k.x, k.y + 1.05 * u, k.w, k.h - 1.05 * u); let v = crate::clip::shown(&m.clips, m.x.sort); if v.is_empty() { self.t(tr("Nothing of this kind yet"), area.x, area.cy(), area.w, 0.42, 500, Al::M, GREY); return }
+        let names = ["All", "Colors", "Links", "Images", "Code"].map(tr); let cy = k.y + 0.5 * TALL * u; let cw = self.cap_w(0, tr("Clear")); let room = k.w - 2.0 * (cw + 0.2 * u);
+        let w = (names.iter().map(|s| self.w(s, TEXT)).sum::<f32>() + 0.8 * u * names.len() as f32).min(room); self.segment(Seg::Clips, q.cx() - w / 2.0, cy, room, &names, None); self.cap(r(k.x + k.w - cw, k.y, cw, TALL * u), Act::ClipClear, 0, tr("Clear"), GREYS);
+        let area = r(k.x, k.y + 1.22 * u, k.w, k.h - 1.22 * u); let v = crate::clip::shown(&m.clips, m.x.sort); if v.is_empty() { self.t(tr("Nothing of this kind yet"), area.x, area.cy(), area.w, 0.42, 500, Al::M, GREY); return }
         // the strips at the side show that the cards go on
         let v2 = fan(v.len(), CARDS, m.x.roll.x as f32, area.x, area.w, u); let full = v2.iter().map(|c| c.2).fold(0.0, f32::max);
         p.clip(area, || for (n, x, w, f) in v2 { if w > 1.0 { self.clip_card(v[n], n, r(x, area.y, w, area.h), f, full); } });
     }
     /// `f`: 1 = a full card, 0 = a strip; `full`: the width its words are set in, so they do not wrap anew while it opens
     fn clip_card(&mut self, i: usize, n: usize, k: R, f: f32, full: f32) {
-        use crate::clip::*; let (u, m, p) = (self.u, self.m, self.p); let c = &m.clips[i]; let on = self.hover.and_then(clip_of) == Some(i); let (foot, pad, rad) = (0.8 * u * f, 0.24 * u, (0.45 * u).min(k.w / 2.0)); let seen = ((f - 0.6) / 0.4).clamp(0.0, 1.0); let b = r(k.x, k.y, k.w, k.h - foot); let fy = k.y + k.h - foot / 2.0;
+        use crate::clip::*; let (u, m, p) = (self.u, self.m, self.p); let c = &m.clips[i]; let on = self.hover.and_then(clip_of) == Some(i); let (foot, pad, rad) = (0.92 * u * f, 0.24 * u, (0.45 * u).min(k.w / 2.0)); let seen = ((f - 0.6) / 0.4).clamp(0.0, 1.0); let b = r(k.x, k.y, k.w, k.h - foot); let fy = k.y + k.h - foot / 2.0;
         // what you can do with it stands in the last line, and only on the card under the mouse. The buttons come before the card: the first one under the mouse gets the click
         let text = if let What::Text(s) = &c.what { s.as_str() } else { "" }; let link = crate::needs::link(text); let mut acts = vec![]; if on { if !text.is_empty() && (c.pin || pins(&m.clips) < PINS) { acts.push((Act::Pin(i), if c.pin { 0xE841 } else { 0xE718 })); } if let Some(l) = link { if l.len() <= 200 { acts.push((Act::ClipQr(i), 0xED14)); } acts.push((Act::ClipOpen(i), 0xE8A7)); } }
         p.squeezed(k, m.jelly(k), || {
@@ -381,23 +413,23 @@ impl Ui<'_, '_> {
             }
             // the last line: the program, and when. A pin takes the place of the time
             let d = 0.46 * u; let x = k.x + pad; let mut end = k.x + k.w - pad; let known = !c.name.is_empty(); match m.icons.get(&c.exe) { Some(Some(s)) if known => p.image(s, r(x, fy - d / 2.0, d, d), 0.0, 1.0), _ => p.icon(match c.sort() { Sort::Link => 0xE71B, Sort::Picture => 0xE8B9, Sort::Code => 0xE943, Sort::Color => 0xE790, Sort::Text => 0xE8C1 }, x + d / 2.0, fy, 0.36 * u, SOFT) }
-            if !acts.is_empty() { end -= acts.len() as f32 * 0.83 * u - pad + 0.1 * u; } else if c.pin { p.icon(0xE841, end - 0.15 * u, fy, 0.32 * u, ORANGE); end -= 0.42 * u; } else if c.at > 0 { let s = ago(m.local() - c.at); let w = self.w(&s, 0.37); self.t(&s, end - w - 2.0, fy, w + 2.0, 0.37, 500, Al::R, SOFT); end -= w + 0.12 * u; }
+            if !acts.is_empty() { end -= acts.len() as f32 * 0.92 * u - pad + 0.1 * u; } else if c.pin { p.icon(0xE841, end - 0.15 * u, fy, 0.32 * u, ORANGE); end -= 0.42 * u; } else if c.at > 0 { let s = ago(m.local() - c.at); let w = self.w(&s, 0.37); self.t(&s, end - w - 2.0, fy, w + 2.0, 0.37, 500, Al::R, SOFT); end -= w + 0.12 * u; }
             let x = x + d + 0.14 * u; if end - x > 0.9 * u { let s = if known { c.name.as_str() } else { tr(match c.sort() { Sort::Link => "Link", Sort::Picture => "Image", Sort::Code => "Code", Sort::Color => "Color", Sort::Text => "Text" }) }; self.t(s, x, fy, end - x, 0.37, 600, Al::L, WHITE); }
             }; if seen < 1.0 { p.layer(edge, rad, seen, words); } else { words(); } let k = edge;
             if on { p.stroke_rr(k.inset(0.03 * u), rad - 0.03 * u, WHITE.a(0.9), 0.05 * u); }
         });
         if f < 0.99 { return self.hit(k, Act::ClipRoll(n)); }
-        let mut x = k.x + k.w - 0.42 * u; for (a, ic) in acts { self.button(x, fy, 0.37 * u, a, ic, WHITE.a(0.2), if a == Act::Pin(i) && c.pin { ORANGE } else { WHITE }); x -= 0.83 * u; } self.hit(k, Act::Clip(i));
+        let mut x = k.x + k.w - 0.5 * u; for (a, ic) in acts { self.button(x, fy, 0.4 * u, a, ic, WHITE.a(0.2), if a == Act::Pin(i) && c.pin { ORANGE } else { WHITE }); x -= 0.92 * u; } self.hit(k, Act::Clip(i));
     }
     /// the shelf: what you dropped here, the newest first. A press chooses a card, two open it, and it can be dragged out
     fn tray(&mut self, q: R) {
         let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let zh = lang::zh();
-        if m.tray.is_empty() || m.drag { if m.drag { p.dashes(k, 0.6 * u, WHITE.a(0.5), 1.5, -14.0 * (m.now / 0.9).fract() as f32) } else { p.stroke_rr(k, 0.6 * u, WHITE.a(0.16), 1.5) } let s = crate::anim::atf(self.age * 1000.0, &[(120.0, 0.4, crate::anim::E::Lin), (560.0, 1.0, crate::anim::E::Spring)]); self.mark("tray", q.cx(), q.cy() - 0.4 * u, 1.1 * u * s, 0.9); self.t(tr("Drop files here"), q.x, q.cy() + 0.55 * u, q.w, 0.42, 500, Al::M, GREY); return }
+        if m.tray.is_empty() || m.drag { if m.drag { p.dashes(k, 0.6 * u, WHITE.a(0.5), 1.5, -14.0 * (m.now / 0.9).fract() as f32) } else { p.stroke_rr(k, 0.6 * u, WHITE.a(0.16), 1.5) } let s = crate::anim::atf(self.age * 1000.0, &[(120.0, 0.4, crate::anim::E::Lin), (560.0, 1.0, crate::anim::E::Spring)]); self.mark(crate::signs::TRAY, q.cx(), q.cy() - 0.4 * u, 1.1 * u * s, 0.9); self.t(tr("Drop files here"), q.x, q.cy() + 0.55 * u, q.w, 0.42, 500, Al::M, GREY); return }
         // what the buttons work on: the chosen ones, or all of them
-        let (n, all) = (m.x.picked.len(), m.tray.len()); let (d, y) = (0.42 * u, k.y + 0.42 * u); self.knob(k.x + d, y, d, Act::TrayAll, "check", (n == all).then_some(BLUE)); let mut x = k.x + 3.0 * d + 0.2 * u;
-        if crate::app::quick_share_exe().exists() { self.knob(x, y, d, Act::TrayShare, "share", None); x += 2.0 * d + 0.2 * u; } self.knob(k.x + k.w - d, y, d, Act::TrayClear, "bin", None); let _ = x;
+        let (n, all) = (m.x.picked.len(), m.tray.len()); let (d, y) = (0.5 * TALL * u, k.y + 0.5 * TALL * u); self.knob(k.x + d, y, d, Act::TrayAll, crate::signs::TICK, (n == all).then_some(BLUE)); let mut x = k.x + 3.0 * d + 0.2 * u;
+        if crate::app::quick_share_exe().exists() { self.knob(x, y, d, Act::TrayShare, 0xE72D, None); x += 2.0 * d + 0.2 * u; } self.knob(k.x + k.w - d, y, d, Act::TrayClear, 0xE74D, None); let _ = x;
         let s = match (n, zh) { (0, true) => format!("{all} 个文件"), (0, _) => format!("{all} {}", if all == 1 { "file" } else { "files" }), (_, true) => format!("已选 {n} / {all}"), _ => format!("{n} of {all} selected") }; self.t(&s, k.x, y, k.w, 0.4, 600, Al::M, WHITE);
-        let area = r(k.x, k.y + 1.05 * u, k.w, k.h - 1.05 * u); let v = fan(all, FILES, m.x.shelf.x as f32, area.x, area.w, u); let full = v.iter().map(|c| c.2).fold(0.0, f32::max);
+        let area = r(k.x, k.y + 1.22 * u, k.w, k.h - 1.22 * u); let v = fan(all, FILES, m.x.shelf.x as f32, area.x, area.w, u); let full = v.iter().map(|c| c.2).fold(0.0, f32::max);
         p.clip(area, || for (i, x, w, f) in v { if w > 1.0 { self.file_card(i, r(x, area.y, w, area.h), f, full); } });
     }
     fn file_card(&mut self, i: usize, k: R, f: f32, full: f32) {
@@ -405,25 +437,30 @@ impl Ui<'_, '_> {
         p.squeezed(k, m.jelly(k), || {
             p.rr(k, rad, if on { BLUE } else { BLACK.a(0.4) }); if !on { p.rr(k, rad, WHITE.a(if over { 0.2 } else { 0.12 })); }
             // the picture keeps its own shape
-            let room = r(k.x + 0.12 * u, k.y + 0.28 * u, (k.w - 0.24 * u).max(1.0), 1.75 * u); p.layer(k, rad, 1.0, || match pic { Some(b) => { let s = unsafe { b.GetSize() }; let z = (room.h / s.height).min((full - 0.6 * u) / s.width); let (w, h) = (s.width * z, s.height * z); p.image(b, r(room.cx() - w / 2.0, room.cy() - h / 2.0, w, h), 0.1 * u, 1.0); } None => self.mark(if file.is_dir() { "folder" } else { "doc" }, room.cx(), room.cy(), 1.3 * u, 0.9) });
+            let room = r(k.x + 0.12 * u, k.y + 0.28 * u, (k.w - 0.24 * u).max(1.0), 1.75 * u); p.layer(k, rad, 1.0, || match pic { Some(b) => { let s = unsafe { b.GetSize() }; let z = (room.h / s.height).min((full - 0.6 * u) / s.width); let (w, h) = (s.width * z, s.height * z); p.image(b, r(room.cx() - w / 2.0, room.cy() - h / 2.0, w, h), 0.1 * u, 1.0); } None => self.mark(if file.is_dir() { 0xE8B7 } else { 0xE8A5 }, room.cx(), room.cy(), 1.3 * u, 0.9) });
             if seen > 0.0 { p.layer(k, rad, seen, || { let w = full - 0.3 * u; let x = k.cx() - w / 2.0; let s = file.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(); self.t(&middle(&s, |s| self.w(s, 0.4) <= w), x, k.y + 2.42 * u, w, 0.4, 600, Al::M, WHITE); let info = if self.w(info, 0.37) > w { info.split(" · ").next().unwrap_or("") } else { info }; self.t(info, x, k.y + 2.86 * u, w, 0.37, 500, Al::M, WHITE.a(0.8)); }); }
         });
         if f < 0.99 { return self.hit(k, Act::TrayRoll(i)); }
-        if over { let d = 0.36 * u; let (x, y) = (k.x + k.w - d - 0.12 * u, k.y + d + 0.12 * u); self.button(x, y, d, Act::TrayOff(i), 0xE711, BLACK.a(0.45), WHITE); } self.hit(k, Act::TrayItem(i));
+        if over { let d = 0.4 * u; let (x, y) = (k.x + k.w - d - 0.12 * u, k.y + d + 0.12 * u); self.button(x, y, d, Act::TrayOff(i), 0xE711, BLACK.a(0.45), WHITE); } self.hit(k, Act::TrayItem(i));
     }
-    /// the tab bar `q` with its drop of glass
-    pub fn tab_bar(&mut self, q: R, n: usize, k: &crate::drop::Knob, a: f32) {
-        let u = self.u; let at = |i: f32| q.cx() + TAB * (i - (n - 1) as f32 / 2.0) * u; let l = k.lift.x as f32; let icons = [0xEA8A, FOLDER, BOARD, SQUARES, 0xE7F6]; self.p.rr(q, q.h / 2.0, WHITE.a(0.1 * a)); self.p.rim(q, q.h / 2.0, 0.16 * a);
+    /// the tab bar `q` with its drop of glass. On a page of Tools the sign of Tools becomes an arrow: the same place leads back
+    pub fn tab_bar(&mut self, q: R, n: usize, k: &crate::drop::Knob, a: f32, cur: View) {
+        let u = self.u; let at = |i: f32| q.cx() + TAB * (i - (n - 1) as f32 / 2.0) * u; let l = k.lift.x as f32; let icons = [0xEA8A, if cur.deep() { 0xE76B } else { crate::signs::SQUARES }, 0xE77F, 0xE8B7, 0xE7F6];
+        let (t, old) = turned(Act::Tab(View::Grid), &Face { sign: icons[1], word: String::new(), size: 0.0, fg: WHITE, sub: None }, BLACK, self.m.now, q); let old = old.map(|o| o.0.sign); let hop = hop(t); let dark = if self.m.behind.is_some() { ((self.m.clear - 0.8) / 0.15).clamp(0.0, 1.0) } else { 0.0 }; self.p.rr(q, q.h / 2.0, WHITE.a((0.03 + 0.08 * dark) * a)); self.p.rim(q, q.h / 2.0, 0.22 * a);
         let spot = k.shape(at(k.pos.x as f32), q.cy(), 0.5 * u, 0.385 * u, 1.05);
-        self.p.layer(q.inset(-0.8 * u), 0.0, a, || crate::drop::draw(self.p, spot, l, BLACK.a(0.72), 1.0, |p, part| if part != crate::drop::Part::Back { for (i, ic) in icons.into_iter().take(n).enumerate() { sign(p, ic, at(i as f32), q.cy(), 0.43 * u, if part == crate::drop::Part::In { C::rgb(0x409CFF) } else { C(0.8, 0.8, 0.84, 1.0) }, C::rgb(0x1C1C1E)); } }));
+        self.p.layer(q.inset(-0.8 * u), 0.0, a, || crate::drop::draw(self.p, spot, l, BLACK.a(0.44), 1.0, |p, part| if part != crate::drop::Part::Back { for (i, ic) in icons.into_iter().take(n).enumerate() {
+            // what lies inside the lifted drop is a little larger, as under a lens
+            let (x, c, z) = (at(i as f32), if part == crate::drop::Part::In { C::rgb(0x4DA6FF) } else { WHITE.a(0.9) }, 0.56 * u * if part == crate::drop::Part::In { 1.0 + 0.16 * l.clamp(0.0, 1.0) } else { 1.0 });
+            match old.filter(|_| i == 1 && t < 1.0) { Some(o) => p.scaled(1.0 + 0.24 * hop, x, q.cy(), || swap(p, t, u, |p, new, a| p.sign(if new { ic } else { o }, x, q.cy(), z, c.a(a)))), None => p.sign(ic, x, q.cy(), z, c) }
+        } }));
         for (i, v) in TABS.into_iter().take(n).enumerate() { self.hit(r(at(i as f32) - 0.52 * u, q.y, 1.04 * u, q.h), Act::Tab(v)); }
     }
 }
 /// the last one is there only while the mode of the earbuds is known
-pub const TABS: [View; 5] = [View::Home, View::Tray, View::Clips, View::Grid, View::Buds];
+pub const TABS: [View; 5] = [View::Home, View::Grid, View::Clips, View::Tray, View::Buds];
 pub fn tabs(m: &Model) -> usize { if m.buds_mode.is_some() { 5 } else { 4 } }
 /// the tab a page belongs to
-pub fn tab_of(v: View) -> usize { match v { View::Tray => 1, View::Clips => 2, View::Grid | View::Calendar | View::Prompt | View::Wipe | View::Trans | View::Notes | View::Breathe | View::Ocr | View::Stats | View::Remove => 3, View::Buds => 4, _ => 0 } }
+pub fn tab_of(v: View) -> usize { match v { View::Tray => 3, View::Clips => 2, View::Grid | View::TimerX | View::TimerSet | View::Remind | View::Calendar | View::Prompt | View::Wipe | View::Trans | View::Notes | View::Breathe | View::Ocr | View::Stats | View::Remove => 1, View::Buds => 4, _ => 0 } }
 /// a bar with a drop of glass on its end while you hold it
 pub fn slide(p: &Pen, k: &crate::drop::Knob, v: R, val: f32, u: f32, c: C, now: f64) {
     let l = k.lift.x as f32; let bar = |p: &Pen| bars::draw(p, Style::Thick, v, Some(val), c, now); if l <= 0.01 { return bar(p); }

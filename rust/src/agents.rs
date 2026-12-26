@@ -6,6 +6,13 @@ use std::{collections::HashMap, io::{BufRead, BufReader, Read, Write}, sync::{at
 use windows::{core::w, Win32::{Foundation::*, Storage::FileSystem::*, System::Pipes::*}};
 fn base(s: &str) -> String { s.rsplit(['/', '\\']).next().unwrap_or(s).to_string() }
 fn lines(v: &Value) -> u32 { v.as_str().map_or(0, |s| if s.is_empty() { 0 } else { s.lines().count() as u32 }) }
+/// the file a command writes to, if it says so plainly: "> file", "tee file", "sed -i … file", "Set-Content file"
+fn written(c: &str) -> Option<String> {
+    let clean = |t: &str| { let t = t.trim_matches(['"', '\'', ';', ')', '(']); let b = base(t); (b.rsplit_once('.').map_or(false, |(a, e)| !a.is_empty() && (1..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()) && e.chars().any(|c| c.is_ascii_alphabetic())) && !t.contains(['$', '*', '&', '=', '|'])).then_some(b) }; let mut last = None;
+    // what stands in a here-document is text, not a command
+    let mut end: Option<String> = None;
+    for l in c.lines().take(400) { if let Some(e) = &end { if l.trim_start().starts_with(e.as_str()) { end = None; } continue; } if let Some((_, r)) = l.split_once("<<") { let e: String = r.trim_start_matches(['-', ' ', '\'', '"']).chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect(); if !e.is_empty() { end = Some(e); } } else if l.trim_end().ends_with("@'") || l.trim_end().ends_with("@\"") { end = Some(if l.trim_end().ends_with('\'') { "'@" } else { "\"@" }.into()); } let v: Vec<&str> = l.split_whitespace().collect(); let sed = v.first() == Some(&"sed") && v.iter().any(|t| t.starts_with("-i")); if sed { last = v.last().and_then(|t| clean(t)).or(last); continue; } for (n, t) in v.iter().enumerate() { let next = || v.get(n + 1).and_then(|t| clean(t)); let f = if matches!(*t, ">" | ">>" | "tee" | "Set-Content" | "Out-File" | "-FilePath") { next() } else { None }; last = f.or(last); } } last
+}
 /// new state after one hook event; None = nothing to show for this tool
 pub fn apply(old: &Value, d: &Value, now: f64) -> Option<Value> {
     let mut s = if old.is_object() { old.clone() } else { json!({}) }; let ev = d["hook_event_name"].as_str().unwrap_or(""); let tool = d["tool_name"].as_str().unwrap_or("");
@@ -15,7 +22,8 @@ pub fn apply(old: &Value, d: &Value, now: f64) -> Option<Value> {
     if tool == "mcp__ccd_turn__wrap_up" { if ev == "PreToolUse" && !i["ask"].is_null() { work(&mut s, "input"); s["at"] = json!(now); return Some(s); } return None; }
     let finish = |s: &mut Value| if let Some(a) = s["steps"].as_array_mut() { for x in a { x[1] = json!(true); } };
     match ev {
-        "UserPromptSubmit" => s = json!({ "work": "working", "since": now, "steps": [] }),
+        // the file it changed last stays, as long as it is the same session
+        "UserPromptSubmit" => { let id = d["session_id"].clone(); let f = if s["session"] == id { s["file"].clone() } else { Value::Null }; s = json!({ "work": "working", "since": now, "steps": [], "session": id }); if !f.is_null() { s["file"] = f; } }
         "Notification" => { if d["notification_type"].as_str().map_or(true, |t| t == "permission_prompt") { work(&mut s, "approval") } else { return None } }
         "PermissionRequest" => if tool == "AskUserQuestion" { return None } else { if s["since"].is_null() { s["since"] = json!(now); } work(&mut s, "approval") },
         "Stop" | "SessionEnd" => { if s["work"] == "input" && ev == "Stop" { return None; } work(&mut s, "done"); finish(&mut s); s["saving"] = json!(false); }
@@ -27,6 +35,8 @@ pub fn apply(old: &Value, d: &Value, now: f64) -> Option<Value> {
                 let (mut a, mut r) = (lines(&i["content"]) + lines(&i["new_string"]) + lines(&i["new_source"]), lines(&i["old_string"])); for e in i["edits"].as_array().into_iter().flatten() { a += lines(&e["new_string"]); r += lines(&e["old_string"]); }
                 let same = s["file"][0] == json!(f); let g = |n: usize| if same { s["file"][n].as_u64().unwrap_or(0) as u32 } else { 0 }; s["file"] = json!([f, g(1) + a, g(2) + r]);
             }
+            // a command can write a file too; how many lines is not known then
+            if ev == "PostToolUse" && matches!(tool, "Bash" | "PowerShell") { if let Some(f) = i["command"].as_str().and_then(written) { if s["file"][0] != json!(f) { s["file"] = json!([f, 0, 0]); } } }
             if !pre { finish(&mut s); }
             else {
                 let t = match tool { "Bash" | "PowerShell" | "Agent" => i["description"].as_str().unwrap_or("Run a command").to_string(), "Edit" | "MultiEdit" | "NotebookEdit" => format!("Edit {f}"), "Write" => format!("Write {f}"), "Read" => format!("Read {f}"), "Glob" => "Find files".into(), "Grep" => "Search the code".into(), "WebSearch" | "WebFetch" => "Search the web".into(), _ => String::new() };
@@ -144,7 +154,12 @@ mod tests {
         assert_eq!(count(&v, &mut std::io::Cursor::new(&l("c", 1, 1))).unwrap()["n"], 1002); // a shorter file is a new one
         assert_eq!([940, 85_400, 999_600, 3_140_000, 31_200_000].map(crate::model::short_count), ["940", "85K", "1.0M", "3.1M", "31M"]);
     }
-    #[test] fn hook_sequence() {
+#[test] fn a_command_that_writes() {
+        for (c, f) in [("cat > src/a.rs <<'E'", Some("a.rs")), ("sed -i 's/a/b/' \"C:/x y/b.toml\"", Some("b.toml")), ("cargo build 2>&1 | grep error", None), ("echo hi > /dev/null", None), ("ls -la", None), ("x | Out-File -FilePath out.txt", Some("out.txt")), ("if a > 3: pass", None), ("awk '$3 > 0.5' data", None), ("python - <<'E'\nif a > b.c: x\nE\necho 1 > d.log", Some("d.log")), ("python - <<'E'\nif a > b.c: x\nE", None)] { assert_eq!(written(c).as_deref(), f, "{c}"); }
+        let ev = |s: &Value, e: &str, t: &str, i: Value| apply(s, &json!({ "hook_event_name": e, "tool_name": t, "tool_input": i, "session_id": "a" }), 1.0).unwrap(); let s = ev(&Value::Null, "UserPromptSubmit", "", Value::Null); let s = ev(&s, "PostToolUse", "Edit", json!({ "file_path": "/x/a.rs", "old_string": "a", "new_string": "a\nb" })); assert_eq!(s["file"], json!(["a.rs", 2, 1])); let s = ev(&s, "UserPromptSubmit", "", Value::Null); assert_eq!(s["file"], json!(["a.rs", 2, 1]), "the same session goes on");
+        let t = apply(&s, &json!({ "hook_event_name": "UserPromptSubmit", "session_id": "b" }), 2.0).unwrap(); assert!(t["file"].is_null()); let s = ev(&s, "PostToolUse", "Bash", json!({ "command": "echo x > b.txt" })); assert_eq!(s["file"], json!(["b.txt", 0, 0]));
+    }
+        #[test] fn hook_sequence() {
         let e = |s: &Value, d: Value| apply(s, &d, 1.0).unwrap_or(s.clone()); let mut s = e(&Value::Null, json!({"hook_event_name": "UserPromptSubmit"}));
         s = e(&s, json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "C:\\a\\Notes.md"}})); assert_eq!(s["steps"], json!([["Read Notes.md", false]]));
         s = e(&s, json!({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": "a/b.rs"}})); assert_eq!(s["saving"], true); assert_eq!(s["steps"][0][1], true);

@@ -42,11 +42,11 @@ partial class SettingsUi
 
     void WallCard(StackPanel page)
     {
-        var c = Card(page, "Wallpaper");
+        var c = Card(page, null);
         var r = AddRow(c, "Wallpaper", "Same as your desktop", HStack(
             Btn("Add Folder...", AddFolder),
             Btn("Choose File...", () => { string f = PickFile("Wallpapers|" + string.Join(";", Pics.Concat(Films).Select(x => "*" + x))); if (f != null) PickWall(f); }),
-            Btn("Desktop", () => { style["wallpaper"] = ""; style["wallpaperFilm"] = ""; Save(); foreach (string n in new[] { "wallpaper.jpg", "wallpaper.mp4", "wallpaper-frame.jpg" }) Del(n); OldFilms(null); UpdateWall(); Say("Using your desktop wallpaper"); })));
+            Btn("Desktop", () => { style["wallpaper"] = ""; style["wallpaperFilm"] = ""; Save(); foreach (string n in new[] { "wallpaper.jpg", "wallpaper.mp4", "wallpaper-frame.jpg" }) Del(n); OldFilms(null); UpdateWall(); Say("Using your desktop wallpaper"); })), true);
         wallHint = r.Hint; wallHint.TextWrapping = TextWrapping.NoWrap; wallHint.TextTrimming = TextTrimming.CharacterEllipsis;
         walls = new StackPanel(); c.Children.Add(walls); ShowFolders();
         AddRow(c, "Play video wallpaper", "Turn off to save battery; the first frame is shown instead.", Switch(On("liveWallpaper"), s => { style["liveWallpaper"] = s.IsChecked == true; Save(); }));

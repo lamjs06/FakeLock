@@ -47,9 +47,9 @@ pub const BLUE: C = C::rgb(0x0A84FF);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Al { L, M, R }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Fam { Text, Display, Round, Icon, Serif, Mono, Slab }
-/// the digits and letters of two free fonts for the clock (rust/fonts/make.py): nobody has to install them
-const CLOCK: [&[u8]; 12] = [include_bytes!("../fonts/serif-300.ttf"), include_bytes!("../fonts/serif-400.ttf"), include_bytes!("../fonts/serif-500.ttf"), include_bytes!("../fonts/serif-600.ttf"), include_bytes!("../fonts/serif-700.ttf"), include_bytes!("../fonts/serif-800.ttf"),
+pub enum Fam { Text, Display, Round, Icon, Sign, Serif, Mono, Slab }
+/// our own signs (rust/icons/signs.py), and the digits and letters of two free fonts for the clock (rust/fonts/make.py): nobody has to install them
+const FONTS: [&[u8]; 13] = [include_bytes!("../fonts/signs.ttf"), include_bytes!("../fonts/serif-300.ttf"), include_bytes!("../fonts/serif-400.ttf"), include_bytes!("../fonts/serif-500.ttf"), include_bytes!("../fonts/serif-600.ttf"), include_bytes!("../fonts/serif-700.ttf"), include_bytes!("../fonts/serif-800.ttf"),
     include_bytes!("../fonts/slab-300.ttf"), include_bytes!("../fonts/slab-400.ttf"), include_bytes!("../fonts/slab-500.ttf"), include_bytes!("../fonts/slab-600.ttf"), include_bytes!("../fonts/slab-700.ttf"), include_bytes!("../fonts/slab-800.ttf")];
 
 pub struct Gfx {
@@ -57,9 +57,9 @@ pub struct Gfx {
     fonts: RefCell<HashMap<(Fam, u32, i32, Al, bool), IDWriteTextFormat>>, have_sf: bool, own: Option<IDWriteFontCollection>, han: Option<IDWriteFontFallback>, /// colour runs already made: glass buttons ask for the same few in every frame, and each one is a small texture
     runs: RefCell<HashMap<Vec<u32>, ID2D1GradientStopCollection1>>,
 }
-fn clock_fonts(dw: &IDWriteFactory) -> Result<IDWriteFontCollection> { unsafe {
+fn own_fonts(dw: &IDWriteFactory) -> Result<IDWriteFontCollection> { unsafe {
     let f = dw.cast::<IDWriteFactory5>()?; let mem = f.CreateInMemoryFontFileLoader()?; f.RegisterFontFileLoader(&mem)?; let set = f.CreateFontSetBuilder()?;
-    for d in CLOCK { let file = mem.CreateInMemoryFontFileReference(&f, d.as_ptr() as _, d.len() as u32, None)?; set.AddFontFile(&file)?; }
+    for d in FONTS { let file = mem.CreateInMemoryFontFileReference(&f, d.as_ptr() as _, d.len() as u32, None)?; set.AddFontFile(&file)?; }
     f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()
 } }
 impl Gfx {
@@ -79,26 +79,35 @@ impl Gfx {
             // Chinese is PingFang where it is installed, else the font of Windows; Latin letters keep their own font
             let han = (|| -> Result<IDWriteFontFallback> { let f = dw.cast::<IDWriteFactory2>()?; let b = f.CreateFontFallbackBuilder()?; let r = |a, b| DWRITE_UNICODE_RANGE { first: a, last: b };
                 b.AddMapping(&[r(0x3000, 0x30FF), r(0x3400, 0x4DBF), r(0x4E00, 0x9FFF), r(0xFF00, 0xFFEF)], &[w!("PingFang UI SC").0, w!("PingFang SC").0, w!("Microsoft YaHei UI").0], None, None, None, 1.0)?; b.AddMappings(&f.GetSystemFontFallback()?)?; b.CreateFontFallback() })().ok();
-            Ok(Gfx { d3d, f, dev, wic, fonts: Default::default(), have_sf: ok.as_bool(), own: clock_fonts(&dw).map_err(|e| crate::util::log(&format!("clock fonts: {e}"))).ok(), dw, han, runs: Default::default() })
+            Ok(Gfx { d3d, f, dev, wic, fonts: Default::default(), have_sf: ok.as_bool(), own: own_fonts(&dw).map_err(|e| crate::util::log(&format!("our own fonts: {e}"))).ok(), dw, han, runs: Default::default() })
         }
     }
     pub fn ctx(&self) -> Result<ID2D1DeviceContext> {
         unsafe { let c = self.dev.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?; c.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); Ok(c) }
     }
+    /// a rectangle with the continuous corners of Apple: they begin to bend earlier than a circle and cut off as much. `k` 0 is the plain circle
+    pub fn skin(&self, q: R, rad: f32, k: f32) -> Result<ID2D1Geometry> { unsafe {
+        let most = (q.w.min(q.h) / 2.0).max(0.5); let rad = rad.clamp(0.5, most); let e = (rad * (1.0 + 0.28 * k)).min(most); let n = -std::f32::consts::LN_2 / (1.0 - 0.29289 * rad / e).ln();
+        let g = self.f.CreatePathGeometry()?; let s = g.Open()?; let mut v = vec![];
+        for (cx, cy, sx, sy, back) in [(q.x + q.w - e, q.y + e, 1.0, -1.0, true), (q.x + q.w - e, q.y + q.h - e, 1.0, 1.0, false), (q.x + e, q.y + q.h - e, -1.0, 1.0, true), (q.x + e, q.y + e, -1.0, -1.0, false)] {
+            for i in 0..=20 { let i = if back { 20 - i } else { i }; let (y, x) = (i as f32 / 20.0 * std::f32::consts::FRAC_PI_2).sin_cos(); let (y, x) = (y.max(0.0).powf(2.0 / n), x.max(0.0).powf(2.0 / n)); v.push(D2D_POINT_2F { x: cx + sx * e * x, y: cy + sy * e * y }); }
+        }
+        s.BeginFigure(v[0], D2D1_FIGURE_BEGIN_FILLED); s.AddLines(&v[1..]); s.EndFigure(D2D1_FIGURE_END_CLOSED); s.Close()?; g.cast()
+    } }
     pub fn font(&self, fam: Fam, px: f32, weight: i32, al: Al, wrap: bool) -> IDWriteTextFormat {
         self.fonts.borrow_mut().entry((fam, (px * 4.0) as u32, weight, al, wrap)).or_insert_with(|| unsafe {
             let n = match (fam, self.have_sf) {
-                (Fam::Icon, _) => w!("Segoe Fluent Icons"), (Fam::Serif, _) => w!("PlayIsland Serif"), (Fam::Slab, _) => w!("PlayIsland Slab"), (Fam::Mono, true) => w!("SF Mono"), (Fam::Mono, _) => w!("Cascadia Mono"),
+                (Fam::Icon, _) => w!("Segoe Fluent Icons"), (Fam::Sign, _) => w!("PlayIsland Signs"), (Fam::Serif, _) => w!("PlayIsland Serif"), (Fam::Slab, _) => w!("PlayIsland Slab"), (Fam::Mono, true) => w!("SF Mono"), (Fam::Mono, _) => w!("Cascadia Mono"),
                 (Fam::Text, true) => w!("SF Pro Text"), (Fam::Display, true) => w!("SF Pro Display"), (Fam::Round, true) => w!("SF Pro Rounded"),
                 (Fam::Text, _) => w!("Segoe UI Variable Text"), _ => w!("Segoe UI Variable Display"),
             };
-            let t = self.dw.CreateTextFormat(n, self.own.as_ref().filter(|_| matches!(fam, Fam::Serif | Fam::Slab)), DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.max(1.0), w!("en-us")).unwrap();
+            let t = self.dw.CreateTextFormat(n, self.own.as_ref().filter(|_| matches!(fam, Fam::Serif | Fam::Slab | Fam::Sign)), DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px.max(1.0), w!("en-us")).unwrap();
             if let (Some(h), Ok(t)) = (&self.han, t.cast::<IDWriteTextFormat1>()) { let _ = t.SetFontFallback(h); }
             let _ = t.SetTextAlignment(match al { Al::L => DWRITE_TEXT_ALIGNMENT_LEADING, Al::M => DWRITE_TEXT_ALIGNMENT_CENTER, Al::R => DWRITE_TEXT_ALIGNMENT_TRAILING });
             if wrap { let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR); }
             else {
                 let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); let _ = t.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                if fam != Fam::Icon { if let Ok(s) = self.dw.CreateEllipsisTrimmingSign(&t) { let _ = t.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &s); } }
+                if !matches!(fam, Fam::Icon | Fam::Sign) { if let Ok(s) = self.dw.CreateEllipsisTrimmingSign(&t) { let _ = t.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &s); } }
             }
             t
         }).clone()
@@ -318,9 +327,25 @@ impl<'a> Pen<'a> {
         let Some(l) = self.g.layout(s, Fam::Mono, px, 500, q.w, false) else { return }; let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR); let b: Vec<_> = cs.iter().map(|c| self.c.CreateSolidColorBrush(&c.d(), None).ok()).collect();
         for (at, n, k) in crate::clip::paint(s) { if let Some(b) = &b[k] { let _ = l.SetDrawingEffect(b, DWRITE_TEXT_RANGE { startPosition: at, length: n }); } } self.clip(q, || self.lay(&l, q.x, q.y, c));
     } }
+    /// a sign by its code in the symbol font of Windows; where we have drawn that sign ourselves, it is ours
     pub fn icon(&self, code: u32, x: f32, y: f32, px: f32, c: C) {
+        if self.g.own.is_some() && crate::signs::CODES.binary_search(&code).is_ok() { return self.sign(code, x, y, px * 1.2, c); }
         self.text(&char::from_u32(code).unwrap_or(' ').to_string(), r(x - px, y - px, px * 2.0, px * 2.0), Fam::Icon, px, 400, Al::M, c)
     }
+    /// one of our signs in a square `d` wide
+    pub fn sign(&self, code: u32, x: f32, y: f32, d: f32, c: C) { self.text(&char::from_u32(code).unwrap_or(' ').to_string(), r(x - d, y - d, d * 2.0, d * 2.0), Fam::Sign, d / 1.2, 400, Al::M, c) }
+    /// the same, also for a sign we have not drawn
+    pub fn sign_or_icon(&self, code: u32, x: f32, y: f32, d: f32, c: C) { self.icon(code, x, y, d / 1.2, c) }
+    pub fn fill_grad(&self, g: &ID2D1Geometry, q: R, stops: &[(f32, C)]) { if let Some(b) = self.grad_brush(q, stops, false) { unsafe { self.c.FillGeometry(g, &b, None) } } }
+    /// the light on the glass edge of a page: a bright line round its lower corners and along its bottom, with a soft glow inside it; the upper edge has hardly any
+    pub fn gleam(&self, q: R, rad: f32, k: f32, a: f32) {
+        let h = q.h.max(1.0); let at = |d: f32| (1.0 - d * rad / h).clamp(0.02, 0.98);
+        for (w, s) in [(7.0, 0.05), (3.6, 0.13), (1.3, 0.78)] { let i = q.inset(w / 2.0); let Ok(g) = self.g.skin(i, rad - w / 2.0, k) else { return };
+            if let Some(b) = self.grad_brush(i, &[(0.0, WHITE.a(0.07 * s * a)), (at(1.7), WHITE.a(0.1 * s * a)), (at(0.75), WHITE.a(0.42 * s * a)), (at(0.12), WHITE.a(s * a)), (1.0, WHITE.a(s * a))], false) { unsafe { self.c.DrawGeometry(&g, &b, w, None) } } }
+    }
+    pub fn fill_shape(&self, g: &ID2D1Geometry, c: C) { unsafe { self.c.FillGeometry(g, self.b(c), None) } }
+    /// the light on the edge of any piece of glass, as `rim` has it on a drop. `q`: from its top to its bottom
+    pub fn edge_of(&self, g: &ID2D1Geometry, q: R, a: f32) { if let Some(b) = self.grad_brush(q, &[(0.0, WHITE.a(0.75 * a)), (0.35, WHITE.a(0.16 * a)), (0.7, WHITE.a(0.14 * a)), (1.0, WHITE.a(0.5 * a))], false) { unsafe { self.c.DrawGeometry(g, &b, 1.2, None) } } }
     /// image filling q (cover), clipped to a rounded rectangle
     pub fn image(&self, b: &Bmp, q: R, rad: f32, a: f32) {
         if q.w < 0.5 || q.h < 0.5 { return; }
@@ -383,8 +408,8 @@ impl<'a> Pen<'a> {
     }
     /// what is drawn in `q` lands in `to`
     pub fn squeezed_to(&self, q: R, to: R, draw: impl FnOnce()) { let (sx, sy) = (to.w / q.w, to.h / q.h); self.with(Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: to.x - q.x * sx, M32: to.y - q.y * sy }, draw) }
-    /// `sx` and `sy` times as large around the middle of `q`
-    pub fn squeezed(&self, q: R, (sx, sy): (f32, f32), draw: impl FnOnce()) { if sx == 1.0 && sy == 1.0 { return draw(); } let (x, y) = (q.cx(), q.cy()); self.with(Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: x - x * sx, M32: y - y * sy }, draw) }
+    /// swollen, pulled and stretched as a press has it
+    pub fn squeezed(&self, q: R, b: crate::jelly::Bend, draw: impl FnOnce()) { if b == crate::jelly::Bend::REST { return draw(); } self.with(b.matrix(q.cx(), q.cy()), draw) }
     pub fn scaled(&self, k: f32, x: f32, y: f32, draw: impl FnOnce()) { self.with(Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: x - x * k, M32: y - y * k }, draw) }
     /// turned by `deg` and stretched around the point (x, y)
     pub fn turned(&self, deg: f32, sx: f32, sy: f32, x: f32, y: f32, draw: impl FnOnce()) { let (s, c) = deg.to_radians().sin_cos(); let m = Matrix3x2 { M11: sx * c, M12: sx * s, M21: -sy * s, M22: sy * c, M31: 0.0, M32: 0.0 }; self.with(Matrix3x2 { M31: x - x * m.M11 - y * m.M21, M32: y - x * m.M12 - y * m.M22, ..m }, draw) }

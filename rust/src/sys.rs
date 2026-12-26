@@ -347,17 +347,33 @@ fn downloads_in(dir: std::path::PathBuf) {
         if live.is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(500));
     });
 }
-/// last status in new Quick Share log text: (running, percent)
-pub fn quick_share_status(s: &str) -> Option<(bool, bool, f32)> {
-    let i = s.rfind("status: k")?; let r = &s[i + 8..]; let st = r.split(',').next()?; let pct = r.split("progress: ").nth(1).and_then(|x| x.split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?.trim_end_matches('.').parse().ok()).unwrap_or(0.0);
-    Some((matches!(st, "kInProgress" | "kConnecting" | "kAwaitingRemoteAcceptance" | "kAwaitingLocalConfirmation"), st == "kComplete", pct))
+/// the last status in new text of the Quick Share log
+#[derive(Default, Debug, PartialEq)]
+pub struct Share { pub run: bool, pub ok: bool, pub pct: f32, /// it comes to this PC, and the folder it goes to
+    pub into: Option<String> }
+pub fn quick_share_status(s: &str) -> Option<Share> {
+    let i = s.rfind("status: k")?; let line = s[..i].rfind('\n').map_or(0, |n| n + 1); let line = s[line..].lines().next()?; let r = &s[i + 8..]; let r = r.lines().next()?; let st = r.split([',', '>']).next()?; let pct = r.split("progress: ").nth(1).and_then(|x| x.split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?.trim_end_matches('.').parse().ok()).unwrap_or(0.0);
+    // it is over only when the log says so: names of states we do not know must not hide a transfer that goes on
+    let ok = st == "kComplete"; let over = ok || if r.contains("is_final_status: ") { r.contains("is_final_status: 1") } else { !matches!(st, "kInProgress" | "kConnecting" | "kAwaitingRemoteAcceptance" | "kAwaitingLocalConfirmation") }; let into = line.split("destination_directory=").nth(1).map(|d| d.trim().to_string()).filter(|d| line.contains("is_incoming: 1") && !d.is_empty());
+    Some(Share { run: !over && st != "kUnknown", ok, pct, into })
+}
+/// the files that came into `dir` since `from`, the newest first. Quick Share gives a file the dates it had on the phone, also the one of its making; only the change time that NTFS keeps for itself says when it came
+fn arrived(dir: &std::path::Path, from: std::time::SystemTime) -> Vec<std::path::PathBuf> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle}; use windows::Win32::Storage::FileSystem::*; let from = from.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i64 / 100) + 116_444_736_000_000_000;
+    let changed = |p: &std::path::Path| { let f = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES.0).share_mode(7).open(p).ok()?; let mut b = FILE_BASIC_INFO::default(); unsafe { GetFileInformationByHandleEx(HANDLE(f.as_raw_handle()), FileBasicInfo, &mut b as *mut _ as _, std::mem::size_of::<FILE_BASIC_INFO>() as u32) }.ok()?; Some(b.ChangeTime) };
+    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.metadata().map_or(false, |m| m.is_file()) && !e.file_name().to_string_lossy().ends_with(".part")).filter_map(|e| { let p = e.path(); changed(&p).filter(|t| *t >= from).map(|t| (t, p)) }).collect(); v.sort_by(|a, b| b.0.cmp(&a.0)); v.truncate(99); v.into_iter().map(|x| x.1).collect()
 }
 pub fn quick_share() {
-    let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Google\\Nearby\\Sharing\\Logs"); if !dir.exists() { return; } let f = dir.join("nearby_share.log"); let mut pos = std::fs::metadata(&f).map_or(0, |m| m.len());
+    let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Google\\Nearby\\Sharing\\Logs"); if !dir.exists() { return; } let f = dir.join("nearby_share.log"); let mut pos = std::fs::metadata(&f).map_or(0, |m| m.len()); let mut began: Option<std::time::SystemTime> = None;
     small_thread("quickshare", move || on_write(&f, || {
         use std::io::*; let Ok(mut h) = std::fs::File::open(&f) else { return }; let len = h.metadata().map_or(0, |m| m.len()); if len < pos { pos = 0; } if len == pos || h.seek(SeekFrom::Start(pos)).is_err() { return; }
         let mut b = vec![]; let _ = h.take(4 << 20).read_to_end(&mut b); pos += b.len() as u64;
-        if let Some((run, ok, p)) = quick_share_status(&String::from_utf8_lossy(&b)) { let g = |t: Option<f32>, d| Prog { id: "qs".into(), title: "Quick Share".into(), sub: String::new(), t, done: d, at: 0.0, from: 0.0 }; send(if run { Ev::Prog(g(Some(p / 100.0), false)) } else if ok { Ev::Prog(g(Some(1.0), true)) } else { Ev::ProgGone("qs".into()) }); }
+        if let Some(x) = quick_share_status(&String::from_utf8_lossy(&b)) {
+            let g = |t: f32, d| Prog { id: "qs".into(), title: "Quick Share".into(), sub: String::new(), t: Some(t), done: d, at: 0.0, from: 0.0 }; let now = std::time::SystemTime::now(); if x.run && began.is_none() { began = Some(now - Duration::from_secs(3)); }
+            // a small file can be here before we saw it start
+            if x.ok { if let Some(d) = &x.into { let v = arrived(std::path::Path::new(d), began.unwrap_or(now - Duration::from_secs(15))); if !v.is_empty() { send(Ev::Received(v)); } } }
+            if !x.run { began = None; } send(if x.run { Ev::Prog(g(x.pct / 100.0, false)) } else if x.ok { Ev::Prog(g(1.0, true)) } else { Ev::ProgGone("qs".into()) });
+        }
     }));
 }
 fn percent(t: &str) -> Option<f32> { let i = t.find('%')?; let d: String = t[..i].trim_end().chars().rev().take_while(|c| c.is_ascii_digit()).collect(); let v: f32 = d.chars().rev().collect::<String>().parse().ok()?; (v <= 100.0).then_some(v / 100.0) }
@@ -422,6 +438,18 @@ pub fn covered(x: i32, y: i32) -> bool { unsafe {
     }
     false
 } }
+/// a bar at the top edge (the WacOS menu bar) lies over our window `h`. It is clear, so you still see the island, but every click goes to the bar
+pub fn bar_over(h: HWND, mon: RECT) -> bool { unsafe {
+    let mut h = GetWindow(h, GW_HWNDPREV).unwrap_or_default(); let mut n = 0;
+    while !h.0.is_null() && n < 500 { n += 1;
+        let mut r = RECT::default(); if IsWindowVisible(h).as_bool() && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 == 0 && GetWindowRect(h, &mut r).is_ok() && is_bar(r, mon) && is_desktop(&exe_of(h)) { return true; }
+        h = GetWindow(h, GW_HWNDPREV).unwrap_or_default();
+    }
+    false
+} }
+/// low, at the top edge, and at least half as wide as the screen: not a menu, not a window
+fn is_bar(r: RECT, mon: RECT) -> bool { let (w, h) = (r.right - r.left, r.bottom - r.top); r.top == mon.top && r.left < mon.right && r.right > mon.left && h > 0 && h * 10 < mon.bottom - mon.top && w * 2 >= mon.right - mon.left }
+#[test] fn knows_a_bar() { let q = |left, top, right, bottom| RECT { left, top, right, bottom }; let m = q(0, 0, 1920, 1080); assert!(is_bar(q(0, 0, 1920, 38), m)); for no in [q(0, 0, 1920, 1080), q(100, 38, 500, 400), q(1901, 0, 1920, 19), q(0, 1040, 1920, 1080)] { assert!(!is_bar(no, m)); } }
 pub fn exe_of(h: HWND) -> String { path_of(h).rsplit('\\').next().unwrap_or("").to_string() }
 pub fn path_of(h: HWND) -> String { unsafe { let mut pid = 0; GetWindowThreadProcessId(h, Some(&mut pid)); let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() }; let (mut b, mut n) = ([0u16; 512], 512); let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok(); let _ = CloseHandle(p); if ok { String::from_utf16_lossy(&b[..n as usize])} else { String::new() } } }
 /// The window of the player that Windows calls `app`: a file name (Spotify.exe), a path, a Store app (SpotifyAB...!Spotify), a browser (Chrome) or a web app of one. With several, the one that names the song
@@ -494,7 +522,15 @@ mod tests {
     /// reads a window made for the test, titled "island-call-test"
     #[test] #[ignore] fn reads_a_window() { unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); let h = FindWindowW(None, &HSTRING::from("island-call-test")).unwrap(); let v = texts(h); println!("{v:?}"); assert_eq!(caller(&v), Some("Ana".into())); } }
     #[test] fn finds_the_caller() { let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>(); assert_eq!(ringing("WhatsApp", &t(&["Ana", "Incoming voice call"])), Some("Ana".into())); assert_eq!(ringing("WhatsApp", &t(&["Ana", "Missed voice call"])), None); assert_eq!(ringing("WhatsApp", &t(&["Ana", "hello"])), None); assert_eq!(ringing("Mail", &t(&["Ana", "Incoming call"])), None); }
-    #[test] fn quick_share_log() { assert_eq!(quick_share_status("x status: kInProgress, is_final_status: 0, is_self_share: 0, progress: 42.5\n"), Some((true, false, 42.5))); assert_eq!(quick_share_status("status: kComplete, is_final_status: 1, is_self_share: 0, progress: 100").unwrap().1, true); assert_eq!(quick_share_status("nothing"), None); }
+    #[test] fn quick_share_log() {
+        let l = |st: &str, end: u8, p: &str| format!("I1 x] OnTransferUpdate: Target updated. share_target=ShareTarget<id: 6, device_name: A phone, is_incoming: 1, receive_disabled: 0>, metadata=TransferMetadata<usage: Sharing, status: {st}, is_final_status: {end}, is_self_share: 0, progress: {p}, is_original: 0>, destination_directory=D:\\Quick Share\\\nI1 y] something else\n"); let f = |s: &str| quick_share_status(s).unwrap();
+        assert_eq!(f(&l("kInProgress", 0, "42.5")), Share { run: true, ok: false, pct: 42.5, into: Some("D:\\Quick Share\\".into()) }); assert!(f(&l("kSomethingNew", 0, "1.0")).run, "a state we do not know goes on"); let c = f(&(l("kInProgress", 0, "99") + &l("kComplete", 1, "100.00"))); assert!(c.ok && !c.run && c.into.is_some()); for st in ["kFailed", "kRejected", "kCancelled"] { let x = f(&l(st, 1, "0")); assert!(!x.run && !x.ok); }
+        // sent from here: there is no folder
+        assert_eq!(f("status: kComplete, is_final_status: 1, is_self_share: 0, progress: 100"), Share { run: false, ok: true, pct: 100.0, into: None }); assert!(quick_share_status("nothing").is_none());
+    }
+    /// the last transfer in the real log, and what this rule finds of it: cargo test real_share -- --ignored --nocapture
+    #[test] #[ignore] fn real_share() { let d = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Google\\Nearby\\Sharing\\Logs"); let s = String::from_utf8_lossy(&std::fs::read(d.join("nearby_share.log")).unwrap()).to_string(); let i = s.rfind("status: kComplete").expect("no transfer yet"); let x = quick_share_status(&s[..i + s[i..].find('\n').unwrap_or(s.len() - i)]).unwrap(); println!("{x:?}"); let v = arrived(std::path::Path::new(&x.into.unwrap()), std::time::SystemTime::now() - Duration::from_secs(86400)); println!("in the last day: {}", v.len()); for f in v.iter().take(4) { println!("{}", f.display()); } }
+    #[test] fn what_arrived() { let d = std::env::temp_dir().join(format!("playisland-got-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); std::fs::write(d.join("old.txt"), "x").unwrap(); std::thread::sleep(Duration::from_millis(60)); let t = std::time::SystemTime::now(); std::thread::sleep(Duration::from_millis(60)); std::fs::write(d.join("new.jpg"), "x").unwrap(); { let f = std::fs::File::options().write(true).open(d.join("new.jpg")).unwrap(); let old = t - Duration::from_secs(9000); use std::os::windows::fs::FileTimesExt; f.set_times(std::fs::FileTimes::new().set_modified(old).set_created(old)).unwrap(); } let v = arrived(&d, t); assert_eq!(v, [d.join("new.jpg")]); std::fs::remove_dir_all(&d).unwrap(); }
     #[test] fn browser_folders() {
         let h = std::path::Path::new("C:\\Users\\a"); let j = |a: &str, b: &str| serde_json::json!({ "download": { "default_directory": a }, "savefile": { "default_directory": b } }); let p = std::path::PathBuf::from;
         assert_eq!(download_dirs(h, &[]), [p("C:\\Users\\a\\Downloads")]); assert_eq!(download_dirs(h, &[serde_json::json!({}), j("", "c:\\users\\A\\downloads\\")]).len(), 1);

@@ -13,7 +13,6 @@ Apple's rule (Human Interface Guidelines, Materials and Buttons): Liquid Glass i
 | Copy in Text Capture | **no bending** (owner's choice): a soft Gaussian blur of the text under it | `Ui::frosted` |
 | Home editor: tabs, 1 to 4, Reset, Cancel, Done, search, the handle of a widget | glass over the blurred wallpaper | `Liquid.cs` (`Plate`, `Choice`, `Drop`), `lens.hlsl` |
 | Buttons inside a page, cards, widgets, fields, the gallery | **no glass**: one flat colour, lighter under the mouse, swells while pressed | `Ui::button`, `Ui::cap`; `Flat` in `Edit.cs` |
-| Icons with a glass part | the finished picture behind it is bent and tinted | `glass` in `rust/icons/make.py` |
 
 **The desktop behind an open page (`rust/src/behind.rs`, 25 December):** Desktop Duplication copies the screen under the island's window while a page is open, and `drop.rs` bends it. `WDA_EXCLUDEFROMCAPTURE` keeps the island from seeing itself, only for that time. On any error Windows' own blur (`blur.rs`) is there again. Settings: "bend" for this, "glass" for all glass; both are on without a choice.
 

@@ -4,7 +4,7 @@
 
 Sizes are from the owner's screen (1920 x 1080 at 125 %, island height 103 %, pages at 105 %). Contrast is computed from the colours in the code. Margins come from `--shots`.
 
-**Result: 22 yes, 9 partly, 4 no.** "New" marks what changed on 25 December.
+**Result: 23 yes, 8 partly, 4 no.** "New" marks what changed on 25 and 26 December.
 
 ## 1. The closed pill (Live Activities)
 | Rule | Done? | What we have |
@@ -23,7 +23,7 @@ Sizes are from the owner's screen (1920 x 1080 at 125 %, island height 103 %, pa
 | Show details only when needed | Yes, **new** | Card buttons appear only on the card under the mouse |
 | Make it plain that a row goes on | Yes, **new** | The next cards wait as thin strips at the side |
 | Shorten text, do not cut it | Partly | A long name of an app or a site still ends with "…"; a long text fades out |
-| Buttons at least 20 pt on a Mac, 28 pt is the normal size | Partly | Ours are 20 to 25 pt: above the minimum, below the normal size |
+| Buttons at least 20 pt on a Mac, 28 pt is the normal size | Yes, **new** | Buttons and sets of choices are 28 pt. The small ones on a card are 21 to 22 pt |
 | Tabs have a name, not only an icon | **No** | Our tab bar shows icons only |
 
 ## 3. Text
@@ -72,6 +72,5 @@ Sizes are from the owner's screen (1920 x 1080 at 125 %, island height 103 %, pa
 ## What to do next, best first
 1. Bring 17 text sizes down to five. This is what makes the app look less like Apple's most.
 2. Give orange one meaning. For example: orange only for warnings and the microphone, yellow for timers and breaks, white for pins.
-3. Make the buttons in pages 28 pt.
-4. Names under the tabs, and the three texts that are too small.
-5. Screen reader and keyboard. This is the largest job.
+3. Names under the tabs, and the three texts that are too small.
+4. Screen reader and keyboard. This is the largest job.

@@ -30,7 +30,8 @@ pub enum Ev { /// how bright the screen is beside an open page, 0 to 1
     /// and the program it came from: its file, its name
     Clip(crate::clip::What, String, String), /// the picture of a program or a file
     Icon(String, isize), /// a file of the shelf: its picture, its size in words
-    File(std::path::PathBuf, isize, String), /// the Uninstall page: which question it answers, how far it is, and what was found; a file or folder you chose for it
+    File(std::path::PathBuf, isize, String), /// what Quick Share brought to this PC, the newest first
+    Received(Vec<std::path::PathBuf>), /// the Uninstall page: which question it answers, how far it is, and what was found; a file or folder you chose for it
     Remove(u32, crate::remove::Step, Option<Box<crate::remove::Item>>), Chosen(std::path::PathBuf), /// a program hangs; none = it answers again
     Hung(Option<crate::needs::Hung>), /// which question, and whether it was right
     Password(u32, bool), Call(CallInfo), Quit,

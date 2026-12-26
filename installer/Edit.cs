@@ -78,18 +78,13 @@ partial class SettingsUi
         // shown from outside: nothing is picked again
         show = i => { quiet = true; all[i].IsChecked = true; quiet = false; }; quiet = false; var g = Glass(40, "#B31C1C1E", drop); g.HorizontalAlignment = HorizontalAlignment.Left; return g;
     }
-    // the calendar is an empty sheet: today's date is written on it
-    static ImageSource Dated(ImageSource sheet)
+    // the signs of the island on a dark tile, as in the island
+    static readonly Dictionary<string, int> Signs = new Dictionary<string, int> { { "player", 0xE8D6 }, { "calendar", 0xE787 }, { "focus", 0xE000 }, { "notes", 0xE70B }, { "stats", 0xE00C }, { "breather", 0xE00D }, { "files", 0xE004 }, { "tools", 0xE003 }, { "home", 0xEA8A }, { "message", 0xE8BD }, { "share", 0xE72D } };
+    static ImageSource ToolIcon(string n)
     {
-        var g = new DrawingGroup(); using (var d = g.Open())
-        {
-            d.DrawImage(sheet, new Rect(0, 0, 192, 192)); var c = CultureInfo.GetCultureInfo(Lang.Zh ? "zh-CN" : "en-US"); var now = DateTime.Now;
-            Action<string, double, double, FontWeight, string> line = (s, y, size, w, ink) => { var t = new FormattedText(s, c, FlowDirection.LeftToRight, new Typeface(new FontFamily("SF Pro Text, Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI"), FontStyles.Normal, w, FontStretches.Normal), size, Br(ink)); d.DrawText(t, new Point(96 - t.Width / 2, y - t.Height / 2)); };
-            line(now.ToString("ddd", c).ToUpperInvariant(), 51, 35, FontWeights.Bold, "#FF3B30"); line(now.Day.ToString(), 115, 96, FontWeights.Normal, "#1C1C1E");
-        }
+        var g = new DrawingGroup(); using (var d = g.Open()) { d.DrawRoundedRectangle(Br("#2C2C2E"), null, new Rect(0, 0, 192, 192), 50, 50); var t = new FormattedText(G(Signs[n]), CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(SignFont()), 96, Brushes.White); d.DrawText(t, new Point(96 - t.Width / 2, 96 - t.Height / 2)); }
         var i = new DrawingImage(g); i.Freeze(); return i;
     }
-    static ImageSource ToolIcon(string n) { try { var p = Picture("icon-" + n + ".png"); return n == "calendar" ? Dated(p) : p; } catch (Exception e) { Sys.Log("picture " + n, e); return null; } }
     static Image IconOf(string n, double size) { var i = new Image { Source = ToolIcon(n), Width = size, Height = size }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); return i; }
 
     void BuildEditor()

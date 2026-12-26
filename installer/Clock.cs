@@ -22,7 +22,7 @@ partial class SettingsUi
 
     void ClockCard(StackPanel page)
     {
-        var c = Card(page, "Clock");
+        var c = Card(page, null);
         AddRow(c, "Show large clock", "Off: the time stands beside the date.", Switch(On("clock"), s => { style["clock"] = s.IsChecked == true; Save(); }));
         Sep(c); var row = new System.Windows.Controls.Primitives.UniformGrid { Columns = 6, Margin = new Thickness(8, 10, 8, 8) }; c.Children.Add(row);
         foreach (var f in Faces)

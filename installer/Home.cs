@@ -9,14 +9,12 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
-// the first sentence of a longer text; all of it after a click on the info button beside the title
+// the text behind an info button
 class Hint : TextBlock
 {
-    readonly string full; public bool Open;
+    readonly string full;
     public Hint(string text) { full = text; Show(); }
-    static int End(string s) { int i = s.IndexOf(". "), j = s.IndexOf('。'); return i < 0 || j >= 0 && j < i ? j : i; }
-    public static bool Long(string s) { int i = End(s); return i > 0 && i < s.Length - 2; }
-    public void Show() { string s = Lang.T(full); int i = End(s); Text = Open || i < 0 ? s : s.Substring(0, i + 1); }
+    public void Show() { Text = Lang.T(full); }
 }
 
 partial class SettingsUi
@@ -55,7 +53,7 @@ partial class SettingsUi
     void Stage(string page)
     {
         if (stage == null) return; bool look = page == "look"; stageTo = page == "start" ? 232 : look ? Tall : 148; staged = Environment.TickCount;
-        if (look) prev.Visibility = Visibility.Visible; else After(240, () => { if (shown != "look") prev.Visibility = Visibility.Collapsed; });
+        if (look) prev.Visibility = Visibility.Visible; else After(240, () => { if (Root(shown) != "look") prev.Visibility = Visibility.Collapsed; });
         int fade = shown == null ? 0 : 220; Ease(prev, UIElement.OpacityProperty, look ? 1 : 0, fade, null); Ease(act, UIElement.OpacityProperty, look ? 0 : 1, fade, null); Ease(F<Border>("StageBack"), UIElement.OpacityProperty, look ? 0 : 1, fade, null);
         Ease(stage, FrameworkElement.HeightProperty, stageTo, shown == null ? 0 : 420, Glide); Ease(bar, UIElement.OpacityProperty, page == "island" ? 1 : 0, 200, null);
         playing = null; played++;
@@ -118,6 +116,7 @@ partial class SettingsUi
             case "progress": Pill(0xE896, say("42%")); break;
             case "meetings": Pill(0xE714, say("Join")); break;
             case "reminders": Pill(0xEA8F, say("18:00")); break;
+            case "duolingo": Pill(0xE013, say("1:13:53")); break;
             case "teleprompter": Pill(0xE8E4, say("0:35")); break;
             case "translate": Pill(0xF2B7, say("Good morning")); break;
             case "ocr": Pill(0xE8D2, say("Copied")); break;
@@ -141,17 +140,13 @@ partial class SettingsUi
 
         // only what is still to do; it goes when all is done
         setup = new StackPanel { Visibility = Visibility.Collapsed }; p.Children.Add(setup); var c = Card(setup, "Finish setting up");
-        Action<string, string, string, Button> step = (key, title, hint, btn) => steps[key] = AddRow(c, title, hint, btn).Grid;
+        Action<string, string, string, Button> step = (key, title, hint, btn) => steps[key] = AddRow(c, title, hint, btn, true).Grid;
         step("pw", "Set a lock password", "Without a password, any key opens the lock.", Btn("Set password", () => { ShowPage("password"); newPw.Focus(); }));
         step("ff", "Install ffmpeg", "Needed for Face ID, screen recording and video wallpapers. About 100 MB.", Btn("Install", InstallFfmpeg));
         step("face", "Set up Face ID", "Unlock by looking at your webcam.", Btn("Set up", () => ShowPage("face")));
 
         about = new StackPanel(); p.Children.Add(about); c = Card(about, null);   // once nothing is left to do
-        Action<string, string> link = (key, title) => {
-            Sep(c); var now = Tx("", 13, "Label2"); links[key] = now; var go = Tx(G(0xE76C), 10, "Label2"); go.FontFamily = glyphFont; go.VerticalAlignment = VerticalAlignment.Center; go.Margin = new Thickness(10, 1, 0, 0);
-            var row = new DockPanel(); var right = HStack(now, go); DockPanel.SetDock(right, Dock.Right); row.Children.Add(right); row.Children.Add(Tx(title, 13));
-            var b = new Button { Style = (Style)Res("Line"), Content = row }; b.Click += delegate { ShowPage(key); }; AutomationProperties.SetName(b, Lang.T(title)); c.Children.Add(b); };
-        link("island", "Dynamic Island"); link("acts", "Activities"); link("look", "Lock Screen");
+        Link(c, "island", "Dynamic Island", 0, null); Link(c, "acts", "Activities", 0, null); Link(c, "look", "Lock Screen", 0, null);
 
         lockBtn = Btn("Lock now", () => { if (Sys.Off) { Say("Turn on Use PlayIsland first"); return; } if (Asked("lock")) Say("Locking..."); }, "Accent"); lockBtn.Margin = new Thickness(0);
         runBtn = Btn("Restart", () => { if (Sys.LockPids().Count > 0) { Sys.StopLock(); Say("Restarting PlayIsland..."); } else Say("Starting PlayIsland..."); Sys.StartLock(); RefreshStatus(); });
@@ -174,51 +169,66 @@ partial class SettingsUi
         heroTitle.Text = Lang.T(isRunning == null ? "Checking..." : run ? "PlayIsland is on" : Sys.Off ? "PlayIsland is off" : "PlayIsland is stopped"); heroSub.Text = Lang.T(Sys.Off ? "Win + L uses the Windows lock screen." : run ? "Move the mouse to the top of the screen and click the island." : "Press Start to bring the island back.");
         runBtn.Content = Lang.T(run ? "Restart" : "Start"); runBtn.Visibility = lockBtn.Visibility = Sys.Off ? Visibility.Collapsed : Visibility.Visible;
         links["island"].Text = Lang.T(!On("notch") ? "Off" : S("shape") == "island" ? "Floating pill" : "Notch at the top edge"); links["acts"].Text = string.Format(Lang.T("{0} of {1} are on"), acts.Count(a => a.IsChecked == true), acts.Count);
+        foreach (var g in groups) { int on = g.Value.Count(a => a.IsChecked == true); links[g.Key].Text = on == g.Value.Count ? Lang.T("On") : on == 0 ? Lang.T("Off") : string.Format(Lang.T("{0} of {1} are on"), on, g.Value.Count); }
+        links["me"].Text = Name(); links["wall"].Text = Lang.T(S("wallpaper") == "" ? "Desktop" : "Your own"); links["clock"].Text = Lang.T(On("clock") ? "On" : "Off");
         links["look"].Text = Lang.T(!On("lockScreen") ? "Off" : hasFace ? "Opens with Face ID" : "On");
     }
 
     // ---------------- Activities ----------------
     // the pointer or the keyboard on a row: the island above shows it
-    void Act(StackPanel c, string key, string title, string hint, bool on)
+    void Act(StackPanel c, string key, string title, string hint, bool on, string keys = null)
     {
-        var sw = Switch(on, s => { style[key] = s.IsChecked == true; Save(); Say(title + ": " + (s.IsChecked == true ? "on" : "off")); }); acts.Add(sw);
-        var g = AddRow(c, title, hint, sw).Grid; g.Background = Brushes.Transparent; g.MouseEnter += delegate { Perform(key); }; sw.GotKeyboardFocus += delegate { Perform(key); };
+        var sw = Switch(on, s => { style[key] = s.IsChecked == true; Save(); UpdateHome(); Say(title + ": " + (s.IsChecked == true ? "on" : "off")); }); acts.Add(sw); groups[into].Add(sw); FrameworkElement right = sw; if (keys != null) { sw.Margin = new Thickness(12, 0, 0, 0); right = HStack(Keys(keys), sw); AutomationProperties.SetName(sw, Lang.T(title)); }
+        var g = AddRow(c, title, hint, right).Grid; g.Background = Brushes.Transparent; g.MouseEnter += delegate { Perform(key); }; sw.GotKeyboardFocus += delegate { Perform(key); };
     }
     void BuildActs()
     {
-        var p = Page("acts", 0xECAA, "#FF2D55", "Activities", "Activities", "Point at one to see it in the island.");
-        var c = Card(p, "Every day");
-        Act(c, "media", "Now playing", "Song, cover art and controls", On("media"));
-        Act(c, "glance", "Small facts when nothing runs", "One icon and one value: date, weather or rain, sunset, next event, a low battery", On("glance"));
+        var p = Page("acts", 0xECAA, "#FF2D55", "Activities", "Activities", "What the island may show.");
+        var c = Card(p, null); Action<string, string, int, string> group = (key, title, glyph, colour) => { Link(c, key, title, glyph, colour); groups[key] = new List<CheckBox>(); };
+        group("a-music", "Music and messages", 0xE8D6, "#FF2D55"); group("a-pc", "This PC", 0xE7F8, "#0A84FF"); group("a-work", "Work and study", 0xE8FD, "#FF9500"); group("a-tools", "Tools", 0xECAA, "#5E5CE6"); Link(c, "a-facts", "Weather and calendar", 0xE706, "#32ADE6");
+        Func<string, string, StackPanel> open = (key, title) => { into = key; return Card(Sub(key, "acts", "Activities", title, "Point at one to see it in the island."), null); };
+        c = open("a-music", "Music and messages");
+        Act(c, "media", "Now playing", null, On("media"));
         Act(c, "notifications", "Notifications", "Shows the message for 5 seconds. Rest the pointer on it to answer, click it to open the app", On("notifications"));
         Act(c, "codes", "Login codes", "One click copies the code from a notification. The island never shows the digits", On("codes"));
         Act(c, "clipboard", "Copied", "The message, and the clipboard page with your last 24 copies. They stay in memory; only texts you pin are saved, encrypted. Password managers are left out", On("clipboard"));
+        Act(c, "glance", "Small facts when nothing runs", "One icon and one value: date, weather or rain, sunset, next event, a low battery", On("glance"));
         Act(c, "hello", "Hello", "The island writes hello once after you sign in to Windows", On("hello"));
-        c = Card(p, "This PC");
-        Act(c, "volume", "Volume and brightness", "Level pills, Silent / Ring", On("volume"));
-        Act(c, "battery", "Battery and power mode", "Charging, low battery, Fn + Q modes", On("battery"));
-        Act(c, "devices", "Earbuds and Bluetooth", "Connect, disconnect, battery and sound mode", On("devices"));
-        Act(c, "network", "Wi-Fi, VPN and internet", "Connected and disconnected, and when only the internet is gone", On("network"));
-        Act(c, "keyboard", "Caps Lock and input language", "Keyboard changes", On("keyboard"));
+        c = open("a-pc", "This PC");
+        Act(c, "volume", "Volume and brightness", null, On("volume"));
+        Act(c, "battery", "Battery and power mode", null, On("battery"));
+        Act(c, "devices", "Earbuds and Bluetooth", null, On("devices"));
+        Act(c, "network", "Wi-Fi, VPN and internet", null, On("network"));
+        Act(c, "keyboard", "Caps Lock and input language", null, On("keyboard"));
         Act(c, "frozen", "Apps that do not respond", "Wait for the app or close it", On("frozen"));
-        c = Card(p, "Work and study");
+        c = open("a-work", "Work and study");
         Act(c, "agents", "AI agents", "Claude Code and Copilot progress, Antigravity usage and alerts", On("agents"));
-        Act(c, "progress", "Downloads and file copies", "Progress ring and done tick", On("progress"));
+        Act(c, "progress", "Downloads and file copies", null, On("progress"));
         Act(c, "meetings", "Join meetings", "Two minutes before a calendar event with a Google Meet, Zoom or Teams link", On("meetings"));
-        Act(c, "reminders", "Reminders", "Press Ctrl + Alt + M and write, for example: call mom 6pm", On("reminders"));
-        c = Card(p, "Tools");
-        Act(c, "teleprompter", "Teleprompter", "Your script under the camera, at a steady speed", On("teleprompter"));
-        Act(c, "translate", "Translate", "Select text and press Ctrl + Alt + T. The text goes to Google Translate, only when you ask", On("translate"));
-        Act(c, "ocr", "Text Capture", "Press Ctrl + Alt + O and mark a part of the screen. The text is read on this PC", On("ocr"));
+        Act(c, "reminders", "Reminders", "Press Ctrl + Alt + M and write, for example: call mom 6pm", On("reminders"), "Ctrl Alt M");
+        Act(c, "duolingo", "Duolingo", "Every evening: how long the day still is for your lesson, until you press Done today", On("duolingo"));
+        if (S("duoAt") == "") style["duoAt"] = "20:00"; AddRow(c, "Duolingo starts at", null, Pills("duoAt", new[] { "18:00", "20:00", "21:00", "22:00" }));
+        AddRow(c, "Duolingo message", null, Btn("Preview", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } if (Asked("duoTry")) Say("Click the island to open it"); }));
+        AddRow(c, "Your own figure", "Put PNG pictures with a clear background in this folder: happy, waits, bored, sad, angry and party. With only happy.png it stays the same all evening. Without pictures you see Pip.", Btn("Open folder", () => { System.IO.Directory.CreateDirectory(Sys.P("figure")); System.Diagnostics.Process.Start("explorer.exe", Sys.P("figure")); }));
+        c = open("a-tools", "Tools");
+        Act(c, "translate", "Translate", "Select text and press Ctrl + Alt + T. The text goes to Google Translate, only when you ask", On("translate"), "Ctrl Alt T");
+        Act(c, "ocr", "Text Capture", "Press Ctrl + Alt + O and mark a part of the screen. The text is read on this PC", On("ocr"), "Ctrl Alt O");
         Act(c, "notes", "Notes", "A notepad in the island. It stays on this PC", On("notes"));
-        Act(c, "keywipe", "KeyWipe", "Locks the keys while you clean them. Ctrl + Alt + Del always works", On("keywipe"));
+        Act(c, "teleprompter", "Teleprompter", "Your script under the camera, at a steady speed", On("teleprompter"));
+        Act(c, "stats", "System Stats", null, On("stats"));
         Act(c, "breather", "Breather", "Breaks for eyes, back and water. You choose them in the island", On("breather"));
-        Act(c, "stats", "System Stats", "Processor, memory, graphics, disk, network and battery", On("stats"));
+        Act(c, "keywipe", "KeyWipe", "Locks the keys while you clean them. Ctrl + Alt + Del always works", On("keywipe"));
         Act(c, "uninstall", "Uninstall", "Drop an app or a folder on the island. It ends what still runs. Apps use their own uninstaller, folders go to the Recycle Bin", On("uninstall"));
-        c = Card(p, "Screen recording");
-        AddRow(c, "Screen recording", "Press Ctrl + Alt + R to start and stop. Saved to your Videos folder.", null);
+        c = Card((StackPanel)((Border)c.Parent).Parent, "Screen recording"); AddRow(c, "Start and stop", "Saved to your Videos folder.", Keys("Ctrl Alt R"));
         AddRow(c, "Record screen sound", "Recordings include what your speakers play, not your microphone. A change counts from the next recording.", Switch(On("recSound"), s => {
             style["recSound"] = s.IsChecked == true; Save(); Say("Record screen sound: " + (s.IsChecked == true ? "on" : "off")); }));
+        factsPage = Sub("a-facts", "acts", "Activities", "Weather and calendar", null);
+    }
+    StackPanel factsPage; string into; readonly Dictionary<string, List<CheckBox>> groups = new Dictionary<string, List<CheckBox>>();
+    // the keys of a shortcut, as small key caps
+    static FrameworkElement Keys(string keys)
+    {
+        var s = HStack(); foreach (string k in keys.Split(' ')) { var t = Tx(k, 11, "Label2", FontWeights.Medium); var b = new Border { CornerRadius = new CornerRadius(5), Padding = new Thickness(6, 2, 6, 3), Margin = new Thickness(3, 0, 0, 0), Child = t, VerticalAlignment = VerticalAlignment.Center }; b.SetResourceReference(Border.BackgroundProperty, "Control"); s.Children.Add(b); } return s;
     }
     static Hint Sentence(string text)
     {

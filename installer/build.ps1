@@ -70,7 +70,8 @@ $fw = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
 # every embedded file by its name, so a stray file in these folders is never shipped
 $pics = 'cover.png', 'home-en.png', 'home-zh.png', 'island-dark.jpg', 'island-dark.mp4', 'island-light.jpg', 'island-light.mp4', 'reply-en.png', 'reply-zh.png', 'tools-en.png', 'tools-zh.png', 'wave-dark.png', 'wave-light.png'
 $fonts = @(foreach ($n in 'serif', 'slab') { foreach ($w in 3..8) { "$n-${w}00.ttf" } })
-$tour = @($pics | % { "/resource:$PSScriptRoot\tour\$_,$_" }) + @($fonts | % { "/resource:$repo\rust\fonts\$_,font-$_" }) + @(Get-ChildItem "$repo\rust\icons\*.png" | % { "/resource:$($_.FullName),icon-$($_.Name)" })
+$fonts += 'signs.ttf'
+$tour = @($pics | % { "/resource:$PSScriptRoot\tour\$_,$_" }) + @($fonts | % { "/resource:$repo\rust\fonts\$_,font-$_" })
 $v = ($Version -replace '[+-].*$')
 Set-Content "$obj\Version.cs" "[assembly: System.Reflection.AssemblyVersion(`"$v`")]" -Encoding ASCII
 $out = & "$fw\csc.exe" /nologo /target:winexe /optimize "/out:$dist\PlayIsland.exe" "/win32icon:$obj\icon.ico" `

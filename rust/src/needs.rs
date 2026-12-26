@@ -199,18 +199,28 @@ impl Model {
     /// a long reminder takes a second line
     pub fn due_size(&self) -> (f32, f32, f32) { (9.45, if self.due().map_or(false, |d| long(&d.text)) { 3.95 } else { 3.4 }, 1.05) }
     /// the page to write a reminder: a line, what it means, and what already waits
-    pub fn remind_size(&self) -> (f32, f32, f32) { (9.45, if self.reminders.is_empty() { 2.6 } else { 2.7 } + 0.72 * self.reminders.len().min(ROWS) as f32, 1.05) }
+    pub fn remind_size(&self) -> (f32, f32, f32) { (10.6, if self.reminders.is_empty() { 4.0 } else { 2.7 + REM } + 0.86 * self.reminders.len().min(ROWS) as f32, 1.2) }
 }
 const ROWS: usize = 4;
+/// the three signs of the timer page stand above the line where you write
+const REM: f32 = 1.35;
+/// "20:00" in seconds of the day; without a choice, or with nonsense, eight in the evening
+pub fn duo_time(s: Option<&str>) -> i64 { s.and_then(|s| { let (h, m) = s.split_once(':')?; let (h, m): (i64, i64) = (h.parse().ok()?, m.parse().ok()?); ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 3600 + m * 60) }).unwrap_or(20 * 3600) }
+fn hms(s: i64) -> String { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
+/// the same without seconds, for the lock screen: it only draws again once a minute
+pub fn hm(s: i64) -> String { let (h, m) = (s / 3600, s / 60 % 60); if lang::zh() { if h > 0 { format!("{h}时{m}分") } else { format!("{m} 分钟") } } else if h > 0 { format!("{h}h {m}m") } else { format!("{m} min") } }
 fn long(s: &str) -> bool { s.chars().map(|c| if c as u32 > 0x2E80 { 0.42 } else { 0.22 }).sum::<f32>() > 7.0 }
 impl Ui<'_, '_> {
     pub(crate) fn need(&self, q: R) { if self.m.need().is_none() { return; } let (ic, s, c) = self.m.need_row(); self.p.icon(ic, q.x + q.h / 2.0, q.cy(), 0.46 * self.u, c); self.label(&s, q.x + q.w - self.end(q), q.cy(), 0.42, WHITE); }
+    /// Pip looks over the lower edge at the left end, on the right how long the day still is
+    pub(crate) fn duo(&self, q: R) { let (u, p) = (self.u, self.p); let Some(s) = self.m.duo() else { return }; p.layer(q, q.h / 2.0, 1.0, || crate::pip::show(p, self.m, q.x + 0.95 * u, q.y + q.h - 0.36 * u, 1.02 * u, crate::pip::Mood::of(self.m), 0.0)); self.label(&hms(s), q.x + q.w - self.end(q), q.cy(), 0.42, crate::pip::INK); }
+    pub(crate) fn duo_page(&mut self, q: R) { let Some(s) = self.m.duo() else { return }; let t = hms(s); self.heading(q, crate::pip::PIP, crate::pip::BODY, "Duolingo", &if lang::zh() { format!("今天还剩 {t}") } else { format!("{t} left today") }); self.choices(q, &[(Act::DuoOpen, tr("Open"), crate::pip::INK), (Act::DuoDone, tr("Done today"), WHITE)]); }
     /// the choices as buttons of one size, the usual one at the right end and in colour
     pub(crate) fn choices(&mut self, q: R, v: &[(Act, &str, C)]) {
         let u = self.u; let (e, g, h) = (EDGE * u, 0.24 * u, u); let n = v.len() as f32; let w = (q.w - 2.0 * e - g * (n - 1.0)) / n;
         for (i, (a, s, c)) in v.iter().rev().enumerate() { self.cap(r(q.x + e + i as f32 * (w + g), q.y + q.h - e - h, w, h), *a, 0, s, if *c == WHITE { (WHITE.a(0.18), GREYS.1) } else { tinted(*c) }); }
     }
-    pub(crate) fn heading(&self, q: R, ic: u32, c: C, a: &str, b: &str) { let u = self.u; let x = q.x + (EDGE + 1.26) * u; let w = q.x + q.w - (EDGE + 0.1) * u - x; let (cx, cy) = (q.x + (EDGE + 0.47) * u, q.y + (EDGE + 0.47) * u); self.p.dot(cx, cy, 0.47 * u, c); sign(self.p, ic, cx, cy, if ic == EYE { 0.6 } else { 0.52 } * u, C(0.05, 0.05, 0.07, 1.0), c); self.t(a, x, cy - 0.25 * u, w, 0.42, 600, Al::L, WHITE); self.t(b, x, cy + 0.27 * u, w, 0.42, 500, Al::L, C(0.72, 0.72, 0.74, 1.0)); }
+    pub(crate) fn heading(&self, q: R, ic: u32, c: C, a: &str, b: &str) { let u = self.u; let x = q.x + (EDGE + 1.26) * u; let w = q.x + q.w - (EDGE + 0.1) * u - x; let (cx, cy) = (q.x + (EDGE + 0.47) * u, q.y + (EDGE + 0.47) * u); if ic == crate::pip::PIP { crate::pip::show(self.p, self.m, cx, cy + 0.05 * u, 1.12 * u, crate::pip::Mood::of(self.m), self.m.now); } else { self.p.dot(cx, cy, 0.47 * u, c); self.p.icon(ic, cx, cy, if ic == crate::signs::EYE { 0.6 } else { 0.52 } * u, C(0.05, 0.05, 0.07, 1.0)); } self.t(a, x, cy - 0.25 * u, w, 0.42, 600, Al::L, WHITE); self.t(b, x, cy + 0.27 * u, w, 0.42, 500, Al::L, C(0.72, 0.72, 0.74, 1.0)); }
     pub(crate) fn due_page(&mut self, q: R) { let m = self.m; let Some(d) = m.due() else { return }; let off = m.off(); let s = when(d.at + off, m.local());
         if long(&d.text) { let u = self.u; let x = q.x + (EDGE + 1.26) * u; let w = q.x + q.w - (EDGE + 0.1) * u - x; self.heading(q, 0xEA8F, AMBER, "", ""); self.p.para(&d.text, r(x, q.y + (EDGE - 0.06) * u, w, 1.1 * u), Fam::Text, 0.42 * u, 600, Al::L, WHITE); self.t(&s, x, q.y + (EDGE + 1.3) * u, w, 0.42, 500, Al::L, C(0.72, 0.72, 0.74, 1.0)); } else { self.heading(q, 0xEA8F, AMBER, &d.text, &s); }
         self.choices(q, &[(Act::Done, tr("Done"), BLUE), (Act::Later, tr("Snooze"), WHITE)]); }
@@ -220,13 +230,15 @@ impl Ui<'_, '_> {
         else { self.heading(q, 0xE7BA, AMBER, &n, tr("Not responding")); self.choices(q, &[(Act::Wait, tr("Wait"), WHITE), (Act::End, tr("Close…"), RED)]); }
     }
     pub(crate) fn remind_page(&mut self, q: R) {
-        let (u, m, p) = (self.u, self.m, self.p); let e = EDGE * u; let k = r(q.x + e, q.y + e, q.w - 2.0 * e, 0.86 * u); let off = m.off(); p.rr(k, k.h / 2.0, WHITE.a(0.12)); p.icon(0xEA8F, k.x + 0.45 * u, k.cy(), 0.42 * u, AMBER);
+        let u = self.u; let e = EDGE * u; let cy = q.y + e + 0.5 * TALL * u; self.focus_set(q.x + e, cy, q.w - 2.0 * e); self.comes(q, |ui| ui.remind_below(q, cy)); }
+    fn remind_below(&mut self, q: R, cy: f32) {
+        let (u, m, p) = (self.u, self.m, self.p); let e = EDGE * u; self.t(tr("Reminder"), q.x + e, cy, q.w - 2.0 * e, TEXT, 600, Al::R, AMBER); let q = r(q.x, q.y + REM * u, q.w, q.h - REM * u); let k = r(q.x + e, q.y + e, q.w - 2.0 * e, 0.86 * u); let off = m.off(); p.rr(k, k.h / 2.0, WHITE.a(0.12)); p.icon(0xEA8F, k.x + 0.45 * u, k.cy(), 0.42 * u, AMBER);
         let f = r(k.x + 0.9 * u, k.y, k.w - 1.3 * u, k.h); if m.typed.is_empty() { self.t(tr("Call mom 6pm"), f.x + 0.08 * u, k.cy(), f.w, 0.42, 500, Al::L, GREY); }
         // a long line shows its end, where you write
         let w = p.g.text_w(&m.typed, Fam::Text, 0.42 * u, 500); let x = f.x - (w + 0.1 * u - f.w).max(0.0); p.clip(f, || { self.t(&m.typed, x, k.cy(), w + 4.0, 0.42, 500, Al::L, WHITE); p.rr(r(x + w + 0.03 * u, k.cy() - 0.25 * u, 0.05 * u, 0.5 * u), 0.02 * u, AMBER); });
-        let got = remind(&m.typed, m.local()); let (s, c) = match &got { Some(g) => (format!("{}  ·  {}", when(g.1, m.local()), tr("Enter to save")), AMBER), None if m.typed.trim().is_empty() => (tr("6pm, in 20 min, tomorrow 9am").into(), GREY), None => (tr("Add a time: 6pm, in 20 min").into(), GREY) }; let y = k.y + k.h + 0.36 * u; self.t(&s, k.x + 0.3 * u, y, k.w - 0.6 * u, 0.42, 500, Al::L, c);
+        let got = remind(&m.typed, m.local()); let (s, c) = match &got { Some(g) => (format!("{}  ·  {}", when(g.1, m.local()), tr("Enter to save")), AMBER), None if m.typed.trim().is_empty() => (tr("6pm, in 20 min, tomorrow 9am").into(), WHITE.a(0.8)), None => (tr("Add a time: 6pm, in 20 min").into(), WHITE.a(0.8)) }; let y = k.y + k.h + 0.36 * u; self.t(&s, k.x + 0.3 * u, y, k.w - 0.6 * u, 0.42, 500, Al::L, c);
         for (i, d) in m.reminders.iter().take(ROWS).enumerate() {
-            let y = q.y + (2.46 + 0.72 * i as f32) * u; let s = when(d.at + off, m.local()); let x1 = k.x + k.w - 0.75 * u; let ws = self.w(&s, 0.42); self.t(&d.text, k.x + 0.3 * u, y, x1 - ws - 0.3 * u - k.x - 0.3 * u, 0.42, 500, Al::L, WHITE); self.t(&s, x1 - ws - 2.0, y, ws + 4.0, 0.42, 600, Al::L, GREY); self.button(k.x + k.w - 0.3 * u, y, 0.26 * u, Act::Forget(i), 0xE711, WHITE.a(0.14), WHITE);
+            let y = q.y + (2.52 + 0.86 * i as f32) * u; let s = when(d.at + off, m.local()); let x1 = k.x + k.w - 0.98 * u; let ws = self.w(&s, 0.42); self.t(&d.text, k.x + 0.3 * u, y, x1 - ws - 0.3 * u - k.x - 0.3 * u, 0.42, 500, Al::L, WHITE); self.t(&s, x1 - ws - 2.0, y, ws + 4.0, 0.42, 600, Al::L, GREY); self.button(k.x + k.w - 0.4 * u, y, 0.38 * u, Act::Forget(i), 0xE711, WHITE.a(0.14), WHITE);
         }
     }
     /// black on white with a wide edge and whole pixels: what a camera reads best

@@ -364,7 +364,11 @@ partial class SettingsUi
     Window win;
     Dictionary<string, object> style;
     JavaScriptSerializer json = new JavaScriptSerializer();
-    FontFamily glyphFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+    // our own signs (rust/icons/signs.py); what we have not drawn comes from Windows
+    static string SignFont() { return new Uri(FontDir() + "\\").AbsoluteUri + "#PlayIsland Signs, Segoe Fluent Icons, Segoe MDL2 Assets"; }
+    // the windows name the symbol font of Windows: they get ours before it
+    static object Xaml(string name) { using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)) using (var r = new StreamReader(s)) return XamlReader.Parse(r.ReadToEnd().Replace("Segoe Fluent Icons, Segoe MDL2 Assets", System.Security.SecurityElement.Escape(SignFont()))); }
+    FontFamily glyphFont = new FontFamily(SignFont());
     Dictionary<string, ScrollViewer> pages = new Dictionary<string, ScrollViewer>();
     Dictionary<string, RadioButton> navs = new Dictionary<string, RadioButton>();
     StackPanel nav; Grid pageHost;
@@ -505,7 +509,7 @@ partial class SettingsUi
         var sign = Tx(G(glyph), 12, "#FFFFFF"); sign.FontFamily = glyphFont; sign.HorizontalAlignment = HorizontalAlignment.Center; sign.VerticalAlignment = VerticalAlignment.Center;
         var g = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(6), Background = Br(colour), Margin = new Thickness(0, 0, 10, 0), Child = sign }; var l = Tx(label, 13, null, FontWeights.Medium); l.VerticalAlignment = VerticalAlignment.Center;
         rb.Content = HStack(g, l);
-        rb.Checked += delegate { ShowPage(key); }; nav.Children.Add(rb); navs[key] = rb;
+        rb.Checked += delegate { ShowPage(key); }; rb.Click += delegate { ShowPage(key); }; nav.Children.Add(rb); navs[key] = rb;   // a click on the chosen one leads back from a page below it
         var sv = new ScrollViewer(); sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; sv.Visibility = Visibility.Collapsed; sv.Focusable = false;
         var sp = new StackPanel(); sp.Margin = new Thickness(32, 30, 32, 36); sv.Content = sp;
         sp.RenderTransform = new TranslateTransform();
@@ -513,20 +517,41 @@ partial class SettingsUi
         if (sub != null) { var s = Tx(sub, 13, "Label2"); s.LineHeight = 18; s.Margin = new Thickness(0, 4, 0, 4); sp.Children.Add(s); }
         pageHost.Children.Add(sv); pages[key] = sv; if (key != "look") SoftTop(sv); return sp;
     }
+    // a page below another one, with the way back above its title
+    readonly Dictionary<string, string> under = new Dictionary<string, string>();
+    string Root(string key) { string r; return key != null && under.TryGetValue(key, out r) ? r : key; }
+    StackPanel Sub(string key, string parent, string parentTitle, string title, string sub)
+    {
+        under[key] = parent; var sv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Visibility = Visibility.Collapsed, Focusable = false }; var sp = new StackPanel { Margin = new Thickness(32, 22, 32, 36), RenderTransform = new TranslateTransform() }; sv.Content = sp;
+        var arrow = Tx(G(0xE76B), 10); arrow.FontFamily = glyphFont; arrow.VerticalAlignment = VerticalAlignment.Center; arrow.Margin = new Thickness(0, 1, 7, 0);
+        var back = new Button { Style = (Style)Res("Btn"), Content = HStack(arrow, Tx(parentTitle, 13)), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) }; AutomationProperties.SetName(back, Lang.T("Back")); back.Click += delegate { ShowPage(parent); }; sp.Children.Add(back);
+        sp.Children.Add(Tx(title, 24, "Label", FontWeights.SemiBold)); if (sub != null) { var s = Tx(sub, 13, "Label2"); s.Margin = new Thickness(0, 4, 0, 0); sp.Children.Add(s); }
+        pageHost.Children.Add(sv); pages[key] = sv; SoftTop(sv); return sp;
+    }
+    // a row that opens another page: a sign on a coloured tile if it has one, the title, what is set now, an arrow
+    void Link(StackPanel card, string key, string title, int glyph, string colour)
+    {
+        Sep(card); var now = Tx("", 13, "Label2"); now.VerticalAlignment = VerticalAlignment.Center; links[key] = now; var go = Tx(G(0xE76C), 10, "Label2"); go.FontFamily = glyphFont; go.VerticalAlignment = VerticalAlignment.Center; go.Margin = new Thickness(10, 1, 0, 0);
+        var row = new DockPanel(); var right = HStack(now, go); DockPanel.SetDock(right, Dock.Right); row.Children.Add(right);
+        if (glyph > 0) { var sign = Tx(G(glyph), 12, "#FFFFFF"); sign.FontFamily = glyphFont; sign.HorizontalAlignment = HorizontalAlignment.Center; sign.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(6.5), Background = Br(colour), Margin = new Thickness(0, 0, 11, 0), Child = sign }); }
+        var t = Tx(title, 13); t.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(t);
+        var b = new Button { Style = (Style)Res("Line"), Content = row }; b.Click += delegate { ShowPage(key); }; AutomationProperties.SetName(b, Lang.T(title)); card.Children.Add(b);
+    }
     string shown;
     void ShowPage(string key)
     {
+        string root = Root(key); if (navs[root].IsChecked != true) navs[root].IsChecked = true;
         foreach (var kv in pages) kv.Value.Visibility = kv.Key == key ? Visibility.Visible : Visibility.Collapsed;
-        if (navs[key].IsChecked != true) navs[key].IsChecked = true;
         if (shown == key) return;
-        Stage(key);
+        bool back = shown != null && Root(shown) == shown || shown == null ? false : Root(shown) == key, deeper = key != root; if (root != Root(shown) || root == "look") Stage(root);
         // new page settles in: short fade and 6 px rise (skipped when animations are off)
         var sv = pages[key]; var sp = (FrameworkElement)sv.Content; sv.ScrollToTop();
         if (shown != null && Motion)
         {
             var tt = (TranslateTransform)sp.RenderTransform;
             sv.BeginAnimation(UIElement.OpacityProperty, null); tt.BeginAnimation(TranslateTransform.YProperty, null);   // drop the held end value of the last visit
-            sv.Opacity = 0; tt.Y = 6;
+            bool side = back || deeper; tt.BeginAnimation(TranslateTransform.XProperty, null); tt.X = side ? (back ? -18 : 18) : 0; if (side) Ease(tt, TranslateTransform.XProperty, 0, 280, null);
+            sv.Opacity = 0; tt.Y = side ? 0 : 6;
             Ease(sv, UIElement.OpacityProperty, 1, 180, null);
             Ease((TranslateTransform)sp.RenderTransform, TranslateTransform.YProperty, 0, 240, null);
         }
@@ -547,19 +572,20 @@ partial class SettingsUi
         var s = new Border(); s.Height = 1; s.SetResourceReference(Border.BackgroundProperty, "Separator"); s.Margin = new Thickness(14, 0, 0, 0); card.Children.Add(s);
     }
     class Row { public Grid Grid; public TextBlock Hint; }
-    static Row AddRow(StackPanel card, string title, string hint, FrameworkElement control)
+    // one short line. What needs an explanation has an info button, and the text opens below. `open`: the text is a state that has to be seen
+    static Row AddRow(StackPanel card, string title, string hint, FrameworkElement control, bool open = false)
     {
         Sep(card);
         var g = new Grid(); g.Margin = new Thickness(14, 11, 14, 11); g.MinHeight = 28;
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var tx = new StackPanel(); tx.VerticalAlignment = VerticalAlignment.Center; 
-        bool more = hint != null && Hint.Long(hint); TextBlock h = more ? Sentence(hint) : Note(hint ?? "");
+        bool more = !open && !string.IsNullOrEmpty(hint); TextBlock h = more ? Sentence(hint) : Note(hint ?? "");
         if (!more) tx.Children.Add(Tx(title, 13));
         else
         {
-            var info = new Button { Content = "\uE946", Style = (Style)card.FindResource("Info") }; AutomationProperties.SetName(info, Lang.T("More about this")); info.Click += delegate { var a = (Hint)h; a.Open = !a.Open; a.Show(); }; tx.Children.Add(HStack(Tx(title, 13), info));
-        } h.Margin = new Thickness(0, 2, 0, 0); if (string.IsNullOrEmpty(hint)) h.Visibility = Visibility.Collapsed;
+            var info = new Button { Content = "\uE946", Style = (Style)card.FindResource("Info") }; AutomationProperties.SetName(info, Lang.T("More about this")); info.Click += delegate { h.Visibility = h.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; }; tx.Children.Add(HStack(Tx(title, 13), info));
+        } h.Margin = new Thickness(0, 3, 0, 0); if (more || string.IsNullOrEmpty(hint)) h.Visibility = Visibility.Collapsed;
         tx.Children.Add(h); g.Children.Add(tx);
         if (control != null)
         {
@@ -572,7 +598,7 @@ partial class SettingsUi
     // a wide control stands below the text, and all of the text is there
     static void AddBelow(StackPanel card, string title, string hint, FrameworkElement control)
     {
-        var r = AddRow(card, title, null, null); r.Hint.Text = Lang.T(hint); r.Hint.Visibility = Visibility.Visible; control.Margin = new Thickness(0, 9, 0, 0); ((StackPanel)r.Hint.Parent).Children.Add(control);
+        var r = AddRow(card, title, hint, null); control.Margin = new Thickness(0, 9, 0, 0); ((StackPanel)r.Hint.Parent).Children.Add(control);
     }
     static void AddBlock(StackPanel card, string title, FrameworkElement control)
     {
@@ -708,7 +734,7 @@ partial class SettingsUi
     void Build()
     {
         LoadStyle();
-        using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml")) win = (Window)XamlReader.Load(s);
+        win = (Window)Xaml("Settings.xaml");
         win.SourceInitialized += delegate {   // Windows 11 rounded corners + shadow (ignored on Windows 10)
             var hwnd = new System.Windows.Interop.WindowInteropHelper(win).Handle;
             int round = 2; DwmSetWindowAttribute(hwnd, 33, ref round, 4);
@@ -767,7 +793,7 @@ partial class SettingsUi
 
     void BuildLook()
     {
-        var p = Page("look", 0xE771, "#5E5CE6", "Lock Screen", "Lock Screen", "Your name, picture, clock and wallpaper.");
+        var p = Page("look", 0xE771, "#5E5CE6", "Lock Screen", "Lock Screen", null);
         var pg = new Grid();
         pg.Children.Add(new Border { Width = 92, Height = 22, CornerRadius = new CornerRadius(11), Background = Brushes.Black, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 8, 0, 0) });
         var top = new StackPanel { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 36, 0, 0) };
@@ -781,12 +807,13 @@ partial class SettingsUi
         var ph = Tx("Enter Password", 11, "#CCFFFFFF"); ph.VerticalAlignment = VerticalAlignment.Center; pBox.Child = HStack(new Border { Width = 1.4, Height = 14, Background = Brushes.White, Margin = new Thickness(11, 0, 2, 0) }, ph);
         bot.Children.Add(pBox); pg.Children.Add(bot); LookStage(p, pg);
 
-        var c = Card(p, "Profile");
+        LockRows(Card(p, null)); var go = Card(p, null); Link(go, "me", "Profile", 0xE77B, "#0A84FF"); Link(go, "clock", "Clock", 0xE823, "#FF9500"); Link(go, "wall", "Wallpaper", 0xE8B9, "#34C759"); Link(go, "next", "Up next", 0xE8D6, "#FF2D55");
+        var c = Card(Sub("me", "look", "Lock Screen", "Profile", null), null);
         var nameBox = new TextBox(); nameBox.Text = Name();
         Action saveName = () => { string t = nameBox.Text.Trim(); if (t.Length > 0 && t != Name()) { File.WriteAllText(Sys.P("name.txt"), t, new UTF8Encoding(true)); UpdatePreview(); UpdateAvatars(); Say("Name saved"); } };
         nameBox.LostFocus += delegate { saveName(); };
         nameBox.KeyDown += (o, e) => { if (e.Key == System.Windows.Input.Key.Return) saveName(); };
-        AddRow(c, "Name", "Shown under your picture.", nameBox);
+        AddRow(c, "Name", null, nameBox);
         var cityBox = new TextBox(); cityBox.Text = S("city"); AutomationProperties.SetName(cityBox, "City");
         Action findCity = () => {
             string q = cityBox.Text.Trim(); if (q == S("city")) return;
@@ -813,10 +840,10 @@ partial class SettingsUi
         };
         cityBox.LostFocus += delegate { findCity(); };
         cityBox.KeyDown += (o, e) => { if (e.Key == System.Windows.Input.Key.Return) findCity(); };
-        AddRow(c, "City", "For the weather, air quality and sunset; the name goes to open-meteo.com. Empty: off.", cityBox);
+        var facts = Card(factsPage, null); AddRow(facts, "City", "For the weather, air quality and sunset; the name goes to open-meteo.com. Empty: off.", cityBox);
         // the secret iCal address: read only, kept in a file of this PC, never shown again
         var calBox = new PasswordBox(); calBox.Width = 150; AutomationProperties.SetName(calBox, "Google Calendar secret address"); string calFile = Sys.P("calendar.txt");
-        AddBelow(c, "Google Calendar", "Shows your events in the island. In Google Calendar on the web: Settings, your calendar, Integrate calendar, copy \"Secret address in iCal format\". Anyone with this address can read your calendar, so keep it private.", HStack(calBox,
+        AddBelow(facts, "Google Calendar", "Shows your events in the island. In Google Calendar on the web: Settings, your calendar, Integrate calendar, copy \"Secret address in iCal format\". Anyone with this address can read your calendar, so keep it private.", HStack(calBox,
             Btn("Connect", () => {
                 string u = calBox.Password.Trim(); Uri uri; if (!Uri.TryCreate(u, UriKind.Absolute, out uri) || uri.Scheme != "https") { Say("Paste the secret address, it starts with https://"); return; }
                 Say("Checking the calendar...");
@@ -832,14 +859,14 @@ partial class SettingsUi
                 });
             }),
             Btn("Disconnect", () => { if (!File.Exists(calFile)) { Say("No calendar is connected"); return; } File.Delete(calFile); style["calendarAt"] = ""; Save(); Say("Google Calendar is disconnected"); })));
-        AddRow(c, "Picture", "A photo, or your initials.", HStack(
+        AddRow(c, "Picture", null, HStack(
             Btn("Choose photo...", () => { string f = PickFile("Pictures|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"); if (f != null) { File.Copy(f, Sys.P("avatar.jpg"), true); UpdateAvatars(); Say("Picture saved"); } }),
             Btn("Use initials", () => { try { File.Delete(Sys.P("avatar.jpg")); } catch (Exception ex) { Say("Could not remove the photo: " + ex.Message); return; } UpdateAvatars(); Say("Using initials"); })));
 
-        c = Card(p, "Music");
+        c = Card(Sub("next", "look", "Lock Screen", "Up next", null), null);
         AddRow(c, "Playing Next from BitChord", "Press Connect, then in BitChord open Settings, Connect to Phone, and choose PlayIsland. Both show the same number: click the island to allow it. If Windows asks about the firewall you can press Cancel. Later BitChord mostly shows PlayIsland as not connected: it only looks in once for each song, so your lyrics there stay fast.", Btn("Connect", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } if (Asked("bitchord")) Say("Now choose PlayIsland in BitChord"); }));
-        ClockCard(p);
-        WallCard(p);
+        ClockCard(Sub("clock", "look", "Lock Screen", "Clock", null));
+        WallCard(Sub("wall", "look", "Lock Screen", "Wallpaper", null));
     }
     // date and clock of the preview, as the lock draws them
     void Clocks()
@@ -860,11 +887,24 @@ partial class SettingsUi
         }
     }
 
+    void LockRows(StackPanel c)
+    {
+        AddRow(c, "PlayIsland lock screen", "Off keeps only the Dynamic Island: Win + L and waking from sleep show the Windows lock screen (or WacOS's Mac one) instead.", Switch(On("lockScreen"), sw => {
+            bool on = sw.IsChecked == true; style["lockScreen"] = on; Save();
+            if (!on && Sys.WinL()) { Sys.SetWinL(false); winlSw.IsChecked = false; }   // give Win + L back to the real lock screen
+            Say("Lock screen: " + (on ? "PlayIsland" : "Windows / WacOS")); }));
+        AddRow(c, "Use Win + L for PlayIsland", "Turns off Windows' own lock so Win + L shows PlayIsland instead. Restart PlayIsland after changing.", winlSw = Switch(Sys.WinL(), sw => {
+            Sys.SetWinL(sw.IsChecked == true); sw.IsChecked = Sys.WinL(); Say("Win + L: " + (sw.IsChecked == true ? "PlayIsland" : "Windows lock")); }));
+        AddRow(c, "Show PlayIsland at logon", "Locks right after Windows signs you in. With Windows auto sign-in this makes PlayIsland the only screen at restart, but it is cosmetic: Ctrl + Alt + Del still gets past it. Needs Start with Windows.", Switch(style.ContainsKey("logonLock") && style["logonLock"] is bool && (bool)style["logonLock"], sw => {
+            bool on = sw.IsChecked == true; style["logonLock"] = on; Save();
+            if (on) { Sys.SetStartup(true); bootSw.IsChecked = Sys.StartsWithWindows(); }   // also moves an older shortcut to FakeLock.exe --logon
+            Say("Show PlayIsland at logon: " + (on ? "on" : "off")); }));
+    }
     void BuildFace()
     {
-        var p = Page("face", 0xEB68, "#34C759", "Face ID", "Face ID", "Unlock by looking at your webcam.");
+        var p = Page("face", 0xEB68, "#34C759", "Face ID", "Face ID", null);
         var c = Card(p, null);
-        faceHint = AddRow(c, "Face ID", "Checking...", null).Hint;
+        faceHint = AddRow(c, "Face ID", "Checking...", null, true).Hint;
         AddRow(c, "Scan my face when the lock appears", "Off: click the notch to scan.", Switch(On("faceId"), s => { style["faceId"] = s.IsChecked == true; Save(); }));
         AddRow(c, "Unlock as soon as my face matches", "Off: after the scan, press any key or click to open (like the iPhone).", Switch(On("faceAuto"), s => { style["faceAuto"] = s.IsChecked == true; Save(); }));
         c = Card(p, "Camera");
@@ -903,7 +943,7 @@ partial class SettingsUi
 
     void BuildIsland()
     {
-        var p = Page("island", 0xE8A1, "#1D1D1F", "Dynamic Island", "Dynamic Island", "Its shape, size and place.");
+        var p = Page("island", 0xE8A1, "#1D1D1F", "Dynamic Island", "Dynamic Island", null);
         var c = Card(p, null);
         AddRow(c, "Dynamic Island", "Off hides the whole notch on the desktop. The lock screen keeps its own.", Switch(On("notch"), s => {
             style["notch"] = s.IsChecked == true; Save(); ShowIsland(prevH, prevY); Say("Dynamic Island: " + (s.IsChecked == true ? "on" : "off")); }));
@@ -914,8 +954,8 @@ partial class SettingsUi
             string v = k; var r = new RadioButton { Style = (Style)Res("Pill"), GroupName = "shape", Content = Lang.T(k == "island" ? "Floating pill" : "Notch"), IsChecked = (S("shape") == "island") == (k == "island") };
             r.Checked += delegate { style["shape"] = v; Save(); ShowIsland(prevH, prevY); if (!Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } }; shapes.Children.Add(r);
         }
-        AddRow(c, "Home page", "Choose the widgets you see when the island opens.", Btn("Edit", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } Asked("editHome"); }));
-        AddRow(c, "Island shape", "A floating pill like the iPhone, or a notch at the top edge.", Segment(shapes));
+        AddRow(c, "Home page", null, Btn("Edit", () => { if (Sys.LockPids().Count == 0) { Say("Start PlayIsland first"); return; } Asked("editHome"); }));
+        AddRow(c, "Island shape", null, Segment(shapes));
         // island height and up/down nudge, for menu bars that differ per PC; read at start, so PlayIsland restarts on release
         Func<string, double, double, double, string, FrameworkElement> slide = (key, min, max, def, unit) => {
             bool live = key == "pageSize"; Action again = () => { if (!live && !Sys.Off && Sys.LockPids().Count > 0) { Sys.StopLock(); Sys.StartLock(); } };   // the size of the pages is read at once
@@ -926,9 +966,11 @@ partial class SettingsUi
             sl.PreviewMouseLeftButtonUp += delegate { style[key] = sl.Value; Save(); again(); };
             sl.LostKeyboardFocus += delegate { if (!style.ContainsKey(key) || Convert.ToDouble(style[key]) != sl.Value) { style[key] = sl.Value; Save(); again(); } };
             return HStack(sl, t); };
-        AddRow(c, "Page size", "How large the open island and its text are.", slide("pageSize", 100, 170, 105, "%"));
+        c = Card(p, "Size");
+        AddRow(c, "Page size", null, slide("pageSize", 100, 170, 105, "%"));
         AddRow(c, "Island height", "Size of the island compared to the menu bar. PlayIsland restarts in the background to apply.", slide("islandHeight", 60, 140, 100, "%"));
         AddRow(c, "Island position", "Moves the island up (minus) or down (plus) to center it in your menu bar.", slide("islandOffset", -15, 15, 0, " px"));
+        c = Card(p, "Look");
         AddRow(c, "Liquid glass", "Clear glass on the island, the lock screen and in Settings. Off: a soft blur instead. It uses less power.", Switch(On("glass"), s => { style["glass"] = s.IsChecked == true; Liquid.On = s.IsChecked == true; Save(); Say("Liquid glass: " + (s.IsChecked == true ? "on" : "off")); }));
         AddRow(c, "Bend the desktop", "The bottom of an open page is glass that bends the windows behind it. While a page is open, other screen recorders do not see the island. Off: a soft blur.", Switch(On("bend"), s => { style["bend"] = s.IsChecked == true; Save(); Say("Bend the desktop: " + (s.IsChecked == true ? "on" : "off")); }));
         AddRow(c, "Slide away over windows", "The island leaves the screen while a window is under it, so it never covers a tab or a title. It comes back for a new song, a message or a call, and when the mouse rests at the top edge. For Windows without a menu bar at the top.", tuckSw = Switch(Slides(), s => {
@@ -937,7 +979,7 @@ partial class SettingsUi
 
     void BuildPassword()
     {
-        var p = Page("password", 0xE8D7, "#8E8E93", "Password", "Password", "The password that opens PlayIsland.");
+        var p = Page("password", 0xE8D7, "#8E8E93", "Password", "Password", null);
         var c = Card(p, null);
         oldPw = new PasswordBox(); newPw = new PasswordBox(); newPw2 = new PasswordBox();
         oldRow = AddRow(c, "Current password", null, oldPw).Grid;
@@ -1042,26 +1084,16 @@ partial class SettingsUi
     void BuildGeneral()
     {
         const string repo = "https://github.com/lamjs06/PlayIsland";
-        var p = Page("general", 0xE713, "#8E8E93", "General", "General", "Language, start and updates.");
+        var p = Page("general", 0xE713, "#8E8E93", "General", "General", null);
         var c = Card(p, null);
-        AddRow(c, "Language", "The island, the lock screen and Settings.", LangPick());
-        AddRow(c, "Welcome tour", "A short look at what PlayIsland can do.", Btn("Show", () => { if (File.Exists(Sys.P("owner.txt"))) ShowChoice(); else ShowTour(); }));
-        AddRow(c, "What's new", "What the last big update brought.", Btn("Show", ShowNews));
+        AddRow(c, "Language", null, LangPick());
+        AddRow(c, "Welcome tour", null, Btn("Show", () => { if (File.Exists(Sys.P("owner.txt"))) ShowChoice(); else ShowTour(); }));
+        AddRow(c, "What's new", null, Btn("Show", ShowNews));
         c = Card(p, "Startup");
-        AddRow(c, "Start with Windows", "Run PlayIsland in the background when you sign in.", bootSw = Switch(Sys.StartsWithWindows(), sw => {
+        AddRow(c, "Start with Windows", null, bootSw = Switch(Sys.StartsWithWindows(), sw => {
             Sys.SetStartup(sw.IsChecked == true); sw.IsChecked = Sys.StartsWithWindows(); Say("Start with Windows: " + (sw.IsChecked == true ? "on" : "off")); }));
-        AddRow(c, "Use Win + L for PlayIsland", "Turns off Windows' own lock so Win + L shows PlayIsland instead. Restart PlayIsland after changing.", winlSw = Switch(Sys.WinL(), sw => {
-            Sys.SetWinL(sw.IsChecked == true); sw.IsChecked = Sys.WinL(); Say("Win + L: " + (sw.IsChecked == true ? "PlayIsland" : "Windows lock")); }));
-        AddRow(c, "PlayIsland lock screen", "Off keeps only the Dynamic Island: Win + L and waking from sleep show the Windows lock screen (or WacOS's Mac one) instead.", Switch(On("lockScreen"), sw => {
-            bool on = sw.IsChecked == true; style["lockScreen"] = on; Save();
-            if (!on && Sys.WinL()) { Sys.SetWinL(false); winlSw.IsChecked = false; }   // give Win + L back to the real lock screen
-            Say("Lock screen: " + (on ? "PlayIsland" : "Windows / WacOS")); }));
-        AddRow(c, "Show PlayIsland at logon", "Locks right after Windows signs you in. With Windows auto sign-in this makes PlayIsland the only screen at restart, but it is cosmetic: Ctrl + Alt + Del still gets past it. Needs Start with Windows.", Switch(style.ContainsKey("logonLock") && style["logonLock"] is bool && (bool)style["logonLock"], sw => {
-            bool on = sw.IsChecked == true; style["logonLock"] = on; Save();
-            if (on) { Sys.SetStartup(true); bootSw.IsChecked = Sys.StartsWithWindows(); }   // also moves an older shortcut to FakeLock.exe --logon
-            Say("Show PlayIsland at logon: " + (on ? "on" : "off")); }));
         c = Card(p, "Updates");
-        var row = AddRow(c, "PlayIsland " + version.Split('+')[0], "Checking for updates...", null);
+        var row = AddRow(c, "PlayIsland " + version.Split('+')[0], "Checking for updates...", null, true);
         updText = row.Hint; updText.Visibility = Visibility.Visible;
         updBtn = Btn("Check again", () => CheckUpdate(), "Btn");
         updBtn.Margin = new Thickness(16, 0, 0, 0); updBtn.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(updBtn, 1); row.Grid.Children.Add(updBtn);

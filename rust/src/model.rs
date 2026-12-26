@@ -28,7 +28,8 @@ impl Prog { /// the ring runs to a new value in 450 ms
     pub fn shown(&self, now: f64) -> Option<f32> { use crate::anim::*; self.t.map(|t| atf((now - self.at) * 1000.0, &[(0.0, self.from as f64, E::Lin), (450.0, t as f64, E::Spring)]).clamp(0.0, 1.0)) } }
 /// what can run for longer than a message
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Live { Rec, Ai, Prog, Timer, Media }
+pub enum Live { Rec, Ai, Prog, Timer, Media, /// a lesson waits, until midnight
+    Duo }
 /// the minute ruler of the timer: `p` is the minute under the mark
 #[derive(Clone, Default)]
 pub struct Ruler { pub p: f64, pub v: f64, pub to: f64, /// mouse x and `p` when the drag began, then the last 100 ms
@@ -126,19 +127,18 @@ pub struct Clock { pub y: i32, pub mo: u32, pub d: u32, pub h: u32, pub mi: u32,
 #[derive(Default)]
 pub struct Enroll { pub at: f64, pub pic: Option<Bmp>, pub soft: Option<Bmp>, pub dirs: [Option<f64>; 4], pub center: bool, pub end: Option<(bool, f64)> }
 /// a permission Claude waits for.
-/// the mouse on a button: where, since when, and when it was let go
-#[derive(Clone, Copy)]
-pub struct Press { pub x: f32, pub y: f32, pub at: f64, pub up: Option<f64> }
-impl Press { pub fn new(x: f32, y: f32, at: f64) -> Self { Press { x, y, at, up: None } } pub fn moves(&self, now: f64) -> bool { self.up.map_or(now - self.at < 0.3, |u| now - u < WOBBLE) } }
-/// seconds a button wobbles after it was let go
-pub const WOBBLE: f64 = 0.8;
+pub use crate::jelly::Press;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask { pub id: u32, pub tool: String, pub what: String }
 pub struct Model { /// the tools and the widgets of Home
     pub x: crate::tools::Tools, /// the desktop under the island's window, while its glass bends it
     pub behind: Option<crate::gfx::Bmp>,
     /// the last click and when: the button under it wobbles like jelly
-    pub press: Option<Press>, /// the drop of glass on the slider in your hand, and where you hold it
+    pub press: Option<Press>, /// since when the mouse is on what it is on
+    pub hover_at: f64, /// when the reminder for Duolingo starts, in seconds of the day; none = off
+    pub duo_at: Option<i64>, /// your own pictures instead of Pip (pip.rs)
+    pub figure: Vec<(crate::pip::Mood, Bmp)>, /// Settings shows the message now, with every mood in turn: since when
+    pub duo_try: Option<f64>, /// the drop of glass on the slider in your hand, and where you hold it
     pub knob: crate::drop::Knob, pub seek: Option<f32>, /// how see-through the bottom of an open page is: 0 black, 1 nothing left
     pub clear: f32, pub now: f64, pub clock: Clock, pub media: Option<Media>, pub art: Option<Bmp>, pub old_art: Option<Bmp>, pub flip_at: f64, pub accent: C, pub lines: Vec<Line>,
     pub agents: Vec<Agent>, pub call: Option<Call>, /// the call that just went, so its picture can fade out
@@ -171,7 +171,7 @@ pub struct Model { /// the tools and the widgets of Home
     pub typed: String, pub hung: Option<crate::needs::Hung>, /// Close was pressed once
     pub hung_sure: bool, pub qr: Option<(usize, Vec<bool>)>,
 }
-impl Default for Model { fn default() -> Self { Model { behind: None, icons: Default::default(), files: Default::default(), x: Default::default(), was_call: None, press: None, knob: Default::default(), seek: None, clear: 0.0, now: 0.0, clock: Clock::default(), media: None, art: None, old_art: None, flip_at: -9.0, accent: WHITE, lines: vec![], agents: vec![], call: None, progs: vec![],
+impl Default for Model { fn default() -> Self { Model { behind: None, icons: Default::default(), files: Default::default(), x: Default::default(), was_call: None, press: None, hover_at: -9.0, duo_at: None, figure: vec![], duo_try: None, knob: Default::default(), seek: None, clear: 0.0, now: 0.0, clock: Clock::default(), media: None, art: None, old_art: None, flip_at: -9.0, accent: WHITE, lines: vec![], agents: vec![], call: None, progs: vec![],
     timer: None, timer_paused: None, awake: None, weather: None, events: vec![], cal_on: false, day: None, month: 0, battery: None, note: None, scan: (Scan::Rest, 0.0, Scan::Rest, 0.0), buds: None, buds_on: None, buds_power: None, buds_mode: None, mouse: None, clips: vec![], glance: None, ear: Default::default(), ear_held: false, ear_no: -9.0, asks: vec![], enroll: None, light: None, rec: None, cam: false, mic: false, tray: vec![], live: vec![], pinned: None, fold: None, timer_done: None, timer_total: 0.0, ruler: Ruler { p: 15.0, to: 15.0, shown: 15, ..Default::default() }, toast: None, queue: vec![], toast_app: String::new(), toast_c: WHITE, ready: false, toast_icon: None, drag: false, private: None, vpn: false, unix: 0, code: None, meet: None, reminders: vec![], rem_on: true, typed: String::new(), hung: None, hung_sure: false, qr: None } } }
 impl Model {
     pub fn enroll_end(&self) -> Option<(bool, f64)> { self.enroll.as_ref().and_then(|e| e.end) }
@@ -186,16 +186,16 @@ impl Model {
         for l in &mut self.live { if l.1.is_none() && !on.contains(&l.0) { l.1 = Some(self.now); } } self.live.retain(|l| l.1.map_or(true, |t| self.now - t < 10.0)); if self.pinned.map_or(false, |p| !on.contains(&p)) { self.pinned = None; }
     }
     pub fn let_go(&mut self) { let now = self.now; if let Some(p) = &mut self.press { if p.up.is_none() { p.up = Some(now.max(p.at + 0.09)); } } }
-    /// how much the button `q` is stretched: it swells while it is held, and wobbles like jelly when it is let go
-    pub fn jelly(&self, q: crate::gfx::R) -> (f32, f32) {
-        let Some(p) = self.press.filter(|p| q.has(p.x, p.y)) else { return (1.0, 1.0) }; let grown = |t: f64| 1.0 - (-22.0 * t.max(0.0) as f32).exp();
-        match p.up.filter(|u| self.now > *u) { None => { let k = 1.0 + 0.14 * grown(self.now - p.at); (k, k) } Some(u) => { let t = (self.now - u) as f32; if t > WOBBLE as f32 { return (1.0, 1.0); } let a = 0.15 * grown(u - p.at) * (-7.0 * t).exp(); (1.0 + a * (19.0 * t).cos(), 1.0 + a * (19.0 * t + 1.1).cos()) } }
+    /// the newest first, or the one you chose. A file that is on its way with Quick Share stands before all of them, the lesson of Duolingo behind them
+    pub fn order(&self) -> Vec<Live> {
+        let mut v: Vec<Live> = self.live.iter().filter(|l| l.1.is_none()).map(|l| l.0).collect(); let to = |v: &mut Vec<Live>, k: Live, end: bool| if let Some(i) = v.iter().position(|x| *x == k) { let k = v.remove(i); v.insert(if end { v.len() } else { 0 }, k); };
+        to(&mut v, Live::Duo, true); if let Some(p) = self.pinned { to(&mut v, p, false); } if self.sharing().is_some() { to(&mut v, Live::Prog, false); } v
     }
-    /// how far a button is pressed: 1 while it is held, and it sinks back after
-    pub fn push(&self, q: crate::gfx::R) -> f32 { let Some(p) = self.press.filter(|p| q.has(p.x, p.y)) else { return 0.0 }; let up = |t: f64| 1.0 - (-22.0 * t.max(0.0) as f32).exp(); match p.up.filter(|u| self.now > *u) { None => up(self.now - p.at), Some(u) => { let k = up(u - p.at) * (-9.0 * (self.now - u) as f32).exp(); if k < 0.03 { 0.0 } else { k } } } }
-    pub fn order(&self) -> Vec<Live> { let mut v: Vec<Live> = self.live.iter().filter(|l| l.1.is_none()).map(|l| l.0).collect(); if let Some(i) = self.pinned.and_then(|p| v.iter().position(|k| *k == p)) { let k = v.remove(i); v.insert(0, k); } v }
+    pub fn sharing(&self) -> Option<&Prog> { self.progs.iter().find(|p| p.id == "qs") }
+    /// seconds left today for the lesson of Duolingo, from the time you set until you say it is done
+    pub fn duo(&self) -> Option<i64> { let c = self.clock; let s = (c.h * 3600 + c.mi * 60 + c.s) as i64; (self.duo_try.is_some() || self.duo_at.map_or(false, |at| s >= at) && self.x.duo_done != self.today()).then_some(86400 - s) }
     /// the running copy or download that is furthest
-    pub fn prog(&self) -> Option<&Prog> { self.progs.iter().filter(|p| !p.done).max_by(|a, b| a.t.unwrap_or(-1.0).total_cmp(&b.t.unwrap_or(-1.0))) }
+    pub fn prog(&self) -> Option<&Prog> { self.sharing().filter(|p| !p.done).or_else(|| self.progs.iter().filter(|p| !p.done).max_by(|a, b| a.t.unwrap_or(-1.0).total_cmp(&b.t.unwrap_or(-1.0)))) }
     pub fn prog_moves(&self) -> bool { self.progs.iter().any(|p| p.t.is_none() || self.now - p.at < 0.5) }
     pub fn timing(&self) -> bool { self.timer_done.is_some() || self.timer_left().is_some() }
     /// how much of the timer is left, 0 to 1

@@ -140,7 +140,7 @@ If something fails, look at `%LOCALAPPDATA%\FakeLock\log-rust.txt`.
 - Shelf and clipboard are as wide as your Home (9.4 to 16.2). With a narrow Home the clipboard shows three cards, not six.
 - An open page bends the desktop behind it (owner's choice, a switch in Settings). The screen is read only while a page is open, stays in the graphics card and is never saved or sent.
 - Buttons follow the owner's pictures: one size in a set, one coloured button for the usual choice. Since 25 December 2026 (owner's wish) their body is the glass of `drop.rs` (`Ui::glass` in `views.rs`), not flat: it bends the desktop where the page is clear, is dark glass on black, and bends its words when pressed. It costs 0 to 0.4 ms a page. Tiles and cards are content and stay flat.
-- Signs in the island are solid white shapes from `icons/marks.py`. No coloured tiles there; blue = chosen or on, red = stop. Uninstall is only a place for a dragged file, not a tool in the grid (owner's wish).
+- Signs in the island are solid white shapes from `icons/signs.py`. No coloured tiles there; blue = chosen or on, red = stop. Uninstall is only a place for a dragged file, not a tool in the grid (owner's wish).
 - Breather keeps up to 366 days of counts in `tools.json` ("past") for the week and the streak. Nothing of it leaves the PC.
 
 ## The clock (25 December 2026)
@@ -194,3 +194,41 @@ Every item was real at least in part. What was not real, or was left as it is:
 - The end of an uninstaller is read from the registry, because many of them start a copy of themselves and end at once. The wait also ends when the uninstaller and everything it started have been closed for 30 seconds. That can be Cancel, but a service or a scheduled task can also go on where nobody sees it from here. So the page says that Windows still lists the app, and does not guess. A browser that the uninstaller opened does not count. An address such as `steam://` goes to a program that runs already, so there only the registry counts.
 - The wheel over the clipboard cards moves the cards. Beside them it changes the tab, as on the other pages.
 - `APPLE_DESIGN_CHECK.md` compares the app with Apple's guidelines.
+
+## Buttons, signs, Quick Share and Duolingo, 26 December 2026
+- `rust/src/jelly.rs` holds what a press does. Measured on the owner's iPhone video: +0.36 of the height on every side's sum, back to 0.9, 1.17 times taller than wide when pulled down, a dark neck between neighbours. The pressed button and the ones it touches are one shape (Direct2D union), drawn only while something moves: about 1.2 ms more a frame.
+- Only the button that was pressed can act, and only when the mouse is let go on it or close by. Before, the button under the pointer at the end acted.
+- Not melted: sets of choices, sliders and the tab bar (they have their own drop), and the cards of the shelf (they can be dragged away). The buttons of the lock screen swell and stretch, but do not melt.
+- `rust/icons/signs.py` draws every sign and writes the font `signs.ttf`. A sign has the code of the one it replaces, so code asks for the same number as before; what is missing comes from Windows. The coloured pictures and `make.py` are gone, and with them the folder "icons" for pictures of your own.
+- A running Quick Share stands before every live activity and every message, but not over a call, a page you opened or the lock. Without a word in its log for two minutes it counts as closed. Received files are found by the time they were made on this PC, because the phone keeps its own dates.
+- Duolingo has no way to tell this app that a lesson is done, so you say it with Done today. It is on by default, at 20:00.
+
+## Comments on the build of 26 December 2026
+- **The mascot** (`pip.rs`) is Pip, our own figure: a violet speech bubble with a wave for hair, six moods. Duolingo's owl belongs to Duolingo, so it is not drawn here. The owner asked for the real Duo with several moods and without the rule of the white signs; Pip is what we made instead, and the owner still asks for Duo. We do not draw him or put his pictures in the app. Instead the folder "figure" takes the owner's own PNG files, one for each mood. Moods by the time left: under 3 hours, 2 hours, 1 hour, 30 minutes.
+- **Pull of a button.** Measured on the owner's new iPhone video (word "Today", finger across the whole screen): the button moves at most 0.14 of its height and gets about 5 % longer. Before, ours moved 0.20 and stretched 18 %, and along a slant, which tilted wide buttons. Now it only gets wider or taller.
+- **The way back** is the sign of Tools in the tab bar: on its pages it is an arrow. It needs no room on the page and is always at the same place. For this the small pages TimerX, TimerSet and Remind have the tab bar too; they still open like a pill.
+- **The change of a sign or word** follows the head of the iPhone calendar: the old one goes into a blur, the new one comes out of it, the button takes its new width and swells by about a tenth.
+- **Tabs:** Home, Tools, Clipboard, Shelf, and the earbuds when there are some.
+- **Slow after the Home editor.** Found in the code and the log, not reproduced on the screen. The editor covers the screen, so it counts as a full-screen app. 20 seconds after the start of one the memory is given back to Windows; that timer went on when the island was back, and emptied the memory while it was used. Coming back now stops it, and it never runs while a page is open or the mouse is on the island. The pictures for the editor are drawn one a frame instead of all at once (150 to 230 ms).
+- **Dragging a file out** runs in a thread of its own that shares the input with the window (`AttachThreadInput`), because Windows holds the thread until the other program has taken the file.
+
+## Third round, 26 December 2026
+- **The island did not react until Caps Lock.** The WacOS menu bar (`ShellBarraDeMenus`, topmost and clear) was seen lying over our window in the real window order. You see the island through it, but clicks go to the bar. Our click window only came back on top when it changed its size, which a message does. Now `stay_on_top` looks for a bar over it 0.15 s after another window comes to the front, and every 4 s. It only rises over a low bar at the top edge of a desktop program, never over menus or windows. The log says "a bar lay over the island".
+- **Pull of a button:** half of the iPhone. It grows by 0.18 of its height and moves by at most 0.08. The owner found the measured values too much under a mouse.
+- **The whole bar** (tabs and sets of choices) goes with the hand by at most 0.13 of its height and grows by 3 % on every side.
+- **A held button over another one** is a lens: the neighbour and the desktop bend at its edge.
+- **Settings:** a row is a title and a control. Its explanation opens with the info button. Long lists are groups with a page of their own and a way back. What belongs to the lock moved from General to Lock Screen; city and calendar moved to Activities.
+- **Duolingo has two sizes only:** the pill and the page. The owner did not want the message in between. It stays from the set time until Done today, as a ball beside other activities and as a card on the lock screen with a tick. The preview in Settings runs 20 seconds, can be opened, and never counts as a lesson.
+
+## Fourth round, 26 December 2026: iOS 27 glass
+The owner sent pictures of the new Siri cards, Notes, Translate, Health and the Control Center. Numbers are measured in those pictures.
+- **One glass for every page,** a copy of Apple's Siri cards: black, then clear glass. A tint all over, a long black fade and a rule of thirds were tried on the pages of the tab bar and dropped by the owner.
+- **The melting** takes 0.3 of the width, at most 0.76 of the height, and follows t^1.3. A test compares it with the numbers measured in three of Apple's pictures. Only over a nearly white desktop the black holds longer. The desktop is slightly out of focus where it is dark and sharp at the bottom.
+- **The tab bar** is the pill "Show Results" below the Siri field: one smooth tint in the colour of the desktop behind it, no shapes. Over a dark desktop it is a little lighter than that desktop.
+- **The edge** is a thin bright line round the lower corners and along the bottom, with a soft glow inside. The upper edge has hardly any light. The rainbow at the edge of pages and resting buttons is gone; only a moving drop still has it. The bent strip goes with the corner (0.9 of its radius) and no longer with the size of the page.
+- **Corners** are continuous (`Gfx::skin`), and turn into plain circles while the page shrinks to the pill, so the old animations keep their shape.
+- **Tools** follow the Control Center: four capsules with sign, name and state, and round tools below. On is white with a coloured sign. The other signs stay white; colour comes from the wallpaper through the glass. White words keep 4.5 : 1 even over a white window (a test checks it).
+- **The chosen tab** stays a dark pill with a blue sign, as the owner chose on 25 December, but lets the bar shine through.
+- **Colours:** Notes #FFD119 for its title, caret and Copy; the note itself stays white. Translate #50C8DC for the translation, the language, the caret and Replace.
+- **Breather** has one family of mint, turquoise and blue. The flower opens as the day fills up and stands still. The streak, the week and all counts left the page and the widget; `tools.json` still keeps the days.
+- **The box on the Claude page** (file, Saved, bar) is gone: the owner found it useless. The steps have its room.

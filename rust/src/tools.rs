@@ -4,6 +4,9 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 const RED2: C = C::rgb(0xFF453A); const AMBER: C = C::rgb(0xFF9F0A); const GREEN: C = C::rgb(0x30D158); const BLUE: C = C::rgb(0x0A84FF); const GREY: C = C::rgb(0x98989D); const INK: C = C(0.92, 0.92, 0.94, 1.0);
 
+/// the yellow of Apple's Notes, the turquoise of its Translate, and grey words that stay readable on glass
+const NOTES: C = C::rgb(0xFFD119); const TEAL: C = C::rgb(0x50C8DC); const SOFT: C = WHITE.a(0.74);
+
 // ---- a text field: enough for notes, a reply and a word to translate ----
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Edit { pub s: String, /// the caret, in bytes
@@ -55,19 +58,16 @@ impl Stat { pub fn push(&mut self, v: f32) { self.now = v; self.past.push(v); if
 
 // ---- eyes, stretch, water ----
 /// name, what to do, sign, colour, how many a day, seconds between two
-pub const CARE: [(&str, &str, u32, C, u32, f64); 3] = [("Eyes", "Look 6 m away for 20 seconds", EYE, C::rgb(0x64D2FF), 8, 1200.0), ("Stretch", "Stand up and move for a minute", 0xE805, C::rgb(0xBF5AF2), 6, 3000.0), ("Water", "Drink a glass of water", 0xEB42, C::rgb(0x0A84FF), 8, 3600.0)];
-/// the break as a title, and what one of them is called when they are counted
-const BREAKS: [(&str, &str); 3] = [("Eye rest", "looks"), ("Stretch", "stretches"), ("Water", "glasses")];
+pub const CARE: [(&str, &str, u32, C, u32, f64); 3] = [("Eyes", "Look 6 m away for 20 seconds", crate::signs::EYE, C::rgb(0x7FE3CF), 8, 1200.0), ("Stretch", "Stand up and move for a minute", 0xE805, C::rgb(0x62CFDB), 6, 3000.0), ("Water", "Drink a glass of water", crate::signs::WATER, C::rgb(0x64B0F0), 8, 3600.0)];
+/// the break as a title
+const BREAKS: [&str; 3] = ["Eye rest", "Stretch", "Water"];
 #[derive(Clone, Default, Debug)]
 pub struct Care { pub on: [bool; 3], pub done: [u32; 3], pub day: i64, /// when the last break of each kind was
     pub last: [f64; 3], pub asked: Option<usize>, /// all of them wait; the one the page shows, if it is not the next one
-    pub hold: bool, pub look: Option<usize>, /// the days before, for the week and the streak
+    pub hold: bool, pub look: Option<usize>, /// the days before. Kept in tools.json; no page shows them now
     pub past: Vec<(i64, [u32; 3])> }
 impl Care {
     pub fn today(&mut self, day: i64) { if self.day != day { if self.day > 0 && self.done != [0; 3] { self.past.push((self.day, self.done)); let n = self.past.len().saturating_sub(366); self.past.drain(..n); } self.day = day; self.done = [0; 3]; } }
-    pub fn of(&self, day: i64) -> [u32; 3] { if day == self.day { self.done } else { self.past.iter().find(|p| p.0 == day).map_or([0; 3], |p| p.1) } }
-    /// days in a row with a break. Today counts as soon as it has one, and breaks nothing before that
-    pub fn streak(&self) -> u32 { let any = |d: i64| self.of(d) != [0; 3]; let mut d = if any(self.day) { self.day } else { self.day - 1 }; let mut n = 0; while any(d) { n += 1; d -= 1; } n }
     /// the one that comes next, and in how many seconds
     pub fn next(&self, now: f64) -> Option<(usize, f64)> { (0..3).filter(|i| self.on[*i]).map(|i| (i, (self.last[i] + CARE[i].5 - now).max(0.0))).min_by(|a, b| a.1.total_cmp(&b.1)) }
     pub fn shown(&self, now: f64) -> usize { self.look.or(self.next(now).map(|n| n.0)).unwrap_or(0) }
@@ -108,9 +108,8 @@ pub struct Wipe { pub keys: bool, pub mouse: bool, pub black: bool, pub secs: u3
     pub end: Option<f64> }
 /// how large the pages are without a choice in Settings, as a part of the pill's own scale
 pub const PAGE: f32 = 1.05;
-pub struct Tools { /// how large pages are, 1 = as the pill; the pictures of the tools
-    pub zoom: f32, pub icons: std::collections::HashMap<&'static str, Bmp>, pub home: Vec<Set>, /// the calendar has a picture of your own
-    pub own_cal: bool, /// what the settings turned off
+pub struct Tools { /// how large pages are, 1 = as the pill
+    pub zoom: f32, pub home: Vec<Set>, /// what the settings turned off
     pub off: Vec<&'static str>, pub msg: Option<Msg>, pub draft: Edit, pub sent: Option<(f64, bool)>, pub notes: Edit, /// notes.dat cannot be read or written now
     pub shut: bool, pub scroll: f32, pub stats: [Stat; 6], pub show: [K; 2], pub care: Care, pub tr: Trans, pub prompt: Prompt, pub wipe: Wipe, pub ocr: String, /// it is shown and copied as Markdown
     pub md: bool, /// the drops of the sets of choices, and the one the mouse holds
@@ -121,16 +120,18 @@ pub struct Tools { /// how large pages are, 1 = as the pill; the pictures of the
     pub remove: crate::remove::Remove, pub ocr_wait: f64, pub ocr_n: u32, pub reading: bool, /// minutes of Focus and of Break, and which is on
     pub len: [i32; 2], pub rest: bool, /// the drop zone under the file
     pub zone: Option<usize>, /// what Quick Share got last, and its picture
-    pub file: Option<PathBuf>, pub thumb: Option<Bmp>, /// the keyboard is here
+    pub file: Option<PathBuf>, pub thumb: Option<Bmp>, /// the files it brought to this PC
+    pub got: Vec<PathBuf>, /// the day the lesson of Duolingo was done, and the day it was announced
+    pub duo_done: i64, pub duo_told: i64, /// the keyboard is here
     pub typing: bool }
-impl Default for Tools { fn default() -> Self { Tools { own_cal: false, zoom: 1.0, md: false, segs: Default::default(), sort: 0, roll: Spring::at(0.0), picked: vec![], shelf: Spring::at(0.0), tap: None, zone_at: -9.0, zone_was: None, held: None, icons: Default::default(), home: vec![(W::Player, 1.0)], off: vec![], msg: None, draft: Edit::default(), sent: None, notes: Edit::default(), shut: false, scroll: 0.0, stats: Default::default(), show: [K::Cpu, K::Ram], care: Care::default(), tr: Trans { to: "en".into(), ..Default::default() }, prompt: Prompt { wpm: 140, ..Default::default() }, wipe: Wipe { keys: true, mouse: false, black: false, secs: 30, end: None }, ocr: String::new(), remove: Default::default(), ocr_wait: 0.0, ocr_n: 0, reading: false, len: [25, 5], rest: false, zone: None, file: None, thumb: None, typing: false } } }
+impl Default for Tools { fn default() -> Self { Tools { zoom: 1.0, md: false, segs: Default::default(), sort: 0, roll: Spring::at(0.0), picked: vec![], shelf: Spring::at(0.0), tap: None, zone_at: -9.0, zone_was: None, held: None, home: vec![(W::Player, 1.0)], off: vec![], msg: None, draft: Edit::default(), sent: None, notes: Edit::default(), shut: false, scroll: 0.0, stats: Default::default(), show: [K::Cpu, K::Ram], care: Care::default(), tr: Trans { to: "en".into(), ..Default::default() }, prompt: Prompt { wpm: 140, ..Default::default() }, wipe: Wipe { keys: true, mouse: false, black: false, secs: 30, end: None }, ocr: String::new(), remove: Default::default(), ocr_wait: 0.0, ocr_n: 0, reading: false, len: [25, 5], rest: false, zone: None, file: None, thumb: None, got: vec![], duo_done: 0, duo_told: 0, typing: false } } }
 impl Tools {
     pub fn has(&self, k: &str) -> bool { !self.off.contains(&k) }
-    pub fn save(&self) -> Value { json!({ "wpm": self.prompt.wpm, "to": self.tr.to, "len": self.len, "md": self.md, "care": self.care.on, "hold": self.care.hold, "past": self.care.past.iter().map(|(d, n)| [*d, n[0] as i64, n[1] as i64, n[2] as i64]).collect::<Vec<_>>(), "done": self.care.done, "day": self.care.day, "show": self.show.iter().map(|k| KINDS.iter().position(|x| x == k)).collect::<Vec<_>>() }) }
+    pub fn save(&self) -> Value { json!({ "wpm": self.prompt.wpm, "to": self.tr.to, "len": self.len, "md": self.md, "care": self.care.on, "hold": self.care.hold, "past": self.care.past.iter().map(|(d, n)| [*d, n[0] as i64, n[1] as i64, n[2] as i64]).collect::<Vec<_>>(), "done": self.care.done, "duo": [self.duo_done, self.duo_told], "day": self.care.day, "show": self.show.iter().map(|k| KINDS.iter().position(|x| x == k)).collect::<Vec<_>>() }) }
     pub fn load(&mut self, j: &Value) {
         if let Some(n) = j["wpm"].as_u64() { self.prompt.wpm = (n as u32).clamp(60, 300); } if let Some(s) = j["script"].as_str() { self.prompt.text = s.into(); } if let Some(s) = j["to"].as_str().filter(|s| LANGS.iter().any(|l| l.0 == *s)) { self.tr.to = s.into(); }
         for i in 0..2 { if let Some(n) = j["len"][i].as_i64() { self.len[i] = (n as i32).clamp(1, 180); } if let Some(k) = j["show"][i].as_u64().and_then(|n| KINDS.get(n as usize)) { self.show[i] = *k; } } if self.show[0] == self.show[1] { self.show = [K::Cpu, K::Ram]; }
-        for i in 0..3 { if let Some(b) = j["care"][i].as_bool() { self.care.on[i] = b; } if let Some(n) = j["done"][i].as_u64() { self.care.done[i] = n as u32; } } self.care.day = j["day"].as_i64().unwrap_or(0); self.care.hold = j["hold"].as_bool().unwrap_or(false); self.md = j["md"].as_bool().unwrap_or(false);
+        for i in 0..3 { if let Some(b) = j["care"][i].as_bool() { self.care.on[i] = b; } if let Some(n) = j["done"][i].as_u64() { self.care.done[i] = n as u32; } } self.care.day = j["day"].as_i64().unwrap_or(0); self.care.hold = j["hold"].as_bool().unwrap_or(false); self.md = j["md"].as_bool().unwrap_or(false); (self.duo_done, self.duo_told) = (j["duo"][0].as_i64().unwrap_or(0), j["duo"][1].as_i64().unwrap_or(0));
         if let Some(a) = j["past"].as_array() { self.care.past = a.iter().filter_map(|p| Some((p[0].as_i64()?, [p[1].as_u64()? as u32, p[2].as_u64()? as u32, p[3].as_u64()? as u32]))).collect(); }
     }
     /// the chosen one of a set
@@ -140,7 +141,7 @@ impl Tools {
         let mut on = false;
         if v == View::Clips { on |= self.roll.step(dt); } if v == View::Tray { on |= self.shelf.step(dt); }
         for s in [Seg::Text, Seg::Focus, Seg::Secs, Seg::Lang, Seg::Clips] {
-            let seen = match s { Seg::Text => v == View::Ocr, Seg::Focus => matches!(v, View::Home | View::TimerSet), Seg::Secs => v == View::Wipe, Seg::Lang => v == View::Trans, Seg::Clips => v == View::Clips }; let n = self.at(s) as f64;
+            let seen = match s { Seg::Text => v == View::Ocr, Seg::Focus => matches!(v, View::Home | View::TimerSet | View::Remind), Seg::Secs => v == View::Wipe, Seg::Lang => v == View::Trans, Seg::Clips => v == View::Clips }; let n = if s == Seg::Focus && v == View::Remind { 2.0 } else { self.at(s) as f64 };
             if !seen { if self.held == Some(s) { self.held = None; } self.segs[s as usize] = Knob::at(n); continue; } let k = &mut self.segs[s as usize]; if self.held != Some(s) { k.go(n); } on |= k.step(dt);
         } on
     }
@@ -159,33 +160,30 @@ pub fn markdown(s: &str) -> String {
 fn gb(b: f64) -> String { let g = b / 1073741824.0; if g >= 100.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") } }
 fn speed(b: f64) -> String { if b >= 1048576.0 { format!("{:.1} MB/s", b / 1048576.0) } else { format!("{:.0} KB/s", b / 1024.0) } }
 
-/// a picture of every widget in its three widths, for the window where you arrange them
-pub fn pictures(g: &Gfx, m: &Model, dir: &std::path::Path) -> windows::core::Result<()> { let _ = std::fs::create_dir_all(dir); for (w, n) in WIDGETS { for z in [85, 100, 125] { snap(g, (w.wide() * z as f32 / 100.0 * 60.0, 4.95 * 60.0), &dir.join(format!("{n}-{z}.png")), 60.0, m, |ui, q| ui.widget(w, q))?; } } Ok(()) }
+/// a picture of every widget in its three widths, for the window where you arrange them. This draws number `i`, so the island can go on between them; false = that was the last one
+pub fn picture(g: &Gfx, m: &Model, dir: &std::path::Path, i: usize) -> windows::core::Result<bool> { if i == 0 { let _ = std::fs::create_dir_all(dir); } let Some((w, n)) = WIDGETS.into_iter().nth(i / 3) else { return Ok(false) }; let z = [85, 100, 125][i % 3]; snap(g, (w.wide() * z as f32 / 100.0 * 60.0, 4.95 * 60.0), &dir.join(format!("{n}-{z}.png")), 60.0, m, |ui, q| ui.widget(w, q))?; Ok(true) }
 /// draws a page on black
 pub fn snap(g: &Gfx, (w, h): (f32, f32), file: &std::path::Path, u: f32, m: &Model, draw: impl FnOnce(&mut Ui, R)) -> windows::core::Result<()> {
-    let c = g.ctx()?; let t = g.target(&c, w as u32, h as u32)?; unsafe { c.SetTarget(&t); c.BeginDraw(); c.Clear(None); let p = Pen::new(g, &c); draw(&mut Ui { page: None, p: &p, m, u, hits: &mut vec![], hover: None, note: None, age: 9999.0 }, r(0.0, 0.0, w, h)); c.EndDraw(None, None)?; } g.save(&c, &t, file, false)
-}
-/// our own drawings (icons/make.py), made as large as they are shown. A picture of the same name in the folder "icons" beside the app takes their place
-pub fn icons(g: &Gfx, c: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, u: f32) -> std::collections::HashMap<&'static str, Bmp> {
-    let px = (ICON * u).round().max(16.0) as u32; macro_rules! all { ($($n:literal)*) => { [$(($n, &include_bytes!(concat!("../icons/", $n, ".png"))[..])),*] } }
-    all!("focus" "calendar" "notes" "translate" "teleprompter" "ocr" "keywipe" "stats" "breather" "reminder" "player" "files" "share" "tools" "uninstall" "folder" "clipboard" "m-focus" "m-calendar" "m-notes" "m-translate" "m-teleprompter" "m-ocr" "m-keywipe" "m-stats" "m-breather" "m-reminder" "m-awake" "m-record" "m-lock" "m-edit" "m-tray" "m-arrow" "m-share1" "m-share2" "m-share3" "m-share" "m-bin1" "m-bin2" "m-bin" "m-check" "m-clipboard" "m-doc" "m-folder").into_iter().filter_map(|(n, b)| { let own = std::fs::read(crate::util::data_dir().join("icons").join(format!("{n}.png"))).ok().and_then(|b| g.decode(c, &b, Some((px, px))).ok()); Some((n, match own { Some(b) => b, None => g.decode(c, b, Some((px, px))).ok()? })) }).collect()
+    crate::jelly::on_black(); let c = g.ctx()?; let t = g.target(&c, w as u32, h as u32)?; unsafe { c.SetTarget(&t); c.BeginDraw(); c.Clear(None); let p = Pen::new(g, &c); draw(&mut Ui { page: None, p: &p, m, u, hits: &mut vec![], hover: None, note: None, age: 9999.0 }, r(0.0, 0.0, w, h)); c.EndDraw(None, None)?; } g.save(&c, &t, file, false)
 }
 /// a tool on the widgets page, in the units of a page
-const ICON: f32 = 1.62;
+const ICON: f32 = 1.62; const ROW: f32 = 2.45;
+/// a tool as a round piece of glass with the light from above; white with a blue sign while it runs
+fn round_tool(p: &Pen, b: R, sign: u32, on: bool, lit: f32) { let rad = b.h / 2.0; if on { p.rr(b, rad, WHITE.a(0.92)); } else { p.grad(b, rad, &[(0.0, WHITE.a(0.2 + 0.07 * lit)), (1.0, WHITE.a(0.11 + 0.07 * lit))], false); } p.rim(b, rad, 0.34); p.sign(sign, b.cx(), b.cy(), 1.13 * rad, if on { ON } else { WHITE }); }
 /// the tiles of the widgets page: action, name, picture, runs now
-pub fn tiles(m: &Model) -> Vec<(Act, String, &'static str, bool)> {
-    let v = [(Act::Tab(View::TimerSet), "Focus", "focus", "", m.timing()), (Act::Tab(View::Calendar), "Calendar", "calendar", "", false), (Act::Tab(View::Notes), "Notes", "notes", "notes", false), (Act::Tab(View::Trans), "Translate", "translate", "translate", false), (Act::Tab(View::Prompt), "Teleprompter", "teleprompter", "teleprompter", m.x.prompt.run.is_some()),
-        (Act::Scan, "Text Capture", "ocr", "ocr", false), (Act::Tab(View::Wipe), "KeyWipe", "keywipe", "keywipe", false), (Act::Tab(View::Stats), "System Stats", "stats", "stats", false), (Act::Tab(View::Breathe), "Breather", "breather", "breather", false), (Act::Tab(View::Remind), "Reminder", "reminder", "reminders", false)];
+pub fn tiles(m: &Model) -> Vec<(Act, String, u32, bool)> {
+    let v = [(Act::Tab(View::TimerSet), "Focus", crate::signs::FOCUS, "", m.timing()), (Act::Tab(View::Calendar), "Calendar", 0xE787, "", false), (Act::Tab(View::Notes), "Notes", 0xE70B, "notes", false), (Act::Tab(View::Trans), "Translate", 0xF2B7, "translate", false), (Act::Tab(View::Prompt), "Teleprompter", 0xE8E4, "teleprompter", m.x.prompt.run.is_some()),
+        (Act::Scan, "Text Capture", crate::signs::OCR, "ocr", false), (Act::Tab(View::Wipe), "KeyWipe", 0xE765, "keywipe", false), (Act::Tab(View::Stats), "System Stats", crate::signs::STATS, "stats", false), (Act::Tab(View::Breathe), "Breather", crate::signs::BREATHER, "breather", false), (Act::Tab(View::Remind), "Reminder", 0xEA8F, "reminders", false)];
     v.into_iter().filter(|t| m.x.has(t.3)).map(|(a, n, i, _, on)| (a, if a == Act::Tab(View::TimerSet) { m.timer_left().map_or(tr(n).into(), |s| mmss(s.ceil())) } else { tr(n).into() }, i, on)).collect()
 }
 pub fn size(v: View, m: &Model) -> Option<(f32, f32, f32)> {
     let grow = |s: &str, w: f32, k: f32| -> f32 { s.split('\n').map(|l| (em(l, k) / w).ceil().max(1.0)).sum() };
     Some(match v {
         View::Home => { let (w, h) = home_size(&m.x.home); (w, h, 1.2) }
-        View::Grid => { let n = tiles(m).len(); (1.0 + 2.56 * n.min(5).max(3) as f32, 2.08 + 2.52 * n.div_ceil(5).max(1) as f32, 1.2) }
+        View::Grid => { let n = tiles(m).len(); (1.0 + 2.56 * n.min(5).max(3) as f32, 2.75 + ROW * n.div_ceil(5).max(1) as f32, 1.2) }
         View::Msg => { let Some(k) = &m.x.msg else { return Some((10.4, 1.95, 0.97)) }; let rows = grow(&k.text, 7.0, 0.4).clamp(1.0, 4.0); (10.4, 1.95 + 0.52 * (rows - 1.0) + if k.back.reply.is_some() { 1.15 } else { 0.0 }, 1.0) }
-        View::Drop => (2.0 * EDGE - 0.2 + 3.1 * zones(m).len() as f32, 4.0, 1.15), View::Remove => (12.4, 4.2, 1.2),
-        View::Prompt => (11.4, 5.4, 1.2), View::Wipe => (9.4, 4.6, 1.2), View::Trans => (10.4, 5.4, 1.2), View::Notes => (9.4, 5.4, 1.2), View::Breathe => (10.4, 5.35, 1.2), View::Ocr => (9.4, 5.6, 1.2), View::Stats => (12.4, 5.1, 1.2), View::ProgDone if m.x.file.is_some() && m.progs.iter().any(|p| p.done && p.id == "qs") => (9.4, 1.95, 0.97), _ => return None })
+        View::Drop => (2.0 * EDGE - 0.2 + 3.1 * zones(m).len() as f32, 4.0, 1.15), View::Remove => (13.4, 4.4, 1.2),
+        View::Prompt => (12.6, 5.6, 1.2), View::Wipe => (9.4, 4.94, 1.2), View::Trans => (11.8, if m.x.tr.pick { 7.0 } else { 5.8 }, 1.2), View::Notes => (9.4, 5.6, 1.2), View::Breathe => (12.0, 5.0, 1.2), View::Ocr => (9.4, 5.8, 1.2), View::Stats => (12.4, 5.1, 1.2), View::ProgDone if m.x.file.is_some() && m.sharing().map_or(false, |p| p.done) => if m.x.got.is_empty() { (9.4, 1.95, 0.97) } else { (11.4, 2.7, 1.2) }, _ => return None })
 }
 /// drawn again all the time
 pub fn alive(v: View, m: &Model) -> bool { match v { View::Prompt => m.x.prompt.run.is_some(), View::Wipe => m.x.wipe.end.is_some(), View::Trans => m.x.tr.busy, View::Ocr => m.x.reading, View::Msg => m.x.sent.is_some(), View::Remove => m.x.remove.busy(), _ => false } }
@@ -193,7 +191,7 @@ pub fn alive(v: View, m: &Model) -> bool { match v { View::Prompt => m.x.prompt.
 pub fn zones(m: &Model) -> Vec<(usize, &'static str, &'static str)> { let mut v = vec![(0, "Shelf", "tray")]; if crate::app::quick_share_exe().exists() { v.push((1, "Quick Share", "share")); } if m.x.has("uninstall") { v.push((2, "Uninstall", "uninstall")); } v }
 
 impl Ui<'_, '_> {
-    pub(crate) fn chip(&mut self, x: f32, cy: f32, s: &str, a: Act, on: Option<C>) -> f32 { let w = self.cap_w(0, s); self.cap(r(x, cy - 0.4 * self.u, w, 0.8 * self.u), a, 0, s, on.map_or(GREYS, tinted)); w }
+    pub(crate) fn chip(&mut self, x: f32, cy: f32, s: &str, a: Act, on: Option<C>) -> f32 { let w = self.cap_w(0, s); self.cap(r(x, cy - 0.5 * TALL * self.u, w, TALL * self.u), a, 0, s, on.map_or(GREYS, tinted)); w }
     /// text over many lines in `q`, from `up` further down; with the caret when the keyboard is here
     fn field(&mut self, e: &Edit, q: R, k: f32, hint: &str, caret: Option<C>, up: f32, act: Act) {
         let (u, p) = (self.u, self.p); let px = k * u; if e.s.is_empty() { p.para(hint, q, Fam::Text, px, 400, Al::L, GREY); }
@@ -214,34 +212,30 @@ impl Ui<'_, '_> {
         let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u);
         match w {
             W::Player => self.player(q), W::Calendar => self.day(k, 3),
-            W::Timer => { let on = m.timing() || m.timer_done.is_some(); let n = m.x.len[m.x.rest as usize]; self.segment(Seg::Focus, k.x, k.y + 0.4 * u, k.w, &[tr("Focus"), tr("Break")], Some(AMBER)); let s = m.timer_left().map_or(mmss(n as f64 * 60.0), |s| mmss(s.ceil())); self.t(&s, k.x, k.y + 1.78 * u, k.w, 1.3, 500, Al::L, AMBER); let (y, d) = (k.y + k.h - 0.48 * u, 0.48 * u);
-                if on { self.button(k.x + d, y, d, Act::TimerPause, if m.timer_paused.is_some() { 0xF5B0 } else { 0xF8AE }, AMBER.a(0.36), AMBER); self.button(k.x + 3.4 * d, y, d, Act::TimerStop, 0xE711, WHITE.a(0.2), WHITE); } else { self.button(k.x + d, y, d, Act::TimerSet(n as u32 * 60), 0xF5B0, AMBER.a(0.36), AMBER); self.button(k.x + 3.4 * d, y, d, Act::Tab(View::TimerSet), 0xE70F, GREYS.0, WHITE); } }
-            W::Notes => { self.t(tr("Notes"), k.x, k.y + 0.3 * u, k.w, 0.42, 600, Al::L, C::rgb(0xFFD60A)); let f = r(k.x, k.y + 0.8 * u, k.w, k.h - 0.8 * u); self.field(&m.x.notes.clone(), f, 0.4, tr("Write something down"), None, 0.0, Act::Tab(View::Notes)); }
+            W::Timer => { let on = m.timing() || m.timer_done.is_some(); let n = m.x.len[m.x.rest as usize]; self.focus_set(k.x, k.y + 0.5 * TALL * u, k.w); let s = m.timer_left().map_or(mmss(n as f64 * 60.0), |s| mmss(s.ceil())); self.t(&s, k.x, k.y + 1.84 * u, k.w, 1.2, 500, Al::L, AMBER); let (y, d) = (k.y + k.h - 0.5 * u, 0.5 * u);
+                if on { self.button(k.x + d, y, d, Act::TimerPause, if m.timer_paused.is_some() { 0xF5B0 } else { 0xF8AE }, AMBER, BLACK); self.button(k.x + 3.4 * d, y, d, Act::TimerStop, 0xE711, WHITE.a(0.2), WHITE); } else { self.button(k.x + d, y, d, Act::TimerSet(n as u32 * 60), 0xF5B0, AMBER, BLACK); self.button(k.x + 3.4 * d, y, d, Act::Tab(View::TimerSet), 0xE70F, GREYS.0, WHITE); } }
+            W::Notes => { self.t(tr("Notes"), k.x, k.y + 0.3 * u, k.w, 0.42, 600, Al::L, NOTES); let f = r(k.x, k.y + 0.8 * u, k.w, k.h - 0.8 * u); self.field(&m.x.notes.clone(), f, 0.4, tr("Write something down"), None, 0.0, Act::Tab(View::Notes)); }
             W::Stats => { let w = (k.w - 0.25 * u) / 2.0; for i in 0..2 { self.stat_small(i, r(k.x + i as f32 * (w + 0.25 * u), k.y, w, k.h)); } }
-            W::Breather => self.rings(r(k.x, k.y + 0.25 * u, k.w, k.h - 0.25 * u), 0.72),
-            W::Files => { if m.tray.is_empty() { p.stroke_rr(k, 0.6 * u, WHITE.a(0.16), 1.5); self.mark("tray", k.cx(), k.cy() - 0.4 * u, 1.0 * u, 0.9); self.t(tr("Drop files here"), k.x, k.cy() + 0.5 * u, k.w, 0.38, 500, Al::M, GREY); } else { for (i, f) in m.tray.iter().rev().take(3).enumerate() { let y = k.y + (0.55 + 1.2 * i as f32) * u; let b = r(k.x, y - 0.55 * u, k.w, 1.1 * u); p.rr(b, 0.4 * u, WHITE.a(0.08 + 0.06 * self.lit(Act::TrayOpen(i)))); self.file(f, r(b.x + 0.22 * u, y - 0.34 * u, 0.68 * u, 0.68 * u)); self.t(&f.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), b.x + 1.05 * u, y, b.w - 1.3 * u, 0.38, 500, Al::L, WHITE); self.hit(b, Act::TrayOpen(i)); } } }
-            W::Tools => { let v: Vec<_> = tiles(m).into_iter().filter(|t| matches!(t.0, Act::Tab(View::Prompt | View::Wipe | View::Trans) | Act::Scan)).collect(); for (i, (a, _, ic, _)) in v.into_iter().enumerate() { let d = 1.7f32.min((k.w / u - 0.2) / 2.0) * u; let b = r(k.x + (i % 2) as f32 * (k.w - d), k.y + (i / 2) as f32 * (k.h - d), d, d); p.squeezed(b, m.jelly(b), || { p.rr(b, 0.27 * d, WHITE.a(0.1 + 0.07 * self.lit(a))); self.mark(ic, b.cx(), b.cy(), 0.56 * d, 1.0); }); self.hit(b, a); } }
+            W::Breather => self.rings(k),
+            W::Files => { if m.tray.is_empty() { p.stroke_rr(k, 0.6 * u, WHITE.a(0.16), 1.5); self.mark(crate::signs::TRAY, k.cx(), k.cy() - 0.4 * u, 1.0 * u, 0.9); self.t(tr("Drop files here"), k.x, k.cy() + 0.5 * u, k.w, 0.38, 500, Al::M, GREY); } else { for (i, f) in m.tray.iter().rev().take(3).enumerate() { let y = k.y + (0.55 + 1.2 * i as f32) * u; let b = r(k.x, y - 0.55 * u, k.w, 1.1 * u); p.rr(b, 0.4 * u, WHITE.a(0.08 + 0.06 * self.lit(Act::TrayOpen(i)))); self.file(f, r(b.x + 0.22 * u, y - 0.34 * u, 0.68 * u, 0.68 * u)); self.t(&f.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), b.x + 1.05 * u, y, b.w - 1.3 * u, 0.38, 500, Al::L, WHITE); self.hit(b, Act::TrayOpen(i)); } } }
+            W::Tools => { let v: Vec<_> = tiles(m).into_iter().filter(|t| matches!(t.0, Act::Tab(View::Prompt | View::Wipe | View::Trans) | Act::Scan)).collect(); for (i, (a, _, ic, _)) in v.into_iter().enumerate() { let d = 1.7f32.min((k.w / u - 0.2) / 2.0) * u; let b = r(k.x + (i % 2) as f32 * (k.w - d), k.y + (i / 2) as f32 * (k.h - d), d, d); p.squeezed(b, m.jelly(b), || round_tool(p, b, ic, false, self.lit(a))); self.hit(b, a); } }
         }
-    }
-    pub(crate) fn picture(&self, n: &str, q: R, a: f32) { match self.m.x.icons.get(n) { Some(b) => self.p.image(b, q, 0.0, a), None => self.p.rr(q, q.w * 0.24, WHITE.a(0.2 * a)) }
-        // the empty sheet of the calendar gets the date of today; a picture of your own stays as it is
-        if n == "calendar" && !self.m.x.own_cal { let (p, c) = (self.p, self.m.clock); let line = |s: &str, y: f32, k: f32, w: i32, c: C| p.text(s, r(q.x, q.y + (y - 0.5) * q.h, q.w, q.h), Fam::Text, k * q.w, w, Al::M, c.a(a)); line(&crate::lang::day(c.wd as usize).to_uppercase(), 0.265, 0.185, 700, C::rgb(0xFF3B30)); line(&c.d.to_string(), 0.6, 0.5, 400, C::rgb(0x1C1C1E)); }
     }
     /// a file with the picture Explorer has for it
-    pub(crate) fn file(&self, f: &std::path::Path, q: R) { match self.m.icons.get(f.to_string_lossy().as_ref()) { Some(Some(b)) => self.p.image(b, q, 0.0, 1.0), _ => self.mark(if f.is_dir() { "folder" } else { "doc" }, q.cx(), q.cy(), q.w, 0.9) } }
+    pub(crate) fn file(&self, f: &std::path::Path, q: R) { match self.m.icons.get(f.to_string_lossy().as_ref()) { Some(Some(b)) => self.p.image(b, q, 0.0, 1.0), _ => self.mark(if f.is_dir() { 0xE8B7 } else { 0xE8A5 }, q.cx(), q.cy(), q.w, 0.9) } }
     /// switches on top, below them the tools with their names
     pub(crate) fn tiles_page(&mut self, q: R) {
-        let (u, m, p) = (self.u, self.m, self.p); let top = q.inset(EDGE * u); let (g, h) = (0.2 * u, 1.05 * u); let w = (top.w - 3.0 * g) / 4.0;
-        // four glass capsules of one kind, sign and word together in the middle. Only what is on has a colour
-        for (i, (a, k, on, name)) in [(Act::Awake, "awake", m.awake.map(|_| BLUE), "Awake"), (Act::Record, "record", m.rec.map(|_| RED2), if m.rec.is_some() { "Stop" } else { "Record" }), (Act::Lock, "lock", None, "Lock"), (Act::EditHome, "edit", None, "Edit")].into_iter().enumerate() {
-            let b = r(top.x + i as f32 * (w + g), top.y, w, h); let s = tr(name); let (d, tw) = (0.5 * u, self.w(s, 0.4)); let words = d + 0.16 * u + tw < w - 0.5 * u; let x = b.cx() - if words { (d + 0.16 * u + tw) / 2.0 } else { d / 2.0 };
-            self.glass(b, h / 2.0, a, on.unwrap_or(GREYS.0), |_| { self.mark(k, x + d / 2.0, b.cy(), d, 1.0); if words { self.t(s, x + d + 0.16 * u, b.cy(), tw + 4.0, 0.4, 600, Al::L, WHITE); } }); self.hit(b, a);
+        let (u, m, p) = (self.u, self.m, self.p); let top = q.inset(EDGE * u); let (g, h) = (0.2 * u, 1.5 * u); let w = (top.w - 3.0 * g) / 4.0; let state = |on: bool| tr(if on { "On" } else { "Off" });
+        // four controls of one kind, as in the Control Center: glass, and white with a coloured sign when on
+        for (i, (act, sign, on, name, sub)) in [(Act::Awake, 0xE706, m.awake.map(|_| ON), "Awake", state(m.awake.is_some())), (Act::Record, crate::signs::RECORD, m.rec.map(|_| C::rgb(0xD70015)), if m.rec.is_some() { "Stop" } else { "Record" }, if m.rec.is_some() { "" } else { state(false) }), (Act::Lock, 0xE72E, None, "Lock", ""), (Act::EditHome, crate::signs::SQUARES, None, "Edit", "")].into_iter().enumerate() {
+            self.glass(r(top.x + i as f32 * (w + g), top.y, w, h), act, on.map_or(WHITE.a(0.15), |_| WHITE.a(0.92)), Face { sign, word: tr(name).into(), size: 0.0, fg: on.unwrap_or(WHITE), sub: Some(sub) });
         }
-        let v = tiles(m); let n = v.len().min(5).max(3); let step = (q.w - 1.0 * u) / n as f32;
+        let v = tiles(m); let n = v.len().min(5).max(3); let d = ICON * u; let step = top.w / n as f32;
         for (i, (a, s, ic, on)) in v.into_iter().enumerate() {
-            let cx = q.x + 0.5 * u + step * ((i % n) as f32 + 0.5); let y = q.y + (1.95 + 2.52 * (i / n) as f32) * u; let d = ICON * u; let l = self.lit(a); let b = r(cx - d / 2.0, y, d, d);
-            p.squeezed(b, m.jelly(b), || { p.rr(b, 0.45 * u, if on { BLUE } else { WHITE.a(0.1 + 0.07 * l) }); self.mark(ic, b.cx(), b.cy(), 0.92 * u, 1.0); });
-            let k = (0.37 * (step - 0.1 * u) / self.w(&s, 0.37).max(1.0)).min(0.37); self.t(&s, cx - step / 2.0, y + d + 0.36 * u, step, k, 600, Al::M, WHITE); self.hit(r(cx - step / 2.0, y - 0.1 * u, step, 2.4 * u), a);
+            let cx = top.x + step * ((i % n) as f32 + 0.5); let y = q.y + (2.4 + ROW * (i / n) as f32) * u; let l = self.lit(a); let b = r(cx - d / 2.0, y, d, d);
+            // the name belongs to the button too
+            let all = r(cx - step / 2.0, y - 0.1 * u, step, 2.4 * u); p.squeezed(b, m.jelly(all), || round_tool(p, b, ic, on, l));
+            let k = (0.37 * (step - 0.1 * u) / self.w(&s, 0.37).max(1.0)).min(0.37); self.t(&s, cx - step / 2.0, y + d + 0.36 * u, step, k, 600, Al::M, WHITE); self.hit(all, a);
         }
     }
     /// picture, name, message and time; the same place on the pill and on the open card
@@ -267,13 +261,13 @@ impl Ui<'_, '_> {
     }
     /// the sign of a place moves while a file hangs over it: the sheet drops into the tray, the rings go out from their point, the bin opens its lid
     fn moving(&self, n: &str, x: f32, y: f32, d: f32, i: usize, a: f32) {
-        use crate::anim::{atf, E::*}; let (m, p) = (self.m, self.p); let ms = (m.now - m.x.zone_at) * 1000.0; let on = m.x.zone == Some(i); let s = d / 256.0;
+        use crate::{anim::{atf, E::*}, signs::*}; let (m, p) = (self.m, self.p); let ms = (m.now - m.x.zone_at) * 1000.0; let on = m.x.zone == Some(i); let s = d / 256.0;
         // 0 = at rest, 1 = open. It goes back when the file leaves
         let open = |from: f64, ms_: f64| if on { atf(ms, &[(from, 0.0, Lin), (from + ms_, 1.0, Pop)]) } else if m.x.zone_was == Some(i) { atf(ms, &[(0.0, 1.0, Lin), (220.0, 0.0, Out)]) } else { 0.0 };
         match n {
-            "uninstall" => { let k = open(0.0, 420.0); self.mark("bin1", x, y, d, a); let hinge = (x - 84.0 * s, y - 60.0 * s); p.turned(-32.0 * k, 1.0, 1.0, hinge.0, hinge.1, || self.mark("bin2", x, y - 6.0 * s * k, d, a)); }
-            "share" => { self.mark("share1", x, y, d * (1.0 + 0.1 * open(0.0, 300.0)), a); for (n, from) in [("share2", 70.0), ("share3", 160.0)] { let k = if on { atf(ms, &[(from, 0.0, Lin), (from + 420.0, 1.0, Pop)]) } else { 1.0 }; self.mark(n, x, y, d * (0.55 + 0.45 * k), a * k.clamp(0.0, 1.0)); } }
-            _ => { let k = open(0.0, 460.0); let seen = k.clamp(0.0, 1.0); self.mark("tray", x, y + 14.0 * s * seen, d, a); if seen > 0.0 { self.mark("arrow", x, y + (-52.0 + 26.0 * k) * s, d * 0.8, a * seen); } }
+            "uninstall" => { let k = open(0.0, 420.0); self.mark(BIN1, x, y, d, a); let hinge = (x - 84.0 * s, y - 60.0 * s); p.turned(-32.0 * k, 1.0, 1.0, hinge.0, hinge.1, || self.mark(BIN2, x, y - 6.0 * s * k, d, a)); }
+            "share" => { self.mark(SHARE1, x, y, d * (1.0 + 0.1 * open(0.0, 300.0)), a); for (n, from) in [(SHARE2, 70.0), (SHARE3, 160.0)] { let k = if on { atf(ms, &[(from, 0.0, Lin), (from + 420.0, 1.0, Pop)]) } else { 1.0 }; self.mark(n, x, y, d * (0.55 + 0.45 * k), a * k.clamp(0.0, 1.0)); } }
+            _ => { let k = open(0.0, 460.0); let seen = k.clamp(0.0, 1.0); self.mark(TRAY, x, y + 14.0 * s * seen, d, a); if seen > 0.0 { self.mark(ARROW, x, y + (-52.0 + 26.0 * k) * s, d * 0.8, a * seen); } }
         }
     }
     /// the places to let a file go: keep it, send it, or take it off this PC
@@ -283,16 +277,16 @@ impl Ui<'_, '_> {
     }
     /// ready: Start, Import and Set up, with the length of the script. While it runs: pause, from the start, stop, and the speed
     fn prompt_page(&mut self, q: R) {
-        let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let y = k.y + 0.4 * u; let t = &m.x.prompt; let on = t.run.is_some(); let going = on || t.pos > 0.0; let mut x = k.x; let some = !t.text.is_empty(); let h = 0.8 * u; let gap = 0.18 * u;
+        let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let y = k.y + 0.5 * TALL * u; let t = &m.x.prompt; let on = t.run.is_some(); let going = on || t.pos > 0.0; let mut x = k.x; let some = !t.text.is_empty(); let h = TALL * u; let gap = 0.18 * u;
         let mut v: Vec<(Act, u32, &str, (C, C))> = vec![]; if t.set || !some { v.extend([(Act::PPaste, 0, tr("Paste"), GREYS), (Act::PFile, 0, tr("Import"), GREYS)]); } else if !going { v.extend([(Act::PPlay, 0xF5B0, tr("Start"), (C::rgb(0x23402A), C::rgb(0xDCE8DE))), (Act::PFile, 0, tr("Import"), GREYS), (Act::PSet, 0, tr("Set up"), GREYS)]); }
         for (a, i, s, c) in v { let w = self.cap_w(i, s); self.cap(r(x, k.y, w, h), a, i, s, c); x += w + gap; }
         if going && !t.set { for (a, i, fg) in [(Act::PPlay, if on { 0xF8AE } else { 0xF5B0 }, GREEN), (Act::PBack, 0xE777, WHITE), (Act::PStop, 0xE711, WHITE)] { self.button(x + h / 2.0, y, h / 2.0, a, i, GREYS.0, fg); x += h + gap; } }
         if some && (going || t.set) {
             // how fast, and what is left of it
             let mut x1 = k.x + k.w; if t.set { let w = self.cap_w(0, tr("Done")); self.cap(r(x1 - w, k.y, w, h), Act::PSet, 0, tr("Done"), tinted(BLUE)); x1 -= w + 0.3 * u; } else { self.t(&mmss((t.all() - t.at(m.now)).ceil()), k.x, y, k.w, 0.44, 600, Al::R, GREEN); x1 -= self.w("00:00", 0.44) + 0.3 * u; }
-            self.button(x1 - h / 2.0, y, h / 2.0, Act::PSpeed(10), 0xE710, GREYS.0, WHITE); let w = self.w("000 wpm", 0.38) + 0.2 * u; self.t(&format!("{} wpm", t.wpm), x1 - h - w, y, w, 0.38, 600, Al::M, INK); self.button(x1 - 1.5 * h - w, y, h / 2.0, Act::PSpeed(-10), 0xE738, GREYS.0, WHITE);
+            self.button(x1 - h / 2.0, y, h / 2.0, Act::PSpeed(10), 0xE710, GREYS.0, WHITE); let w = self.w("000 wpm", TEXT) + 0.24 * u; self.t(&format!("{} wpm", t.wpm), x1 - h - w, y, w, TEXT, 600, Al::M, INK); self.button(x1 - 1.5 * h - w, y, h / 2.0, Act::PSpeed(-10), 0xE738, GREYS.0, WHITE);
         } else if some { let n = t.words(); let s = if crate::lang::zh() { format!("{n} 字 · {}", mmss(t.all().ceil())) } else { format!("{n} words · {}", mmss(t.all().ceil())) }; self.t(&s, k.x, y, k.w, 0.42, 600, Al::R, WHITE); }
-        let f = r(k.x, k.y + 1.15 * u, k.w, q.y + q.h - 0.35 * u - k.y - 1.15 * u); if !some { p.icon(0xE77F, f.cx(), f.cy() - 0.5 * u, 0.7 * u, GREY); return self.t(tr("Copy your script, then press Paste"), f.x, f.cy() + 0.4 * u, f.w, 0.42, 500, Al::M, GREY); }
+        let f = r(k.x, k.y + 1.3 * u, k.w, q.y + q.h - 0.35 * u - k.y - 1.3 * u); if !some { p.icon(0xE77F, f.cx(), f.cy() - 0.5 * u, 0.7 * u, GREY); return self.t(tr("Copy your script, then press Paste"), f.x, f.cy() + 0.4 * u, f.w, 0.42, 500, Al::M, GREY); }
         let (px, tx) = (0.5 * u, f.x + 0.34 * u); let Some(l) = p.g.layout(&t.text, Fam::Text, px, 600, f.w - 0.4 * u, true) else { return }; let line = p.g.layout("A", Fam::Text, px, 600, f.w, false).map_or(0.7 * u, |l| layout_h(&l)); let run = (layout_h(&l) - line).max(0.0) * (t.at(m.now) / t.all().max(0.01)) as f32; let y0 = f.y + if going { 0.75 } else { 0.42 } * u; let read = y0 - run + (run / line).round() * line;
         // the lines you have read are grey, the one at the mark is white
         p.clip(f, || p.faded(r(f.x, f.y - if going { 0.0 } else { 0.8 * u }, f.w, f.h + if going { 0.0 } else { 0.8 * u }), 0.8 * u, || { p.lay(&l, tx, y0 - run, if going { WHITE } else { WHITE.a(0.72) }); if going { p.rr(r(f.x, f.y - u, f.w, (read - f.y + u).max(0.0)), 0.0, BLACK.a(0.62)); } }));
@@ -303,59 +297,61 @@ impl Ui<'_, '_> {
         if let Some(end) = w.end { let left = (end - m.now).max(0.0); let d = 1.35 * u; let c = (k.x + d, k.cy()); p.ring(c.0, c.1, d - 0.12 * u, 0.2 * u, AMBER.a(0.22)); p.arc(c.0, c.1, d - 0.12 * u, 0.0, (left / w.secs.max(1) as f64) as f32, 0.2 * u, AMBER); self.t(&format!("{:.0}", left.ceil()), c.0 - d, c.1, 2.0 * d, 0.95, 600, Al::M, AMBER);
             let x = k.x + 2.0 * d + 0.5 * u; self.t(tr("Clean now"), x, k.cy() - 0.45 * u, k.x + k.w - x, 0.5, 700, Al::L, WHITE); self.t(tr(if w.mouse { "Unlocks by itself" } else { "Keys are locked" }), x, k.cy() + 0.2 * u, k.x + k.w - x, 0.38, 500, Al::L, GREY); if !w.mouse { self.chip(x, k.cy() + 0.95 * u, tr("Stop"), Act::WipeGo, None); } return; }
         let cw = (k.w - 0.4 * u) / 3.0; for (i, (n, ic, on)) in [("Keyboard", 0xE765, w.keys), ("Touchpad", 0xEFA5, w.mouse), ("Screen", 0xE7F4, w.black)].into_iter().enumerate() { let b = r(k.x + i as f32 * (cw + 0.2 * u), k.y, cw, 1.32 * u); let a = Act::WipeKind(i); p.squeezed(b, m.jelly(b), || { p.rr(b, 0.45 * u, if on { AMBER.a(0.28 + 0.06 * self.lit(a)) } else { WHITE.a(0.1 + 0.05 * self.lit(a)) }); p.icon(ic, b.cx(), b.y + 0.46 * u, 0.54 * u, if on { AMBER } else { INK }); self.t(tr(n), b.x, b.y + 0.98 * u, b.w, 0.38, 600, Al::M, if on { AMBER } else { GREY }); }); self.hit(b, a); }
-        let s = SECS.map(|s| if crate::lang::zh() { format!("{s} 秒") } else { format!("{s} s") }); let s: Vec<&str> = s.iter().map(|s| s.as_str()).collect(); self.segment(Seg::Secs, k.x, k.y + 1.94 * u, k.w, &s, Some(AMBER));
-        let any = w.keys || w.mouse || w.black; let n = if any { 1.0 } else { 0.4 }; self.cap(r(k.x, k.y + k.h - 0.86 * u, k.w, 0.86 * u), Act::WipeGo, 0, tr("Start cleaning"), (AMBER.a(0.28 * n), AMBER.a(n)));
+        let s = SECS.map(|s| if crate::lang::zh() { format!("{s} 秒") } else { format!("{s} s") }); let s: Vec<&str> = s.iter().map(|s| s.as_str()).collect(); self.segment(Seg::Secs, k.x, k.y + 2.04 * u, k.w, &s, Some(AMBER));
+        let any = w.keys || w.mouse || w.black; let n = if any { 1.0 } else { 0.4 }; self.cap(r(k.x, k.y + k.h - TALL * u, k.w, TALL * u), Act::WipeGo, 0, tr("Start cleaning"), (AMBER.a(0.28 * n), AMBER.a(n)));
     }
     fn trans_page(&mut self, q: R) {
-        let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let t = &m.x.tr; let y = k.y + 0.4 * u;
-        if t.pick { let (cw, rh) = (k.w / 4.0, (k.h + 0.1 * u) / 6.0); for (i, l) in LANGS.iter().enumerate() { let b = r(k.x + (i % 4) as f32 * cw, k.y + (i / 4) as f32 * rh, cw - 0.12 * u, rh - 0.1 * u); let on = l.0 == t.to; let b = r(b.x, b.y, cw - if i % 4 == 3 { 0.0 } else { 0.12 * u }, b.h); self.cap(b, Act::TTo(i), 0, l.1, if on { tinted(BLUE) } else { GREYS }); } return; }
+        let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let t = &m.x.tr; let y = k.y + 0.5 * TALL * u;
+        if t.pick { let (cw, rh) = (k.w / 4.0, (k.h + 0.1 * u) / 6.0); for (i, l) in LANGS.iter().enumerate() { let b = r(k.x + (i % 4) as f32 * cw, k.y + (i / 4) as f32 * rh, cw - 0.12 * u, rh - 0.1 * u); let on = l.0 == t.to; let b = r(b.x, b.y, cw - if i % 4 == 3 { 0.0 } else { 0.12 * u }, b.h); self.cap(b, Act::TTo(i), 0, l.1, if on { tinted(TEAL) } else { GREYS }); } return; }
         // the four you use, then all of them
-        let other = LANGS.iter().position(|l| l.0 == t.to).map_or(false, |i| i > 3); let s = [LANGS[0].1, LANGS[1].1, LANGS[2].1, LANGS[3].1, if other { lang_name(&t.to) } else { "···" }]; self.segment(Seg::Lang, k.x, y, k.w, &s, Some(BLUE));
-        let f = r(k.x, k.y + 1.0 * u, k.w, 1.0 * u); p.rr(f, 0.35 * u, WHITE.a(0.09 + 0.03 * self.lit(Act::Field))); self.field(&t.from.clone(), r(f.x + 0.3 * u, f.y + 0.24 * u, f.w - 0.6 * u, f.h - 0.4 * u), 0.38, tr("Type, or select text and press Ctrl+Alt+T"), m.x.typing.then_some(BLUE), 0.0, Act::Field); self.hit(f, Act::Field);
-        let o = r(k.x + 0.05 * u, k.y + 2.15 * u, k.w - 0.1 * u, k.h - 3.05 * u); if t.busy { let a = 0.45 + 0.35 * (m.now * 5.0).sin() as f32; self.t(tr("Translating"), o.x, o.y + 0.35 * u, o.w, 0.46, 600, Al::L, WHITE.a(a)); } else if t.bad { self.t(tr("No answer. Check the internet"), o.x, o.y + 0.35 * u, o.w, 0.42, 500, Al::L, RED2); } else { let mut s = 0.5; while s > 0.38 && !p.g.fits(&t.out, Fam::Text, s * u, 600, o.w, o.h) { s -= 0.03; } p.clip(o, || p.para(&t.out, o, Fam::Text, s * u, 600, Al::L, WHITE)); }
-        let y = k.y + k.h - 0.4 * u; if !t.out.is_empty() && !t.busy { if t.cut() || !t.src.is_empty() { self.t(if t.cut() { tr("Only the first 4,500 letters") } else { lang_name(&t.src) }, k.x + 0.05 * u, y, if t.cut() { 6.0 } else { 3.0 } * u, 0.37, 500, Al::L, GREY); } let a = self.cap_w(0, tr("Copy")); let b = self.cap_w(0, tr("Replace")); if t.whole().is_some() { self.chip(k.x + k.w - b, y, tr("Replace"), Act::TUse, Some(BLUE)); self.chip(k.x + k.w - b - a - 0.16 * u, y, tr("Copy"), Act::TCopy, None); } else { self.chip(k.x + k.w - a, y, tr("Copy"), Act::TCopy, None); } }
+        let other = LANGS.iter().position(|l| l.0 == t.to).map_or(false, |i| i > 3); let s = [LANGS[0].1, LANGS[1].1, LANGS[2].1, LANGS[3].1, if other { lang_name(&t.to) } else { "···" }]; self.segment(Seg::Lang, k.x, y, k.w, &s, Some(TEAL));
+        let f = r(k.x, k.y + 1.2 * u, k.w, 1.0 * u); p.rr(f, 0.35 * u, WHITE.a(0.09 + 0.03 * self.lit(Act::Field))); self.field(&t.from.clone(), r(f.x + 0.3 * u, f.y + 0.24 * u, f.w - 0.6 * u, f.h - 0.4 * u), 0.38, tr("Type, or select text and press Ctrl+Alt+T"), m.x.typing.then_some(TEAL), 0.0, Act::Field); self.hit(f, Act::Field);
+        let o = r(k.x + 0.05 * u, k.y + 2.38 * u, k.w - 0.1 * u, k.h - 3.5 * u); if t.busy { let a = 0.45 + 0.35 * (m.now * 5.0).sin() as f32; self.t(tr("Translating"), o.x, o.y + 0.35 * u, o.w, 0.46, 600, Al::L, WHITE.a(a)); } else if t.bad { self.t(tr("No answer. Check the internet"), o.x, o.y + 0.35 * u, o.w, 0.42, 500, Al::L, RED2); } else { let mut s = 0.5; while s > 0.38 && !p.g.fits(&t.out, Fam::Text, s * u, 600, o.w, o.h) { s -= 0.03; } p.clip(o, || p.para(&t.out, o, Fam::Text, s * u, 600, Al::L, TEAL)); }
+        let y = k.y + k.h - 0.5 * TALL * u; if !t.out.is_empty() && !t.busy { if t.cut() || !t.src.is_empty() { self.t(if t.cut() { tr("Only the first 4,500 letters") } else { lang_name(&t.src) }, k.x + 0.05 * u, y, if t.cut() { 6.0 } else { 3.0 } * u, 0.37, 500, Al::L, WHITE.a(0.8)); } let a = self.cap_w(0, tr("Copy")); let b = self.cap_w(0, tr("Replace")); if t.whole().is_some() { self.chip(k.x + k.w - b, y, tr("Replace"), Act::TUse, Some(TEAL)); self.chip(k.x + k.w - b - a - 0.16 * u, y, tr("Copy"), Act::TCopy, None); } else { self.chip(k.x + k.w - a, y, tr("Copy"), Act::TCopy, None); } }
     }
     fn notes_page(&mut self, q: R) {
-        let (u, m) = (self.u, self.m); let k = q.inset(EDGE * u); self.t(tr("Notes"), k.x, k.y + 0.36 * u, k.w, 0.46, 700, Al::L, C::rgb(0xFFD60A)); if !m.x.notes.s.is_empty() { let w = self.cap_w(0, tr("Copy")); self.chip(k.x + k.w - w, k.y + 0.4 * u, tr("Copy"), Act::NCopy, None); }
-        self.field(&m.x.notes.clone(), r(k.x, k.y + 0.95 * u, k.w, k.h - 0.95 * u), 0.44, tr(if m.x.shut { "Your notes cannot be read now. Trying again…" } else { "Write something down" }), m.x.typing.then_some(C::rgb(0xFFD60A)), m.x.scroll, Act::Field);
+        let (u, m) = (self.u, self.m); let k = q.inset(EDGE * u); self.t(tr("Notes"), k.x, k.y + 0.5 * TALL * u, k.w, 0.46, 700, Al::L, NOTES); if !m.x.notes.s.is_empty() { let w = self.cap_w(0, tr("Copy")); self.chip(k.x + k.w - w, k.y + 0.5 * TALL * u, tr("Copy"), Act::NCopy, Some(NOTES)); }
+        self.field(&m.x.notes.clone(), r(k.x, k.y + 1.2 * u, k.w, k.h - 1.2 * u), 0.44, tr(if m.x.shut { "Your notes cannot be read now. Trying again…" } else { "Write something down" }), m.x.typing.then_some(NOTES), m.x.scroll, Act::Field);
     }
-    fn rings(&mut self, q: R, k: f32) {
-        let (u, m, p) = (self.u, self.m, self.p); let w = q.w / 3.0;
-        for (i, (n, _, ic, c, goal, _)) in CARE.into_iter().enumerate() { let cx = q.x + w * (i as f32 + 0.5); let d = k * 1.12 * u; let cy = q.y + d; let t = (m.x.care.done[i] as f32 / goal as f32).min(1.0); let b = r(cx - d, cy - d, 2.0 * d, 2.0 * d); p.squeezed(b, m.jelly(b), || { p.ring(cx, cy, d - 0.1 * u, 0.18 * u, c.a(0.22)); if t > 0.0 { p.arc(cx, cy, d - 0.1 * u, 0.0, t, 0.18 * u, c); } sign(p, ic, cx, cy, 0.62 * k * u, c, BLACK); }); self.hit(b, Act::Care(i));
-            self.t(tr(n), cx - w / 2.0, cy + d + 0.32 * u, w, 0.38, 600, Al::M, WHITE); self.t(&format!("{} / {goal}", m.x.care.done[i]), cx - w / 2.0, cy + d + 0.78 * u, w, 0.37, 500, Al::M, GREY); }
+    fn rings(&mut self, q: R) {
+        let u = self.u; let c = &self.m.x.care; let rad = 1.05 * u; self.bloom(q.x + rad, q.y + rad, rad); let x = q.x + 2.0 * rad + 0.35 * u; let w = q.x + q.w - x; let (a, b) = self.next_break(c.shown(self.m.now)); let k = (0.42 * w / self.w(&a, 0.42).max(1.0)).min(0.42); self.t(&a, x, q.y + 0.6 * u, w + 4.0, k, 500, Al::L, SOFT); let k = (0.72 * w / self.w(&b, 0.72).max(1.0)).min(0.72); self.t(&b, x, q.y + 1.36 * u, w + 4.0, k, 600, Al::L, WHITE); self.hit(r(q.x, q.y, q.w, 2.0 * rad), Act::Tab(View::Breathe));
+        let rad = 0.6 * u; for i in 0..3 { self.care_ring(i, q.x + rad + i as f32 * (q.w - 2.0 * rad) / 2.0, q.y + q.h - rad, rad, Act::Care(i)); }
     }
-    /// what comes next and when, one button for it, the counts of today as rings, and the week. A click on the name shows the next kind, one on a count turns that kind on or off
+    /// how much of today's goal of one kind is done, round its sign
+    fn care_ring(&mut self, i: usize, x: f32, y: f32, rad: f32, act: Act) {
+        let (m, p) = (self.m, self.p); let (_, _, ic, hue, goal, _) = CARE[i]; let c = &m.x.care; let t = (c.done[i] as f32 / goal as f32).min(1.0); let hue = if c.on[i] { hue } else { WHITE.a(0.5) }; let w = 0.2 * rad; let l = self.lit(act); let b = r(x - rad, y - rad, 2.0 * rad, 2.0 * rad);
+        p.squeezed(b, m.jelly(b), || { p.dot(x, y, rad - w, WHITE.a(0.08 * l)); p.ring(x, y, rad - w / 2.0, w, hue.a(0.22)); if t > 0.0 { p.arc(x, y, rad - w / 2.0, 0.0, t, w, hue); } p.icon(ic, x, y, 0.84 * rad, hue); }); self.hit(b, act);
+    }
+    /// the flower of the breathing app: six petals that open as the day fills up. It stands still, and is pale while the breaks wait
+    fn bloom(&self, x: f32, y: f32, rad: f32) {
+        let c = &self.m.x.care; let (done, goal) = (0..3).fold((0.0, 0.0), |s, i| (s.0 + c.done[i].min(CARE[i].4) as f32, s.1 + CARE[i].4 as f32)); let a = if c.hold || c.on == [false; 3] { 0.4 } else { 1.0 }; let t = done / goal; let z = rad * (0.5 + 0.03 * t); let far = rad - z;
+        for i in 0..6 { let (s, k) = (i as f32 * std::f32::consts::FRAC_PI_3 - 0.5).sin_cos(); let hue = CARE[0].3.mix(CARE[2].3, 0.5 + 0.5 * s); let b = r(x + k * far * (0.62 + 0.38 * t) - z, y + s * far * (0.62 + 0.38 * t) - z, 2.0 * z, 2.0 * z); self.p.rr(b, z, hue.a(0.36 * a)); self.p.rim(b, z, 0.2 * a); }
+    }
+    /// what comes, and when: "Eye rest in", "20 min"
+    fn next_break(&self, i: usize) -> (String, String) {
+        let c = &self.m.x.care; let zh = crate::lang::zh(); let name = tr(BREAKS[i]); if !c.on[i] || c.hold { return (name.into(), tr(if !c.on[i] { "Off" } else { "Paused" }).into()); }
+        let n = ((c.last[i] + CARE[i].5 - self.m.now).clamp(0.0, CARE[i].5) / 60.0).ceil(); if zh { (name.into(), format!("{n:.0} 分钟后")) } else { (format!("{name} in"), format!("{n:.0} min")) }
+    }
+    /// the flower, the next break and one button for it. A click on the name shows the next kind, one on a ring turns that kind on or off
     fn care_page(&mut self, q: R) {
-        let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let c = &m.x.care; let i = c.shown(m.now); let (_, _, ic, hue, _, every) = CARE[i]; let (title, _) = BREAKS[i]; let zh = crate::lang::zh(); let y = k.y + 0.4 * u;
-        let l = self.lit(Act::CareNext); sign(p, ic, k.x + 0.32 * u, y, 0.46 * u, INK.mix(WHITE, l), BLACK); let w = self.w(tr(title), 0.42); self.t(tr(title), k.x + 0.74 * u, y, w + 4.0, 0.42, 600, Al::L, INK.mix(WHITE, l)); p.icon(0xE76C, k.x + 0.96 * u + w, y, 0.24 * u, GREY); self.hit(r(k.x, y - 0.4 * u, w + 1.2 * u, 0.8 * u), Act::CareNext);
-        let n = c.streak(); if n > 0 { let s = if zh { format!("连续 {n} 天") } else { format!("{n}-day streak") }; let w = self.w(&s, 0.38) + 0.98 * u; let b = r(q.cx() - w / 2.0, y - 0.32 * u, w, 0.64 * u); p.rr(b, b.h / 2.0, AMBER.a(0.17)); sign(p, FLAME, b.x + 0.42 * u, y - 0.01 * u, 0.38 * u, AMBER, C::rgb(0x2B1B02)); self.t(&s, b.x + 0.7 * u, y, w, 0.38, 600, Al::L, AMBER); }
-        self.button(k.x + k.w - 0.4 * u, y, 0.4 * u, Act::CareHold, if c.hold { 0xF5B0 } else { 0xF8AE }, GREYS.0, WHITE);
-        let (rx, ry) = (k.x + 1.06 * u, k.y + 2.12 * u); for (j, (_, _, _, h, goal, _)) in CARE.into_iter().enumerate() { let d = (0.97 - 0.235 * j as f32) * u; let t = (c.done[j] as f32 / goal as f32).min(1.0); let h = if c.on[j] || c.done[j] > 0 { h } else { WHITE.a(0.4) }; p.ring(rx, ry, d, 0.18 * u, h.a(0.2)); if t > 0.0 { p.arc(rx, ry, d, 0.0, t, 0.18 * u, h); } }
-        let all: u32 = c.done.iter().sum(); let goal: u32 = CARE.iter().map(|c| c.4).sum(); self.t(&all.to_string(), rx - u, ry, 2.0 * u, 0.52, 700, Al::M, WHITE);
-        let b = r(k.x + k.w - 2.75 * u, ry - 0.62 * u, 2.75 * u, 0.96 * u); let x = rx + 1.4 * u; let w = b.x - 0.25 * u - x; let on = c.on[i];
-        self.cap(b, if on { Act::Care(i) } else { Act::CareOn(i) }, 0, tr(if on { "Break now" } else { "Turn on" }), (hue.a(0.56), WHITE)); self.t(&if zh { format!("今天 {all} / {goal}") } else { format!("{all} of {goal} today") }, b.x - u, ry + 0.7 * u, b.w + u, 0.38, 600, Al::R, INK);
-        self.t(tr(if !on { "Off" } else if c.hold { "Paused" } else { "Next break" }), x, ry - 0.64 * u, w, 0.38, 500, Al::L, C(0.72, 0.72, 0.74, 1.0));
-        // "Eye rest in 21 min": the time is what you look for
-        let left = (c.last[i] + every - m.now).clamp(0.0, every); let mins = format!("{:.0} {}", if on && !c.hold { (left / 60.0).ceil() } else { every / 60.0 }, if zh { "分钟" } else { "min" }); let a = if !on || c.hold { if zh { format!("{} · 每", tr(title)) } else { format!("{title} every") } } else if zh { tr(title).to_string() } else { format!("{title} in") }; let z = (0.48 * w / (self.w(&a, 0.48) + self.w(&mins, 0.64) + 0.14 * u)).min(0.48);
-        let aw = self.w(&a, z); self.t(&a, x, ry + 0.06 * u, aw + 4.0, z, 600, Al::L, WHITE); self.t(&if zh && on && !c.hold { format!("{mins}后") } else { mins }, x + aw + 0.14 * u, ry + 0.02 * u, w - aw, z * 1.33, 600, Al::L, hue);
-        let mut s = [0u32; 3]; for d in c.day - 7..c.day { for (a, b) in s.iter_mut().zip(c.of(d)) { *a += b; } } let mut last: Vec<String> = (0..3).filter(|j| s[*j] > 0).map(|j| if zh { format!("{} {} 次", tr(CARE[j].0), s[j]) } else { format!("{} {}", s[j], BREAKS[j].1) }).collect();
-        // only as many as fit
-        let line = loop { let l = if last.is_empty() { tr(CARE[i].1).to_string() } else if zh { format!("过去一周：{}", last.join("，")) } else { format!("Last week: {}", last.join(", ")) }; if last.len() < 2 || self.w(&l, 0.38) <= w { break l; } last.pop(); }; self.t(&line, x, ry + 0.7 * u, w, 0.38, 500, Al::L, C(0.72, 0.72, 0.74, 1.0));
-        // the week, today at its end
-        let b = r(k.x, k.y + k.h - 0.8 * u, k.w, 0.8 * u); p.rr(b, 0.34 * u, WHITE.a(0.1)); let cy = b.cy(); for j in 0..7 { let d = c.day - 6 + j; let n: u32 = c.of(d).iter().sum(); let x = b.x + (0.3 + if zh { 0.58 } else { 0.47 } * j as f32) * u; let now = j == 6; let part = (n as f32 / goal as f32).min(1.0); p.rr(r(x, cy - 0.2 * u, 0.08 * u, 0.4 * u), 0.04 * u, if now { CARE[0].3 } else if n > 0 { WHITE.a(0.5 + 0.5 * part) } else { WHITE.a(0.2) }); self.t(crate::lang::day1((d + 3).rem_euclid(7) as usize), x + 0.13 * u, cy, 0.4 * u, 0.37, 600, Al::L, if now { WHITE } else { C(0.72, 0.72, 0.74, 1.0) }); }
-        let mut x = b.x + b.w - 0.28 * u; for j in (0..3).rev() { let on = c.on[j]; let s = format!("{}/{}", c.done[j], CARE[j].4); let w = self.w(&s, 0.37); let a = Act::CareOn(j); self.t(&s, x - w, cy, w + 4.0, 0.37, 600, Al::L, if on { WHITE } else { GREY }); let dx = x - w - 0.32 * u; sign(p, CARE[j].2, dx, cy, 0.4 * u, if on { CARE[j].3 } else { GREY }, C::rgb(0x1A1A1A)); self.hit(r(dx - 0.24 * u, b.y, w + 0.66 * u, b.h), a); x = dx - 0.5 * u; }
+        let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let c = &m.x.care; let i = c.shown(m.now); let on = c.on[i]; let half = 0.5 * TALL * u; let rad = k.h / 2.0; self.bloom(k.x + rad, k.cy(), rad);
+        let x = k.x + k.h + 0.6 * u; let (a, b) = self.next_break(i); let l = self.lit(Act::CareNext); let w = self.w(&a, 0.46); let y = k.y + half; self.t(&a, x, y, w + 4.0, 0.46, 500, Al::L, SOFT.mix(WHITE, l)); p.icon(0xE76C, x + w + 0.26 * u, y, 0.24 * u, SOFT.mix(WHITE, l)); self.hit(r(x, y - 0.4 * u, w + 0.5 * u, 0.8 * u), Act::CareNext);
+        self.button(k.x + k.w - half, y, half, Act::CareHold, if c.hold { 0xF5B0 } else { 0xF8AE }, GREYS.0, WHITE);
+        self.t(&b, x - 0.05 * u, k.y + 1.78 * u, k.x + k.w - x, 1.1, 600, Al::L, WHITE);
+        let y = k.y + k.h - half; let s = tr(if on { "Break now" } else { "Turn on" }); let w = self.cap_w(0, s); self.cap(r(x, y - half, w, 2.0 * half), if on { Act::Care(i) } else { Act::CareOn(i) }, 0, s, tinted(CARE[0].3));
+        for j in 0..3 { self.care_ring(j, k.x + k.w - half - (2 - j) as f32 * 1.12 * u, y, 0.47 * u, Act::CareOn(j)); }
     }
     /// the break itself: what to do, and two buttons of one size
-    pub(crate) fn pause_page(&mut self, q: R) { let Some(i) = self.m.x.care.asked else { return }; let c = CARE[i]; self.heading(q, c.2, c.3, tr(BREAKS[i].0), tr(c.1)); self.choices(q, &[(Act::Care(i), tr("Done"), BLUE), (Act::CareLater, tr("Snooze"), WHITE)]); }
+    pub(crate) fn pause_page(&mut self, q: R) { let Some(i) = self.m.x.care.asked else { return }; let c = CARE[i]; self.heading(q, c.2, c.3, tr(BREAKS[i]), tr(c.1)); self.choices(q, &[(Act::Care(i), tr("Done"), c.3), (Act::CareLater, tr("Snooze"), WHITE)]); }
     /// the text on one soft panel; Copy is glass that floats over it
     fn ocr_page(&mut self, q: R) {
-        let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let y = k.y + 0.4 * u; let some = !m.x.ocr.is_empty() && !m.x.reading; if some { self.segment(Seg::Text, k.x, y, k.w, &[tr("Plain"), "MD"], None); } else { self.t(tr("Text Capture"), k.x + 0.1 * u, y, k.w, 0.46, 700, Al::L, WHITE); }
-        let mut x = k.x + k.w - 0.4 * u; for (a, i, on) in [(Act::Close, 0xE711, true), (Act::OTrans, 0xF2B7, some && m.x.has("translate")), (Act::Scan, 0xE722, true)] { if on { self.button(x, y, 0.4 * u, a, i, GREYS.0, WHITE); x -= 0.98 * u; } }
-        let f = r(k.x, k.y + 1.05 * u, k.w, k.h - 1.05 * u); if !some { p.rr(f, 0.6 * u, WHITE.a(0.06)); return self.t(tr(if m.x.reading { "Reading" } else { "No text found" }), f.x, f.cy(), f.w, 0.44, 500, Al::M, GREY); }
+        let (u, m, p) = (self.u, self.m, self.p); let k = q.inset(EDGE * u); let y = k.y + 0.5 * TALL * u; let some = !m.x.ocr.is_empty() && !m.x.reading; if some { self.segment(Seg::Text, k.x, y, k.w, &[tr("Plain"), "MD"], None); } else { self.t(tr("Text Capture"), k.x + 0.1 * u, y, k.w, 0.46, 700, Al::L, WHITE); }
+        let mut x = k.x + k.w - 0.5 * TALL * u; for (a, i, on) in [(Act::Close, 0xE711, true), (Act::OTrans, 0xF2B7, some && m.x.has("translate")), (Act::Scan, 0xE722, true)] { if on { self.button(x, y, 0.5 * TALL * u, a, i, GREYS.0, WHITE); x -= 1.2 * u; } }
+        let f = r(k.x, k.y + 1.22 * u, k.w, k.h - 1.22 * u); if !some { p.rr(f, 0.6 * u, WHITE.a(0.06)); return self.t(tr(if m.x.reading { "Reading" } else { "No text found" }), f.x, f.cy(), f.w, 0.44, 500, Al::M, GREY); }
         let t = m.x.read(); let i = r(f.x + 0.34 * u, f.y + 0.28 * u, f.w - 0.68 * u, f.h - 0.5 * u); let mut s = 0.48; while s > 0.38 && !p.g.fits(&t, Fam::Text, s * u, 500, i.w, i.h) { s -= 0.02; }
         // whole lines only
         let line = p.g.layout("A", Fam::Text, s * u, 500, i.w, false).map_or(0.6 * u, |l| layout_h(&l)); let i = r(i.x, i.y, i.w, (i.h / line).floor().max(1.0) * line + 1.0);
-        let w = self.cap_w(0xE8C8, tr("Copy")); let b = r(f.x + f.w - 0.26 * u - w, f.y + f.h - 1.06 * u, w, 0.8 * u); self.frosted(b, Act::OCopy, PAGES, tr("Copy"), |p| { p.rr(f, 0.6 * u, WHITE.a(0.06)); p.clip(i, || p.para(&t, i, Fam::Text, s * u, 500, Al::L, INK)); });
+        let w = self.cap_w(0xE8C8, tr("Copy")); let b = r(f.x + f.w - 0.26 * u - w, f.y + f.h - 1.26 * u, w, TALL * u); self.frosted(b, Act::OCopy, crate::signs::PAGES, tr("Copy"), |p| { p.rr(f, 0.6 * u, WHITE.a(0.06)); p.clip(i, || p.para(&t, i, Fam::Text, s * u, 500, Al::L, INK)); });
     }
     /// the words beside a number: how it is, and two facts
     fn facts(&self, k: K) -> (String, String, String) {
@@ -371,7 +367,7 @@ impl Ui<'_, '_> {
             K::Ram | K::Disk | K::Battery => { let n = 26; let step = k.w / n as f32; let lit = (s.now / 100.0 * n as f32).round() as usize; for i in 0..n { p.rr(r(k.x + i as f32 * step, gy + gh * 0.28, step * 0.68, gh * 0.44), 0.06 * u, if i < lit { c } else { WHITE.a(0.12) }); } }
             _ => { let (cols, rows) = (PAST, 5); let (sx, sy) = (k.w / cols as f32, gh / rows as f32); let top = if kind == K::Net { s.peak().max(1.0) } else { 100.0 }; let skip = cols - s.past.len().min(cols); for x in 0..cols { let v = if x < skip { 0.0 } else { s.past[x - skip] / top * rows as f32 }; for y in 0..rows { let on = v > y as f32 + 0.15 || (y == 0 && v > 0.0); p.rr(r(k.x + x as f32 * sx, gy + gh - (y + 1) as f32 * sy, sx * 0.68, sy * 0.68), 0.05 * u, if on { if x + 1 == cols { WHITE } else { c } } else { WHITE.a(0.07) }); } } }
         }
-        let y = k.y + k.h - 0.12 * u; self.t(&a, k.x, y, k.w, 0.37, 500, Al::L, GREY); self.t(&b, k.x, y, k.w, 0.37, 500, Al::R, GREY); self.hit(q, act);
+        let y = k.y + k.h - 0.12 * u; self.t(&a, k.x, y, k.w, 0.37, 500, Al::L, WHITE.a(0.8)); self.t(&b, k.x, y, k.w, 0.37, 500, Al::R, WHITE.a(0.8)); self.hit(q, act);
     }
     fn stat_small(&mut self, i: usize, q: R) {
         let (u, m, p) = (self.u, self.m, self.p); let kind = m.x.show[i]; let (n, _, c) = kind.face(); let s = m.x.stats[KINDS.iter().position(|x| *x == kind).unwrap_or(0)].clone(); let d = 0.95 * u; let (cx, cy) = (q.cx(), q.y + 0.25 * u + d);
@@ -393,8 +389,8 @@ mod tests {
     }
     #[test] fn the_script_keeps_its_place_when_the_speed_changes() { let mut p = Prompt { text: "a b c d ".repeat(35), wpm: 140, ..Default::default() }; assert_eq!(p.all(), 60.0); p.play(0.0); assert_eq!(p.at(30.0), 30.0); p.speed(-70, 30.0); assert_eq!((p.all(), p.at(30.0)), (120.0, 60.0)); p.play(40.0); assert_eq!(p.at(99.0), 70.0); assert_eq!(Prompt { text: "你好 world".into(), wpm: 60, ..Default::default() }.words(), 3); }
     #[test] fn breaks_wait_for_a_call_and_count_a_rest() { let mut c = Care { on: [true, false, false], ..Default::default() }; assert_eq!(c.due(100.0, false, false), None); assert_eq!(c.due(1300.0, false, true), None); assert_eq!(c.due(1301.0, false, false), Some(0)); assert_eq!(c.due(1302.0, false, false), None); assert_eq!(c.due(2600.0, true, false), None); c.done = [3; 3]; c.today(5); assert_eq!(c.done, [0; 3]); }
-    #[test] fn a_streak_counts_days_in_a_row_and_survives_a_restart() {
-        let mut c = Care::default(); c.today(100); c.done = [1, 0, 0]; c.today(101); c.done = [0, 2, 0]; assert_eq!(c.streak(), 2); c.today(102); assert_eq!((c.streak(), c.of(101), c.of(99)), (2, [0, 2, 0], [0; 3])); c.today(103); assert_eq!(c.streak(), 0, "a day without a break ends it");
+    #[test] fn the_days_before_survive_a_restart() {
+        let mut c = Care::default(); c.today(100); c.done = [1, 0, 0]; c.today(101); c.done = [0, 2, 0]; c.today(102); c.today(103); assert_eq!(c.past, [(100, [1, 0, 0]), (101, [0, 2, 0])], "a day without a break is not kept");
         let mut t = Tools::default(); t.care = c; t.care.hold = true; t.md = true; let mut o = Tools::default(); o.load(&t.save()); assert_eq!((o.care.past.clone(), o.care.hold, o.md), (t.care.past, true, true)); o.load(&json!({ "day": 5, "done": [1, 1, 1] })); assert_eq!(o.care.day, 5); let mut old = Tools::default(); old.load(&json!({ "done": [3, 2, 1], "day": 7 })); assert!(old.care.past.is_empty() && !old.care.hold);
     }
     #[test] fn the_next_break_is_the_one_that_comes_first() { let mut c = Care { on: [true, true, false], last: [0.0, 0.0, 0.0], ..Default::default() }; assert_eq!(c.next(200.0), Some((0, 1000.0))); assert_eq!(c.shown(200.0), 0); c.look = Some(2); assert_eq!(c.shown(200.0), 2); c.hold = true; assert_eq!(c.due(9999.0, false, false), None); c.on = [false; 3]; assert_eq!(c.next(1.0), None); }

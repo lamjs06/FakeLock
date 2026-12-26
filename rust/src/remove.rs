@@ -290,7 +290,7 @@ impl Ui<'_, '_> {
         let (u, m, p) = (self.u, self.m, self.p); let x = &m.x.remove; let i = &x.item; let k = q.inset(EDGE * u); let zh = lang::zh(); let t = r(k.x, k.y, k.h, k.h); p.rr(t, 0.6 * u, WHITE.a(0.1));
         // the picture of it, with a ring while something is on its way and a sign for what comes next
         let (cx, cy, d) = (t.cx(), t.cy(), 1.5 * u); let pic = r(cx - d / 2.0, cy - d / 2.0, d, d); let good = matches!(x.step, Step::Moved(_) | Step::Back | Step::Gone);
-        if good { p.dot(cx, cy, 0.8 * u, GREEN.a(0.25)); p.icon(0xE73E, cx, cy, 0.8 * u, GREEN); } else if x.step == Step::Start { self.mark("bin", cx, cy, 1.5 * u, 1.0); } else if let Some(Some(b)) = m.icons.get(i.path.to_string_lossy().as_ref()) { p.image(b, pic, 0.0, 1.0); } else { self.mark(if i.app.is_some() { "edit" } else { "folder" }, cx, cy, 1.3 * u, 0.9); }
+        if good { p.dot(cx, cy, 0.8 * u, GREEN.a(0.25)); p.icon(0xE73E, cx, cy, 0.8 * u, GREEN); } else if x.step == Step::Start { self.mark(0xE74D, cx, cy, 1.5 * u, 1.0); } else if let Some(Some(b)) = m.icons.get(i.path.to_string_lossy().as_ref()) { p.image(b, pic, 0.0, 1.0); } else { self.mark(if i.app.is_some() { crate::signs::SQUARES } else { 0xE8B7 }, cx, cy, 1.3 * u, 0.9); }
         if x.busy() { p.ring(cx, cy, 1.28 * u, 0.12 * u, WHITE.a(0.14)); p.arc(cx, cy, 1.28 * u, (m.now / 1.1).fract() as f32, 0.3, 0.12 * u, WHITE); }
         let run = !i.run.is_empty(); let name = crate::needs::short(&i.name, 22); let bin = x.step == Step::Ready && !run && i.app.is_none(); let badge = |c: C, ic: u32| { p.dot(pic.x + d - 0.05 * u, pic.y + d - 0.05 * u, 0.42 * u, C::rgb(0x141414)); p.dot(pic.x + d - 0.05 * u, pic.y + d - 0.05 * u, 0.36 * u, c); p.icon(ic, pic.x + d - 0.05 * u, pic.y + d - 0.05 * u, 0.4 * u, if c == RED { WHITE } else { BLACK }); };
         if bin { badge(RED, 0xE74D); } else if matches!(x.step, Step::No(_) | Step::NoBack(_) | Step::Stuck) { badge(ORANGE, 0xE783); }
@@ -311,8 +311,8 @@ impl Ui<'_, '_> {
             Step::Back | Step::Gone => add(Act::RmNew, "Done", blue), Step::No(s) => { if matches!(*s, "Windows knows no uninstaller for it" | "It belongs to an installed app. Uninstall that app instead" | LISTED) { add(Act::RmList, "Installed apps", blue); } if *s == LOST || *s == FULL { add(Act::RmBin, "Open bin", blue); } add(Act::RmNew, "OK", GREYS); } Step::NoBack(_) => { add(Act::RmBin, "Open bin", blue); add(Act::RmNew, "OK", GREYS); } Step::Looking => add(Act::RmNew, "Cancel", GREYS), Step::Open => add(Act::RmNew, "Stop waiting", GREYS), _ => {}
         }
         // title, words and buttons as one block in the middle of the height
-        let tx = t.x + t.w + 0.5 * u; let w = k.x + k.w - tx; let rows = if b.is_empty() { 0.0 } else { p.g.layout(&b, Fam::Text, 0.38 * u, 500, w, true).map_or(0.5 * u, |l| layout_h(&l)) }; let h = 0.6 * u + rows + if v.is_empty() { 0.0 } else { 1.12 * u }; let mut y = k.cy() - h / 2.0;
-        self.t(&a, tx, y + 0.27 * u, w, 0.48, 700, Al::L, WHITE); y += 0.6 * u; p.para(&b, r(tx, y, w, rows + 0.1 * u), Fam::Text, 0.38 * u, 500, Al::L, C(0.68, 0.68, 0.7, 1.0)); y += rows + 0.32 * u; let mut bx = tx; for (a, s, c) in v { let w = self.cap_w(0, &s); self.cap(r(bx, y, w, 0.8 * u), a, 0, &s, c); bx += w + 0.18 * u; }
+        let tx = t.x + t.w + 0.5 * u; let w = k.x + k.w - tx; let rows = if b.is_empty() { 0.0 } else { p.g.layout(&b, Fam::Text, 0.38 * u, 500, w, true).map_or(0.5 * u, |l| layout_h(&l)) }; let h = 0.6 * u + rows + if v.is_empty() { 0.0 } else { (0.32 + TALL) * u }; let mut y = k.cy() - h / 2.0;
+        self.t(&a, tx, y + 0.27 * u, w, 0.48, 700, Al::L, WHITE); y += 0.6 * u; p.para(&b, r(tx, y, w, rows + 0.1 * u), Fam::Text, 0.38 * u, 500, Al::L, C(0.68, 0.68, 0.7, 1.0)); y += rows + 0.32 * u; let mut bx = tx; for (a, s, c) in v { let w = self.cap_w(0, &s); self.cap(r(bx, y, w, TALL * u), a, 0, &s, c); bx += w + 0.18 * u; }
     }
 }
 

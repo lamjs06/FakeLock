@@ -110,7 +110,8 @@ fn ball(p: &Pen, m: &Model, d: Dot, x: f32, y: f32, u: f32, s: (f32, f32), a: f3
     match d {
         Dot::Live(Live::Rec) => p.dot(x, y, 0.15 * u * k, RED.a(a * pulse(m.now))),
         Dot::Live(Live::Media) => match &m.art { Some(b) => pic(b, 0.84), None => p.icon(0xE8D6, x, y, 0.42 * u * k, WHITE.a(a)) },
-        Dot::Live(Live::Ai) => logo(p, m.agent().map_or("claude", |g| &g.id), x, y, 0.56 * u * k, a, 0.0),
+        Dot::Live(Live::Ai) => logo(p, m.agent().map_or("claude", |g| &g.id), x, y, 0.46 * u * k, a, 0.0),
+        Dot::Live(Live::Duo) => p.layer(r(x - rad, y - rad, 2.0 * rad, 2.0 * rad), rad, a, || crate::pip::show(p, m, x, y + 0.06 * u, 0.62 * u * k, crate::pip::Mood::of(m), 0.0)),
         Dot::Live(Live::Timer) => p.icon(0xE916, x, y, 0.5 * u * k, ORANGE.a(a)),
         Dot::Live(Live::Prog) => if let Some(g) = m.prog() { crate::live::ring(p, x, y, 0.56 * u * k, g.shown(m.now), C::rgb(0x34C759).a(a), m.now) },
         Dot::Toast => { let z = 0.62 * u * k; crate::notes::tile(p, m, &m.toast_app, r(x - z / 2.0, y - z / 2.0, z, z), 0.24, a) }

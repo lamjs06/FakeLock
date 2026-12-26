@@ -60,9 +60,29 @@
 
 # Every change in 2.1
 
+- New: the island in the glass of iOS 27. Every page is black on top and melts into clear glass with a fine line of light at the bottom, like the new Siri cards.
+- New: Tools looks like the Control Center: round tools, and four capsules that say whether they are on.
+- Better: Notes has the yellow of Apple's Notes, Translate the turquoise of Apple's Translate.
+- Better: Breather is calm. A flower that opens as your day fills up, the next break in large numbers, and three small rings.
+- New: buttons are soft glass, measured on iOS 26. A button swells and glows under the finger, stretches like rubber when you pull it, melts into the button beside it and springs back. Pull it far away and let go: nothing happens. When a button changes, for example Record to Stop, its words and its colour blur into the new ones.
+- New: one family of 132 solid signs with round corners for the island, the lock screen and Settings. Many do a little of what they stand for when the mouse comes: the bin opens, the bell swings, the gear turns.
+- New: Duolingo. From the evening on a small pill shows how long the day still is, until you press Done today. It becomes a small ball when something else runs, and it has a card on the lock screen. The figure is Pip, or pictures of your own from a folder. The time, a switch and a preview are in Settings, Activities.
+- New: Settings is sorted. Short rows, the explanations behind a small info button, and the long lists as groups with their own page.
+- Fixed: with WacOS the island sometimes did not react to the mouse until a message came, because the menu bar lay over it.
+- New: a way back. On every page of Tools the sign of Tools in the tab bar turns into an arrow.
+- Better: Tools is the second tab now, the clipboard the third and the shelf the last, because a dragged file opens it anyway.
+- Better: a new reminder is written on the page of the timer. Its three signs stay, so one press leads back to Focus or Break.
+- Better: a button you pull moves and stretches much less, and never tilts. A button that changes its word blurs into the new one and swells for a moment.
+- Better: the island no longer gives its memory back while you use it, which could make it slow after the Home editor or a full-screen app.
+- Better: a file dragged from the shelf no longer holds up the island until the other program has taken it.
+- New: when Quick Share brings a file, the island opens and shows its picture, name and size for six seconds. A click shows it in its folder.
+- Fixed: Quick Share stays in front until it is done. Claude, a song or a message no longer pushes it away.
+- Better: the timer page. Focus, Break and Reminders are three signs on one glass bar, the time stands beside them, and one large button starts it.
+- Better: all buttons and sets of choices are larger (28 pt) with larger words; the pages grew only a little.
+- Better: the Claude page shows only its steps, over the whole width. The box in the corner is gone. The monster in the pill has the same margin as the number.
 - New: Uninstall. Drag an app, a shortcut or a folder to the island and let it go on Uninstall. It shows what still runs from it and ends it: first it asks the program to close, so you can save. An app is removed by its own uninstaller. A folder goes to the Recycle Bin, and Put Back returns it. Folders of Windows and your own main folders are refused. Turn it off in Settings, Activities.
 - New: the clipboard page is tidy. Every card is built the same: what you copied, and below it the app and the time. Links, colours, pictures and code have their own look. Choose All, Colors, Links, Images or Code above the cards, and turn the wheel over them to see older ones: three cards stand in front, the others wait as thin strips at the side and open as they come. It keeps the last 24. The buttons of a card appear under the mouse.
-- Better: one family of solid white signs in the island. Blue means chosen or on, red means stop. Awake, Record, Lock and Edit are four equal glass capsules.
+- Better: one family of solid white signs in the island. Blue means chosen or on, red means stop.
 - Better: every button in a page is real glass. It bends the desktop behind it where the page is clear, and its own words while you press it.
 - New: the shelf shows a preview, the name and the size of every file. Press a file to choose it, press twice to open it, or take a single one off with its x. Quick Share, the bin and dragging work on the chosen files.
 - New: the signs move while a file hangs over them: the bin opens its lid, the rings of Quick Share go out, a sheet drops into the shelf. The places have the same margin on every side.
@@ -82,16 +102,15 @@
 - New: notifications show the sender, the message and the picture for 5 seconds. Rest the pointer on one to answer, if the app allows it. Click it to open the app.
 - New: drag a file to the island and let it go on Shelf or on Quick Share. The island shows the progress, then the name and the picture of the file.
 - New tools: Teleprompter, Translate (Ctrl + Alt + T, with Google Translate), Text Capture (Ctrl + Alt + O), Notes, KeyWipe, Breather, System Stats, and Focus and Break in the timer. Each can be turned off in Settings, Activities.
-- New: pages of the island are slightly larger (105 %). Settings, Dynamic Island, Page size changes them (100 to 170 %). No page can be cut off at the sides any more. Buttons in a page are flat and calm; glass is kept for what floats or slides. Every tool has its own icon, and the glass in the icons really bends the picture behind it.
+- New: pages of the island are slightly larger (105 %). Settings, Dynamic Island, Page size changes them (100 to 170 %). No page can be cut off at the sides any more.
 - New: the Home editor shows your wallpaper, four places, three widths for every widget, a gallery with a search and ready-made pages. Its tabs, its buttons and the handle of a widget are real liquid glass.
 - New: Focus and Break, the languages, the cleaning time and Plain / MD are sets of choices with a drop of glass. Click one or drag the drop.
-- New: the Calendar icon shows the date of today.
 - New: the bottom of an open page melts into real glass that bends the windows behind it. Settings, Dynamic Island, Bend the desktop turns it off. The island is in your screenshots (PrintScreen, Win + Shift + S, Ctrl or Win + Shift + 3, 4 or 5). Other screen recorders do not see it while a page is open.
 - New: Liquid glass in Settings, Dynamic Island turns all glass off. A soft blur takes its place.
 - Better: the lock screen always shows the Playing Next button. Without a list the page says why, for example that BitChord is not paired yet.
 - New: Text Capture can show and copy the text as Markdown. Its Copy button floats over the text on a soft blur.
 - New: the Teleprompter shows how many words and minutes your script has, and greys out the lines you have read.
-- New: Breather shows the next break, your day as three rings, the last seven days and your streak. A break asks with two equal buttons, Snooze (5 minutes) and Done. One button pauses all breaks.
+- New: Breather shows the next break and your day as three rings. A break asks with two equal buttons, Snooze (5 minutes) and Done. One button pauses all breaks.
 - New: Playing Next works with BitChord. Press Connect in Settings, Lock Screen, Music, then choose PlayIsland in BitChord. Both show the same number.
 - Better: the lock screen looks up a large cover when the player gives only a small one (BitChord list first, then Apple's music search). It also finds the cover when your version of the song has another length.
 - New: three pages in the welcome tour for new users. After an update Settings shows only what is new.

@@ -34,7 +34,7 @@ partial class SettingsUi
     public void ShowTour()
     {
         if (tour != null) return;
-        using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Tour.xaml")) tour = (Grid)XamlReader.Load(s);
+        tour = (Grid)Xaml("Tour.xaml");
         var host = (Grid)((Border)win.Content).Child; Grid.SetColumnSpan(tour, 9); Panel.SetZIndex(tour, 99); host.Children.Add(tour); tourAt = -1;
         KeyboardNavigation.SetTabNavigation(tour, KeyboardNavigationMode.Cycle);
         foreach (int k in new[] { 6, 7, 8 }) { var sc = new Grid { Visibility = Visibility.Hidden }; tour.RegisterName("S" + k, sc); U<Grid>("Scenes").Children.Add(sc); tourIsl[k] = IslandOn(sc, 34); }
@@ -75,7 +75,7 @@ partial class SettingsUi
         foreach (var o in new[] { new[] { null, "Auto", "Same as Windows" }, new[] { "light", "\uE706", "Light mode" }, new[] { "dark", "\uE708", "Dark mode" } })
         {
             string pick = o[0]; var r = new RadioButton { Style = (Style)Res("Pill"), GroupName = "look", Content = Lang.T(o[1]), IsChecked = pick == now, Margin = new Thickness(0), FontSize = 12.5, ToolTip = Lang.T(o[2]) };
-            if (pick != null) { r.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"); r.FontSize = 14; } System.Windows.Automation.AutomationProperties.SetName(r, Lang.T(o[2]));
+            if (pick != null) { r.FontFamily = glyphFont; r.FontSize = 14; } System.Windows.Automation.AutomationProperties.SetName(r, Lang.T(o[2]));
             r.Checked += delegate { if (pick == null) style.Remove("look"); else style["look"] = pick; Save(); Theme(); }; w.Children.Add(r);
         }
         U<Grid>("LookAt").Children.Add(Liquid.Choice(w, "TKnob", 0));

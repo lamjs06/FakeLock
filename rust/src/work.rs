@@ -151,7 +151,8 @@ pub fn icon(f: String) { small_thread("icon", move || { unsafe { let _ = CoIniti
 /// the same at once, as an HBITMAP
 pub fn icon_of(f: &str) -> Option<isize> { unsafe { use windows::Win32::UI::Shell::*; SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&HSTRING::from(f), None).and_then(|i| i.GetImage(SIZE { cx: 128, cy: 128 }, SIIGBF_ICONONLY)).ok().map(|b| b.0 as isize) } }
 /// what the shelf shows of a file: its preview, or its icon, and "1.4 MB · 2400×1600"
-pub fn file(f: PathBuf) { small_thread("file", move || { let (b, s) = file_of(&f); send(Ev::File(f, b, s)); }); }
+pub fn file(f: PathBuf) { small_thread("file", move || { let (mut b, mut s) = file_of(&f); // a file that just came may still be held by the one who brought it
+    if b == 0 { std::thread::sleep(std::time::Duration::from_millis(1500)); (b, s) = file_of(&f); } send(Ev::File(f, b, s)); }); }
 pub fn file_of(f: &std::path::Path) -> (isize, String) { unsafe {
     use windows::Win32::UI::Shell::{*, PropertiesSystem::*}; let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); let name = HSTRING::from(f); let b = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&name, None).and_then(|i| i.GetImage(SIZE { cx: 256, cy: 256 }, SIIGBF_RESIZETOFIT)).map_or(0, |b| b.0 as isize);
     // System.Image.Dimensions; Windows writes marks for the writing direction around the numbers
