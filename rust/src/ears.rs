@@ -15,6 +15,19 @@ pub fn picture(p: &Pen, name: &str, photo: Option<&Bmp>, q: R, a: f32) {
         let w = 0.125 * s; p.rr(r(q.cx() + m * 0.325 * s - w / 2.0, q.cy() - 0.1 * s, w, 0.55 * s), w / 2.0, c); oval(0.255, -0.19, 0.225, 0.185, -38.0, c); oval(0.135, -0.085, 0.082, 0.05, 52.0, hole); oval(0.3, -0.285, 0.055, 0.032, 25.0, hole);
     }
 }
+/// what has a battery: its sign, its name, how full it is, whether it charges. Two buds that are equally full are one ring
+pub fn powers(m: &Model) -> Vec<(u32, &'static str, u8, bool)> {
+    use crate::signs::*; let mut v = vec![]; if let Some((b, ac)) = m.battery { v.push((0xE7F8, tr("PC"), b, ac)); }
+    let name = m.buds_mode.as_ref().map(|b| &b.0); match m.buds_power.as_ref().filter(|o| Some(&o.0) == name) {
+        Some((_, [l, r, case])) => { match (l, r) { (Some(l), Some(r)) if l == r => v.push((EARBUDS, tr("Buds"), *l, false)), _ => for (n, b) in [("L", l), ("R", r)] { if let Some(b) = b { v.push((EARBUDS, tr(n), *b, false)); } } } if let Some(b) = case { v.push((CASE, tr("Case"), *b, false)); } }
+        None => if let Some(b) = m.buds_on.as_ref().filter(|o| Some(&o.0) == name).and_then(|o| o.1) { v.push((EARBUDS, tr("Buds"), b, false)); }
+    }
+    if let Some(b) = m.mouse { v.push((0xE962, tr("Mouse"), b, false)); } v
+}
+#[test] fn equal_buds_are_one_ring() {
+    let mut m = Model { battery: Some((79, true)), mouse: Some(90), buds_mode: Some(("Buds".into(), 0, None, 0.0)), buds_power: Some(("Buds".into(), [Some(100), Some(100), Some(47)])), ..Default::default() }; let n = |m: &Model| powers(m).iter().map(|x| x.2).collect::<Vec<_>>();
+    assert_eq!(n(&m), [79, 100, 47, 90]); m.buds_power = Some(("Buds".into(), [Some(100), Some(96), None])); assert_eq!(n(&m), [79, 100, 96, 90]); m.buds_power = Some(("other".into(), [Some(1); 3])); assert_eq!(n(&m), [79, 90]);
+}
 /// the battery of the emptier bud
 pub fn low(p: &crate::buds::Power) -> Option<u8> { p[..2].iter().flatten().copied().min() }
 const SHORT: [&str; 4] = ["Off", "ANC", "Ambient", "Adaptive"];
@@ -60,20 +73,27 @@ impl Ui<'_, '_> {
         let (u, m, p) = (self.u, self.m, self.p); let e = EDGE * u; let soft = if p.frost.borrow().is_some() { WHITE.a(0.8) } else { GREY }; let Some((name, mode, _, at)) = &m.buds_mode else { return };
         let z = 1.1 * u; let y = q.y + e + z / 2.0; let pic = r(q.x + e, y - z / 2.0, z, z); picture(p, name, m.buds.as_ref(), pic, 1.0);
         let x = pic.x + z + 0.3 * u; let x1 = q.x + q.w - e; let no = atf((m.now - m.ear_no) * 1000.0, &[(0.0, 0.0, Lin), (200.0, 1.0, Out), (2700.0, 1.0, Lin), (3000.0, 0.0, Out)]);
-        // left, right and case on the two lines of the title; one number when only Windows knows the battery
-        let green = |b: u8| if b <= 20 { RED } else { C::rgb(0x34C759) }; let parts: Vec<_> = m.buds_power.as_ref().filter(|o| o.0 == *name).map_or(vec![], |o| ["L", "R", tr("Case")].into_iter().zip(o.1).filter_map(|(l, b)| Some((l, b?))).collect()); let wide = 0.95 * u; let room = x1 - x - if parts.is_empty() { 1.4 * u } else { parts.len() as f32 * wide + 0.15 * u };
-        for (i, (l, b)) in parts.iter().rev().enumerate() { let bx = x1 - i as f32 * wide - wide - if i > 0 && parts.len() > 2 { 0.2 * u } else { 0.0 }; self.t(tr(l), bx, y - 0.25 * u, wide, 0.38, 500, Al::R, soft); self.t(&b.to_string(), bx, y + 0.26 * u, wide, 0.42, 600, Al::R, green(*b)); }
-        // the mouse beside them, where the page is wide enough
-        let room = match m.mouse.filter(|_| m.cal_on) { Some(b) => { let bx = x + room - 1.7 * u; self.t(tr("Mouse"), bx, y - 0.25 * u, 1.3 * u, 0.38, 500, Al::R, soft); self.t(&b.to_string(), bx, y + 0.26 * u, 1.3 * u, 0.42, 600, Al::R, green(b)); room - 1.9 * u } None => room };
-        for (s, c) in [(tr("Listening Mode"), soft.a(soft.3 * (1.0 - no))), (tr("Wear your buds to switch"), ORANGE.a(no))] { self.t(s, x, y - 0.25 * u, room, 0.38, 500, Al::L, c); } self.t(name, x, y + 0.26 * u, room, if parts.len() > 2 { 0.42 } else { 0.46 }, 700, Al::L, WHITE);
-        if let Some(b) = m.buds_on.as_ref().filter(|_| parts.is_empty()).filter(|o| o.0 == *name).and_then(|o| o.1) { self.t(&format!("{b}%"), x, y, x1 - x, 0.42, 600, Al::R, green(b)); }
+        let room = x1 - x;
+        for (s, c) in [(tr("Listening Mode"), soft.a(soft.3 * (1.0 - no))), (tr("Wear your buds to switch"), ORANGE.a(no))] { self.t(s, x, y - 0.25 * u, room, 0.38, 500, Al::L, c); } self.t(name, x, y + 0.26 * u, room, 0.46, 700, Al::L, WHITE);
         let k = r(q.x + e, q.y + 2.12 * u, q.w - 2.0 * e, 1.4 * u); let modes = order(name); let w = k.w / modes.len() as f32; let mid = |i: f32| k.x + (i + 0.5) * w; p.rr(k, k.h / 2.0, WHITE.a(0.14)); let l = m.ear.lift.x as f32; let pos = m.ear.pos.x as f32;
-        let mut spot = m.ear.shape(mid(pos), k.cy(), (w / 2.0).min(1.5 * u) - 0.1 * u, k.h / 2.0 - 0.1 * u, w / u); let over = 0.1 * u * (2.0 * l - 1.0); spot.x = spot.x.min(k.x + k.w + over - spot.w).max(k.x - over); let t = (m.now - at) * 1000.0; let far = |i: usize| (pos - i as f32).abs();
-        // the icon under the drop rides along in it, clear and straight; the ones it passes bend at its edge
-        drop::draw(p, spot, l, C(0.9, 0.9, 0.92, 1.0), 1.0, |p, part| if part != Part::Back { for (i, n) in modes.iter().copied().enumerate() { let a = drop::smooth(0.4, 0.75, far(i)); if a > 0.0 { icon(p, n, mid(i as f32), k.cy(), 0.95 * u, WHITE.a(a), 9999.0, None); } } });
-        for (i, n) in modes.iter().copied().enumerate() { let a = 1.0 - drop::smooth(0.42, 0.58, far(i)); if a > 0.0 { icon(p, n, spot.cx(), k.cy(), 0.95 * u * (0.7 + 0.3 * a) * (1.0 + 0.12 * l), C::rgb(0x111114).mix(WHITE, l.clamp(0.0, 1.0)).a(a), if n == *mode { t } else { 9999.0 }, None); } }
+        let mut spot = m.ear.shape(mid(pos), k.cy(), (w / 2.0).min(1.5 * u) - 0.1 * u, k.h / 2.0 - 0.1 * u, w / u); let over = 0.1 * u * (2.0 * l - 1.0); spot.x = spot.x.min(k.x + k.w + over - spot.w).max(k.x - over); let t = (m.now - at) * 1000.0;
+        // the icons stay where they are. What lies inside the lifted drop is blue, as in the tab bar; at rest the drop is a white pill.
+        // An icon in the middle of the drop is clear and straight; the ones it passes bend at its edge
+        let ink = C::rgb(0x111114).mix(C::rgb(0x4DA6FF), l.clamp(0.0, 1.0)); let bent = |i: usize| drop::smooth(0.24, 0.42, (pos - i as f32).abs()); let one = |p: &Pen, i: usize, c: C| if c.3 > 0.0 { icon(p, modes[i], mid(i as f32), k.cy(), 0.95 * u, c, if modes[i] == *mode { t } else { 9999.0 }, None) };
+        drop::draw(p, spot, l, C(0.9, 0.9, 0.92, 1.0), 1.0, |p, part| for i in 0..modes.len() { match part { Part::Out => one(p, i, WHITE), Part::Back => {} Part::In => one(p, i, ink.a(bent(i))) } });
+        p.layer(spot, spot.h / 2.0, 1.0, || for i in 0..modes.len() { one(p, i, ink.a(1.0 - bent(i))) });
         for (i, n) in modes.iter().copied().enumerate() { let near = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0); self.t(tr(SHORT[n as usize]), mid(i as f32) - w / 2.0, q.y + q.h - e - 0.19 * u, w, 0.38, 600, Al::M, soft.mix(WHITE, near)); }
         self.hit(r(k.x, k.y, k.w, q.y + q.h - k.y - 0.2 * u), Act::Ear(0.0));
+    }
+    /// the second page of the earbuds: one ring for everything that has a battery
+    pub(crate) fn power_page(&mut self, q: R) {
+        let (u, m, p) = (self.u, self.m, self.p); let all = powers(m); if all.is_empty() { return self.t(tr("No battery to show"), q.x, q.cy(), q.w, 0.5, 600, Al::M, WHITE); }
+        let room = q.w - 2.0 * EDGE * u; let w = (room / all.len() as f32).min(3.2 * u); let d = (0.84 * w).min(2.1 * u); let x0 = q.cx() - w * all.len() as f32 / 2.0; let y = q.y + (q.h - d - 1.25 * u) / 2.0;
+        for (i, (sign, name, b, ac)) in all.into_iter().enumerate() {
+            let cx = x0 + (i as f32 + 0.5) * w; let k = r(cx - d / 2.0, y, d, d); bars::draw(p, Style::Ring, k, Some(b as f32 / 100.0), if b <= 20 && !ac { RED } else { C::rgb(0x34C759) }, m.now);
+            p.sign(sign, cx, k.cy(), 0.46 * d, WHITE); if ac { let (x, y) = (cx + 0.33 * d, k.cy() + 0.36 * d); p.dot(x, y, 0.15 * d, BLACK); p.sign(0xE945, x, y, 0.2 * d, WHITE); }
+            self.t(&format!("{b}%"), cx - w / 2.0, y + d + 0.46 * u, w, 0.5, 700, Al::M, WHITE); self.t(name, cx - w / 2.0, y + d + 1.02 * u, w, 0.38, 500, Al::M, WHITE.a(0.8));
+        }
     }
 }
 #[test] fn every_mode_has_its_place() { for (n, l) in [("Buds4 Pro", 4), ("Redmi Buds 5 Pro", 3)] { assert_eq!(order(n).len(), l); for m in 0..l as u8 { assert_eq!(order(n)[slot(n, m) as usize], m); } } }

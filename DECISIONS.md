@@ -232,3 +232,9 @@ The owner sent pictures of the new Siri cards, Notes, Translate, Health and the 
 - **Colours:** Notes #FFD119 for its title, caret and Copy; the note itself stays white. Translate #50C8DC for the translation, the language, the caret and Replace.
 - **Breather** has one family of mint, turquoise and blue. The flower opens as the day fills up and stands still. The streak, the week and all counts left the page and the widget; `tools.json` still keeps the days.
 - **The box on the Claude page** (file, Saved, bar) is gone: the owner found it useless. The steps have its room.
+
+## Earbuds, 26 December 2026
+The owner sent pictures of the iPhone, of two battery pages and a drawing of the tab bar.
+- **The slider for the sound mode:** the icons never move. Inside the lifted drop they are blue, at rest the drop is a white pill, as on the iPhone. The icon in the middle of the drop is drawn straight, because the edge of the glass mirrored parts of it.
+- **Tabs:** Home, Tools, Buds, Clipboard, Shelf. While the earbuds are open their tab holds two signs in one pill, headphones and battery.
+- **Battery** left the page of the sound mode and has rings on a page of its own. Two buds that are equally full are one ring, otherwise there is one for left and one for right.

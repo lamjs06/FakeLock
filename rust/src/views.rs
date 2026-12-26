@@ -6,8 +6,8 @@ pub enum View { Idle, /// small facts while nothing runs
     Duo, DuoX, Rec, Call, Note, Home, Player, Lyrics, Agents, Calendar, Tray, Grid, CallCard, /// the clipboard shelf
     Clips, Lock, /// keyboard light with its brightness slider
     Keys, /// the small pages of a copy and of the timer
-    /// the sound mode of the earbuds
-    Buds, ProgX, ProgDone, ProgDoneX, TimerX, TimerSet, /// Face ID setup, grown out of the island
+    /// the sound mode of the earbuds, and what has a battery
+    Buds, Power, ProgX, ProgDone, ProgDoneX, TimerX, TimerSet, /// Face ID setup, grown out of the island
     Enroll, /// something waits for a click, and its small pages: a reminder that is due, a program that hangs, a new reminder, a code for the phone
     Need, Due, Hung, Remind, Qr, /// the tools: a notification that is open, the places for a dragged file, then one page each
     Msg, Drop, Prompt, Wipe, Trans, Notes, Breathe, Ocr, Stats, Remove, /// a break for the eyes, the back or a glass of water is due
@@ -79,15 +79,15 @@ pub fn neat(s: &str) -> &str { let mut s = s; while let Some(i) = s.rfind(['(', 
 #[derive(Clone)]
 pub struct Hit { pub q: R, pub act: Act }
 impl View {
-    pub const ALL: &'static [View] = &[View::Idle, View::Glance, View::Music, View::Agent, View::Timer, View::Prog, View::Rec, View::Call, View::Note, View::Home, View::Player, View::Lyrics, View::Agents, View::Calendar, View::Tray, View::Grid, View::CallCard, View::Clips, View::Lock, View::Keys, View::Buds, View::ProgX, View::ProgDone, View::ProgDoneX, View::TimerX, View::TimerSet, View::Enroll,
+    pub const ALL: &'static [View] = &[View::Idle, View::Glance, View::Music, View::Agent, View::Timer, View::Prog, View::Rec, View::Call, View::Note, View::Home, View::Player, View::Lyrics, View::Agents, View::Calendar, View::Tray, View::Grid, View::CallCard, View::Clips, View::Lock, View::Keys, View::Buds, View::Power, View::ProgX, View::ProgDone, View::ProgDoneX, View::TimerX, View::TimerSet, View::Enroll,
         View::Duo, View::DuoX, View::Need, View::Due, View::Hung, View::Remind, View::Qr, View::Msg, View::Drop, View::Prompt, View::Wipe, View::Trans, View::Notes, View::Breathe, View::Ocr, View::Stats, View::Remove, View::Pause];
     /// a small pill that may slide away while a window is under it; messages, questions and pages stay
     pub fn rests(self) -> bool { matches!(self, View::Idle | View::Glance | View::Music | View::Agent | View::Timer | View::Prog | View::Rec | View::Call | View::Duo) }
-    pub fn big(self) -> bool { self.tool() || matches!(self, View::Home | View::Player | View::Lyrics | View::Agents | View::Calendar | View::Tray | View::Clips | View::Grid | View::Buds | View::CallCard) }
+    pub fn big(self) -> bool { self.tool() || matches!(self, View::Home | View::Player | View::Lyrics | View::Agents | View::Calendar | View::Tray | View::Clips | View::Grid | View::Buds | View::Power | View::CallCard) }
     /// small pages: they open like a pill, but close when the mouse leaves
     pub fn page(self) -> bool { matches!(self, View::Keys | View::ProgX | View::ProgDoneX | View::TimerX | View::TimerSet | View::Due | View::Hung | View::Remind | View::Qr | View::Pause | View::DuoX) }
     /// the pages of the tab bar have lighter buttons, as the Control Center
-    pub fn light(self) -> bool { matches!(self, View::Grid | View::Home | View::Player | View::Clips | View::Tray | View::Buds) }
+    pub fn light(self) -> bool { matches!(self, View::Grid | View::Home | View::Player | View::Clips | View::Tray | View::Buds | View::Power) }
     /// its bottom can be glass: every page, large or small
     pub fn glassy(self) -> bool { self.big() || self.page() }
     /// the live activity it shows
@@ -111,7 +111,7 @@ impl View {
             View::Player => (9.4, 4.95, 1.2), // the tabs are as wide as your Home, so a press does not move the edge away from the mouse
             View::Clips => (16.4, 5.75, 1.2), // three cards wide enough for the name of a program, and the strips beside them
             View::Tray => (if m.tray.is_empty() || m.drag { 9.4 } else { 16.4 }, if m.tray.is_empty() || m.drag { 4.4 } else { 5.7 }, 1.2),
-            View::Buds => (crate::tools::home_size(&m.x.home).0.clamp(9.4, 16.2), 4.95, 1.2),
+            View::Buds | View::Power => (crate::tools::home_size(&m.x.home).0.clamp(9.4, 16.2), 4.95, 1.2),
             View::Lyrics => (9.4, 5.0, 1.2), View::Agents => (11.4, 5.2, 1.25), View::Calendar => (14.5, 8.1, 1.4),
             View::CallCard => (7.85 + 1.65 * m.the_call().map_or(1, |c| call_buttons(c).len()) as f32, 2.4, 1.2), View::Lock => (4.4, 1.0, 0.5), View::Enroll => (11.85, 14.2, 1.55), View::Keys => (9.45, 2.4, 1.05),
             View::Need => m.need_size(), View::Due => m.due_size(), View::Hung | View::Pause => (9.45, 3.4, 1.05), View::Remind => m.remind_size(), View::Qr => (6.2, 6.2, 1.2), _ => (9.4, 4.95, 1.2), // the tools have their own sizes
@@ -275,7 +275,7 @@ impl Ui<'_, '_> {
             View::Note => self.message(q),
             View::Player => self.player(q),
             View::Home => self.home_page(q),
-            View::Lyrics => self.lyrics(q), View::Agents => self.agents(q), View::Tray => self.tray(q), View::Clips => self.clips(q), View::Grid => self.tiles_page(q), View::Buds => self.ears_page(q), View::CallCard => self.call(q),
+            View::Lyrics => self.lyrics(q), View::Agents => self.agents(q), View::Tray => self.tray(q), View::Clips => self.clips(q), View::Grid => self.tiles_page(q), View::Buds => self.ears_page(q), View::Power => self.power_page(q), View::CallCard => self.call(q),
             View::Calendar => { let c = q.inset(EDGE * u); let w = 6.0 * u; self.day(r(c.x, c.y, w, c.h), 5); let x = c.x + w + 0.9 * u; self.month(r(x, c.y, c.x + c.w - x, c.h)); }
             View::Lock => self.scan(q), View::Enroll => self.enroll(q), View::Keys => self.keys(q),
             View::Duo => self.duo(q), View::DuoX => self.duo_page(q), View::Need => self.need(q), View::Due => self.due_page(q), View::Hung => self.hung_page(q), View::Remind => self.remind_page(q), View::Qr => self.qr_page(q), View::Pause => self.pause_page(q), v => self.tool(v, q),
@@ -444,23 +444,31 @@ impl Ui<'_, '_> {
         if over { let d = 0.4 * u; let (x, y) = (k.x + k.w - d - 0.12 * u, k.y + d + 0.12 * u); self.button(x, y, d, Act::TrayOff(i), 0xE711, BLACK.a(0.45), WHITE); } self.hit(k, Act::TrayItem(i));
     }
     /// the tab bar `q` with its drop of glass. On a page of Tools the sign of Tools becomes an arrow: the same place leads back
-    pub fn tab_bar(&mut self, q: R, n: usize, k: &crate::drop::Knob, a: f32, cur: View) {
-        let u = self.u; let at = |i: f32| q.cx() + TAB * (i - (n - 1) as f32 / 2.0) * u; let l = k.lift.x as f32; let icons = [0xEA8A, if cur.deep() { 0xE76B } else { crate::signs::SQUARES }, 0xE77F, 0xE8B7, 0xE7F6];
+    pub fn tab_bar(&mut self, q: R, has: [bool; 6], v: [f32; 6], k: &crate::drop::Knob, a: f32, cur: View) {
+        let u = self.u; let at = |i: f32| q.cx() + TAB * (place(&v, i) - v[5] / 2.0) * u; let l = k.lift.x as f32; let icons = [0xEA8A, if cur.deep() { 0xE76B } else { crate::signs::SQUARES }, 0xE7F6, 0xE83F, 0xE77F, 0xE8B7]; let open = (v[3] - v[2]).clamp(0.0, 1.0); let seen = |i: usize| match i { 2 => has[2] as u8 as f32, 3 => open, _ => 1.0 };
         let (t, old) = turned(Act::Tab(View::Grid), &Face { sign: icons[1], word: String::new(), size: 0.0, fg: WHITE, sub: None }, BLACK, self.m.now, q); let old = old.map(|o| o.0.sign); let hop = hop(t); let dark = if self.m.behind.is_some() { ((self.m.clear - 0.8) / 0.15).clamp(0.0, 1.0) } else { 0.0 }; self.p.rr(q, q.h / 2.0, WHITE.a((0.03 + 0.08 * dark) * a)); self.p.rim(q, q.h / 2.0, 0.22 * a);
+        // the two pages of the earbuds share one pill
+        if open > 0.0 { let (x, h) = (at(2.0) - 0.5 * u, 0.385 * u); self.p.rr(r(x, q.cy() - h, at(3.0) + 0.5 * u - x, 2.0 * h), h, WHITE.a(0.12 * open * a)); }
         let spot = k.shape(at(k.pos.x as f32), q.cy(), 0.5 * u, 0.385 * u, 1.05);
-        self.p.layer(q.inset(-0.8 * u), 0.0, a, || crate::drop::draw(self.p, spot, l, BLACK.a(0.44), 1.0, |p, part| if part != crate::drop::Part::Back { for (i, ic) in icons.into_iter().take(n).enumerate() {
+        self.p.layer(q.inset(-0.8 * u), 0.0, a, || crate::drop::draw(self.p, spot, l, BLACK.a(0.44), 1.0, |p, part| if part != crate::drop::Part::Back { for (i, ic) in icons.into_iter().enumerate().filter(|x| seen(x.0) > 0.02) {
             // what lies inside the lifted drop is a little larger, as under a lens
             let (x, c, z) = (at(i as f32), if part == crate::drop::Part::In { C::rgb(0x4DA6FF) } else { WHITE.a(0.9) }, 0.56 * u * if part == crate::drop::Part::In { 1.0 + 0.16 * l.clamp(0.0, 1.0) } else { 1.0 });
-            match old.filter(|_| i == 1 && t < 1.0) { Some(o) => p.scaled(1.0 + 0.24 * hop, x, q.cy(), || swap(p, t, u, |p, new, a| p.sign(if new { ic } else { o }, x, q.cy(), z, c.a(a)))), None => p.sign(ic, x, q.cy(), z, c) }
+            match old.filter(|_| i == 1 && t < 1.0) { Some(o) => p.scaled(1.0 + 0.24 * hop, x, q.cy(), || swap(p, t, u, |p, new, a| p.sign(if new { ic } else { o }, x, q.cy(), z, c.a(a)))), None => p.sign(ic, x, q.cy(), z, c.a(c.3 * seen(i))) }
         } }));
-        for (i, v) in TABS.into_iter().take(n).enumerate() { self.hit(r(at(i as f32) - 0.52 * u, q.y, 1.04 * u, q.h), Act::Tab(v)); }
+        for (i, v) in TABS.into_iter().enumerate().filter(|x| has[x.0]) { self.hit(r(at(i as f32) - 0.52 * u, q.y, 1.04 * u, q.h), Act::Tab(v)); }
     }
 }
-/// the last one is there only while the mode of the earbuds is known
-pub const TABS: [View; 5] = [View::Home, View::Grid, View::Clips, View::Tray, View::Buds];
-pub fn tabs(m: &Model) -> usize { if m.buds_mode.is_some() { 5 } else { 4 } }
+/// Buds is there only while the mode of the earbuds is known, and its battery page only while one of the two is open
+pub const TABS: [View; 6] = [View::Home, View::Grid, View::Buds, View::Power, View::Clips, View::Tray];
+/// where the tabs stand, one tab wide each. `buds`: they are there; `open`: how far their second sign is out. What is not there takes no room
+pub fn places(buds: bool, open: f32) -> [f32; 6] { let b = buds as u8 as f32; let o = b * open.max(0.0); [0.0, 1.0, 1.0 + b, 1.0 + b + o, 2.0 + b + o, 3.0 + b + o] }
+/// the place of a drop that is between two tabs
+pub fn place(v: &[f32; 6], i: f32) -> f32 { let n = (i.max(0.0) as usize).min(4); v[n] + (v[n + 1] - v[n]) * (i - n as f32) }
+/// the other way round: which tab lies at the place `x`
+pub fn tab_under(v: &[f32; 6], x: f32) -> f32 { let x = x.clamp(0.0, v[5]); (0..5).find(|n| x <= v[n + 1] && v[n + 1] > v[*n]).map_or(5.0, |n| n as f32 + (x - v[n]) / (v[n + 1] - v[n])) }
+#[test] fn tabs_have_their_places() { for v in [places(false, 0.0), places(true, 0.0), places(true, 0.4), places(true, 1.0)] { for i in 0..=50 { let x = v[5] * i as f32 / 50.0; assert!((place(&v, tab_under(&v, x)) - x).abs() < 1e-4); } } assert_eq!(places(false, 1.0)[5], 3.0); assert_eq!(places(true, 1.0), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]); }
 /// the tab a page belongs to
-pub fn tab_of(v: View) -> usize { match v { View::Tray => 3, View::Clips => 2, View::Grid | View::TimerX | View::TimerSet | View::Remind | View::Calendar | View::Prompt | View::Wipe | View::Trans | View::Notes | View::Breathe | View::Ocr | View::Stats | View::Remove => 1, View::Buds => 4, _ => 0 } }
+pub fn tab_of(v: View) -> usize { match v { View::Tray => 5, View::Clips => 4, View::Power => 3, View::Grid | View::TimerX | View::TimerSet | View::Remind | View::Calendar | View::Prompt | View::Wipe | View::Trans | View::Notes | View::Breathe | View::Ocr | View::Stats | View::Remove => 1, View::Buds => 2, _ => 0 } }
 /// a bar with a drop of glass on its end while you hold it
 pub fn slide(p: &Pen, k: &crate::drop::Knob, v: R, val: f32, u: f32, c: C, now: f64) {
     let l = k.lift.x as f32; let bar = |p: &Pen| bars::draw(p, Style::Thick, v, Some(val), c, now); if l <= 0.01 { return bar(p); }

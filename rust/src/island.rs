@@ -12,8 +12,8 @@ pub struct Island { /// where the glass lies behind the open page and its tab ba
     drip: Spring, pub tab: Knob, pub bar: R, pub held: bool, /// the film of the welcome tour: the bar drops later and slower
     pub film: bool, lift: Spring, then: Option<View>, flow: Option<Flow>, note: Option<Shown>, gone: Option<Shown>, scan: Scan, balls: Balls, /// when this view and the one before it came
     came: f64, went: f64, /// a swipe: the content slides this way
-    pub slide: f32, /// how many tabs the bar has
-    pub n: usize, pub hits: Vec<Hit>, pub hover: Option<Act>, pub over: bool, pub shown: Fade }
+    pub slide: f32, /// the earbuds have a tab, and how far their second sign is out
+    buds: bool, pair: Spring, pub hits: Vec<Hit>, pub hover: Option<Act>, pub over: bool, pub shown: Fade }
 fn round(h: f64) -> f64 { (h / 2.0).min(1.05) }
 /// the window the island needs, in P: the largest page or pill, the swing of its springs, what grows under the mouse, the balls beside it and the tab bar below
 pub fn room(m: &Model) -> (f32, f32) {
@@ -26,7 +26,7 @@ pub fn room(m: &Model) -> (f32, f32) {
 const SWING: f32 = 1.17;
 pub fn bar_zoom(m: &Model) -> f32 { 1.0 + 0.7 * (m.x.zoom - 1.0) }
 impl Island {
-    pub fn new() -> Self { Island { glass: Default::default(), cur: View::Idle, prev: None, w: Spring::at(BLOB as f64), h: Spring::at(1.0), rad: Spring::at(0.5), fin: Fade::at(1.0), fout: Fade::at(0.0), tabs: Fade::at(0.0), drip: Spring::at(0.0), tab: Knob::at(0.0), bar: r(0.0, 0.0, 0.0, 0.0), held: false, film: false, lift: Spring::at(0.0), then: None, flow: None, note: None, gone: None, scan: Scan::Rest, balls: Balls::default(), came: -9.0, went: -9.0, slide: 0.0, n: 3, hits: vec![], hover: None, over: false, shown: Fade::at(1.0) } }
+    pub fn new() -> Self { Island { glass: Default::default(), cur: View::Idle, prev: None, w: Spring::at(BLOB as f64), h: Spring::at(1.0), rad: Spring::at(0.5), fin: Fade::at(1.0), fout: Fade::at(0.0), tabs: Fade::at(0.0), drip: Spring::at(0.0), tab: Knob::at(0.0), bar: r(0.0, 0.0, 0.0, 0.0), held: false, film: false, lift: Spring::at(0.0), then: None, flow: None, note: None, gone: None, scan: Scan::Rest, balls: Balls::default(), came: -9.0, went: -9.0, slide: 0.0, buds: false, pair: Spring::at(0.0), hits: vec![], hover: None, over: false, shown: Fade::at(1.0) } }
     pub fn busy_view(&self) -> View { self.then.unwrap_or(self.cur) }
     /// true when it starts to move
     pub fn go(&mut self, v: View, m: &Model) -> bool {
@@ -85,7 +85,8 @@ impl Island {
     fn arrive(&mut self, v: View, m: &Model, wait: f64) { self.size(v.size(m)); self.fin.go(1.0, 65.0, wait); if v.tabs() { self.tabs.go(1.0, 65.0, wait + if self.film { 200.0 } else { 17.0 }); } }
     /// true while anything still moves
     pub fn step(&mut self, dt: f64, m: &Model) -> bool {
-        self.n = tabs(m); let mut on = self.lift.step(dt);
+        self.buds = m.buds_mode.is_some(); let mut on = self.lift.step(dt);
+        let two = (self.buds && matches!(self.cur, View::Buds | View::Power)) as u8 as f64; if self.drip.x <= 0.0 { self.pair = Spring::at(two); } else if self.pair.to != two { self.pair.go(two, Kind { response: 0.36, damping: 0.78 }); } on |= self.pair.step(dt);
         if let Some(f) = &mut self.flow {
             f.t += dt * 1000.0; let end = [&f.w, &f.h, &f.fin, &f.fout].iter().filter_map(|k| k.last()).fold(0.0, |a: f64, k| a.max(k.0));
             // the springs keep position and speed, so a page opened now goes on from here
@@ -118,7 +119,7 @@ impl Island {
         let mut ui = Ui { page: None, p, m, u, hits: &mut hits, hover: self.hover, note: None, age: 9999.0 }; let flow = self.flow.is_some();
         self.balls.draw(p, m, cx, top, u, self.w.x / 2.0, a, ui.hits); let d = self.drip.x as f32; let see = if self.cur == View::Enroll || self.prev == Some(View::Enroll) { 0.0 } else if m.behind.is_some() && (self.cur.page() || self.prev.map_or(false, |v| v.page())) { smooth(1.3, 1.85, self.h.x as f32) } else { smooth(3.2, 4.2, self.h.x as f32) }; let low = 1.0 - m.clear * see;
         // a drop leaves the bottom of the island, hangs on by a neck, lets go and spreads into the bar
-        let big = u; let u = u * bar_zoom(m); let end = q.y + q.h; let wide = (self.n - 1) as f32 * crate::views::TAB + 0.26; let (w, y, n, soft) = if self.film { (0.93 + wide * smooth(0.66, 1.0, d) + (d - 1.0).max(0.0) * 1.8, 1.42 * d - 0.95, (0.98 - d).max(0.0) * 1.1, smooth(0.9, 1.0, d)) } else { (0.9 + wide * smooth(0.35, 0.95, d) + (d - 1.0).max(0.0), 1.42 * d - 0.95, (0.62 - 0.9 * d).max(0.0) * 1.4, smooth(0.7, 0.98, d)) };
+        let big = u; let u = u * bar_zoom(m); let end = q.y + q.h; let wide = self.places()[5] * crate::views::TAB + 0.26; let (w, y, n, soft) = if self.film { (0.93 + wide * smooth(0.66, 1.0, d) + (d - 1.0).max(0.0) * 1.8, 1.42 * d - 0.95, (0.98 - d).max(0.0) * 1.1, smooth(0.9, 1.0, d)) } else { (0.9 + wide * smooth(0.35, 0.95, d) + (d - 1.0).max(0.0), 1.42 * d - 0.95, (0.62 - 0.9 * d).max(0.0) * 1.4, smooth(0.7, 0.98, d)) };
         let (hold, bh) = (0.03 * self.tab.lift.x.clamp(0.0, 1.0) as f32, 0.93 * u); self.bar = r(cx - w * u / 2.0 + self.tab.dx.x as f32 * bh, end + y * u + self.tab.dy.x as f32 * bh, w * u, bh).inset(-hold * bh); // held, the whole bar is a little larger and goes with the hand
          let n = n * u; let neck = r(cx - n / 2.0, end - 0.3 * u, n, (self.bar.y + 0.4 * u - end + 0.3 * u).max(0.0));
         if m.clear > 0.0 { let (b, k) = (self.bar.inset(1.0), a * see); self.glass = [(q.inset(1.0), rad - 1.0, k), (b, b.h / 2.0, k * soft)]; }
@@ -142,11 +143,16 @@ impl Island {
         if let Some(v) = self.prev { show(v, self.gone.as_ref(), self.fout.x as f32, false, &mut ui); ui.hits.retain(|h| matches!(h.act, Act::Ball(_))); }
         if self.then.is_none() { show(self.cur, self.note.as_ref(), self.fin.x as f32, true, &mut ui); }
         if let (View::Note, Some(n), None) = (self.cur, &self.note, self.then) { if let Some(g) = if matches!(n.n, Note::Toast(..)) { Some(Glow { c: Some(m.toast_c), ms: 1100.0, blur: 10.0, passes: 1.0 }) } else { n.n.glow() } { let t = (m.now - n.at) * 1000.0; if t < g.end() + 300.0 { p.edge(q, rad, &g, t, u / 31.0); } } }
-        if self.cur.tabs() || d > 0.0 { let s = if self.film { smooth(0.84, 1.0, d) } else { smooth(0.55, 0.95, d) }; if s > 0.0 { ui.u = u * bar_zoom(m); ui.tab_bar(self.bar, self.n, &self.tab, s * a, self.busy_view()); } }
+        if self.cur.tabs() || d > 0.0 { let s = if self.film { smooth(0.84, 1.0, d) } else { smooth(0.55, 0.95, d) }; if s > 0.0 { ui.u = u * bar_zoom(m); ui.tab_bar(self.bar, self.has(), self.places(), &self.tab, s * a, self.busy_view()); } }
         self.hits = hits;
     }
+    fn places(&self) -> [f32; 6] { places(self.buds, self.pair.x as f32) }
+    /// which tabs are there now
+    pub fn has(&self) -> [bool; 6] { [true, true, self.buds, self.buds && self.pair.to > 0.0, true, true] }
+    /// the tab nearest to `x`
+    pub fn tab_near(&self, x: f32) -> usize { let (v, h, t) = (self.places(), self.has(), self.tab_at(x)); let x = place(&v, t); (0..6).filter(|i| h[*i]).min_by(|a, b| (v[*a] - x).abs().total_cmp(&(v[*b] - x).abs())).unwrap_or(0) }
     /// the place between the tabs under `x`: 0 to the last
-    pub fn tab_at(&self, x: f32) -> f32 { let u = (self.bar.h / 0.93).max(1.0); ((x - self.bar.cx() + self.tab.dx.x as f32 * self.bar.h) / (crate::views::TAB * u) + (self.n - 1) as f32 / 2.0).clamp(0.0, (self.n - 1) as f32) }
+    pub fn tab_at(&self, x: f32) -> f32 { let u = (self.bar.h / 0.93).max(1.0); let v = self.places(); tab_under(&v, (x - self.bar.cx() + self.tab.dx.x as f32 * self.bar.h) / (crate::views::TAB * u) + v[5] / 2.0) }
     /// left and right end with the balls, from the middle
     pub fn reach(&self) -> (f32, f32) { self.balls.reach() }
     pub fn at(&self, x: f32, y: f32) -> Option<&Hit> { self.hits.iter().find(|h| h.q.has(x, y)) }

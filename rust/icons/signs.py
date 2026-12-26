@@ -45,6 +45,8 @@ own('bird', p('M128 38c14 14 36 12 58 6c22 -5 40 6 40 34v68a98 86 0 0 1 -196 0V7
 own('spark', p('M128 18c10 70 30 90 100 110c-70 20 -90 40 -100 110c-10 -70 -30 -90 -100 -110c70 -20 90 -40 100 -110Z', 'stroke="#fff" stroke-width="10" stroke-linejoin="round"'))
 
 own('water', p('M128 26c34 44 66 78 66 118a66 66 0 0 1 -132 0c0 -40 32 -74 66 -118Z', 'stroke="#fff" stroke-width="12" stroke-linejoin="round"'), ln('M94 146a35 35 0 0 0 26 35', 16))
+own('earbuds', ''.join(dot(x, 88, 44) + rr(s, 88, 34, 136, 17) for x, s in ((74, 84), (182, 138))), ''.join(ln(arc(17, 0, 359.9, x, 82), 11) for x in (62, 194)))
+own('case', rr(26, 62, 204, 136, 52), rr(26, 106, 204, 11, 1) + dot(128, 144, 10))
 
 # ---- connections ----
 sign(0xE701, ln('M34 104a136 136 0 0 1 188 0', 26) + ln('M72 146a82 82 0 0 1 112 0', 26) + dot(128, 192, 23))
