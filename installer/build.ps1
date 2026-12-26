@@ -47,7 +47,9 @@ Set-Content "$obj\version.txt" "$Version+$stamp" -NoNewline -Encoding ASCII
 $files = @('lock.ps1', 'winl.cs', 'facecam.cs','launcher.vbs', 'record-toggle.vbs', 'buds.png', 'LICENSE', 'rust\fonts\LICENSES.txt', 'agents\chime.wav', 'agents\timer-alert.wav', 'agents\agent-usage.ps1', 'tick.wav',
            'models\face_detection_yunet_2023mar.onnx', 'models\face_recognition_sface_2021dec.onnx', 'models\README.md')
 # ---- the Rust app and the Face ID helper ----
-Push-Location "$repo\rust"; try { cargo build --release --locked; if ($LASTEXITCODE) { throw 'cargo build failed' } } finally { Pop-Location }
+# Rust writes the full paths of its libraries into the exe, and with them the name of your user folder. This cuts that part off
+$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+Push-Location "$repo\rust"; try { cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$cargo=cargo']"; if ($LASTEXITCODE) { throw 'cargo build failed' } } finally { Pop-Location }
 & "$repo\rust\face\build.ps1" -Out "$obj\face"
 $zipPath = "$obj\app.zip"; $zip = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
 try {

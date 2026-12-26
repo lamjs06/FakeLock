@@ -25,6 +25,10 @@ $zip = New-Object IO.Compression.ZipArchive $asm.GetManifestResourceStream('app.
 $inside += @($zip.Entries | % FullName | ? { $_ -notin $made })
 $stray = @($inside | ? { $_ -notin $tracked })
 if ($stray) { throw "PlayIsland.exe holds files that are not in git: $($stray -join ', ')" }
+foreach ($f in "$repo\rust\target\release\fakelock.exe", "$PSScriptRoot\obj\face\FaceHelper.exe", "$PSScriptRoot\obj\face\FaceCam.dll", "$dist\PlayIsland.exe") {
+  $bytes = [IO.File]::ReadAllBytes($f)
+  foreach ($e in [Text.Encoding]::GetEncoding(28591), [Text.Encoding]::Unicode) { if ($e.GetString($bytes).IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$f holds the path of your user folder" } }
+}
 
 # ---- the upload folder is made new each time, from names and not from what lies around ----
 Remove-Item $up -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $up | Out-Null
