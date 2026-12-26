@@ -172,3 +172,6 @@ log.old.txt
 references/
 # Rust build output
 rust/target/
+
+# raw footage of the launch videos
+assets/launch/raw/

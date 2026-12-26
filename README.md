@@ -43,7 +43,7 @@ Teleprompter · Translate (`Ctrl + Alt + T`) · Text Capture (`Ctrl + Alt + O`) 
 
 - **Liquid-glass clock** in six styles, which bends your wallpaper
 - **Face unlock**, fast and fun (see [Honesty notes](#honesty-notes))
-- **Password unlock** without the Enter key
+- **Password unlock** on glass, with your own password for PlayIsland
 - **Video wallpapers** and wallpaper folders
 - **Glass cards** for music, notifications and more, which melt together and fold into a stack
 

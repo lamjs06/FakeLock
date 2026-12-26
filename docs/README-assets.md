@@ -1,6 +1,6 @@
 # Pictures for the README
 
-All files here are placeholders until the real ones are recorded. Keep the names, because `README.md` links to them.
+Recorded from the running app on 26 December 2026 with made-up data (`assets/launch/SHOT-LOG.md` says how). Keep the names, because `README.md` links to them.
 
 | File | Shows | Format |
 |---|---|---|
