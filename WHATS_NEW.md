@@ -1,4 +1,64 @@
-# Next big version (not released yet)
+# What is new in PlayIsland 2.1
+
+## The big things
+- **The lock screen is real liquid glass.** The clock lets your wallpaper through and bends it at its edge, also over a video. Six clock styles, a weight slider and coloured glass.
+- **Drag to uninstall.** Drop an app on the island. It closes what still runs, asks first, and starts the app's own uninstaller. A plain folder goes to the Recycle Bin, and Put Back returns it. Windows folders are refused.
+- **Tools in the island.** Translate, Text Capture, Notes, Teleprompter, KeyWipe, Breather, System Stats, and Focus and Break.
+- **English and 简体中文.** Choose on the first page of the new welcome tour, or later in Settings.
+- **Buttons of soft glass.** They swell under the pointer, stretch when you pull them and spring back.
+- **Your own Home page.** Up to four widgets, in the size and order you like.
+- **Answer from the island.** Rest the pointer on a notification and write back, if the app allows it.
+
+## Also new
+- The clipboard keeps your last 24 copies, sorted by kind.
+- The shelf shows a preview, the name and the size of every file. Drop a file on Shelf or on Quick Share.
+- When Quick Share brings a file, the island shows it for six seconds.
+- Settings is redesigned, with a live island at the top and wallpaper folders for the lock screen.
+- An evening reminder for your Duolingo lesson. Turn it off in Settings, Activities.
+- Playing Next works with BitChord.
+
+## Fixed
+- The camera and microphone dot, and WhatsApp and Discord calls, work again on Windows 11 26H2.
+- Downloads of Chrome and Edge show in every folder, with the right percentage.
+- The island no longer gets stuck after a full-screen window or under the menu bar of WacOS.
+- Quick Share stays in front until it is done.
+- A power cut while the password is saved can no longer leave a lock that opens with any key.
+
+## Safer
+- The password has a much stronger hash. Notes, the teleprompter script and Discord keys are encrypted for your Windows user.
+- After three wrong passwords the lock waits a little before the next try.
+
+# PlayIsland 2.1 新功能
+
+## 主要新功能
+- **锁屏采用真正的液态玻璃。** 时钟会透出壁纸，并在边缘产生折射，视频壁纸也一样。六种时钟样式，可调粗细，可选彩色玻璃。
+- **拖动即可卸载。** 把应用拖到岛上。它会先询问你，关闭仍在运行的程序，再启动应用自带的卸载程序。普通文件夹会移到回收站，可以放回原处。Windows 文件夹会被拒绝。
+- **岛上的工具。** 翻译、文字识别、笔记、提词器、键盘清洁、休息提醒、系统状态，以及专注和休息计时。
+- **English 和简体中文。** 在全新欢迎导览的第一页选择，之后也可以在设置中更改。
+- **柔软的玻璃按钮。** 指针按下时会鼓起，拉动时会伸展，松开后弹回。
+- **你自己的主页。** 最多四个小组件，大小和顺序由你决定。
+- **在岛上回复。** 把指针停在通知上就能回复（需要该应用支持）。
+
+## 其他新功能
+- 剪贴板保留最近 24 次复制，并按类型分类。
+- 文件架显示每个文件的预览、名称和大小。可以把文件拖到文件架或 Quick Share。
+- Quick Share 收到文件时，岛会显示该文件六秒。
+- 设置全新设计，顶部有实时的岛，锁屏支持壁纸文件夹。
+- 每晚提醒你完成 Duolingo 课程。可在“设置 → 活动”中关闭。
+- “接下来播放”支持 BitChord。
+
+## 修复
+- 在 Windows 11 26H2 上，摄像头和麦克风指示点以及 WhatsApp、Discord 通话恢复正常。
+- Chrome 和 Edge 的下载在任何文件夹中都会显示，百分比也正确。
+- 全屏窗口之后，或在 WacOS 菜单栏下方时，岛不再卡住。
+- Quick Share 在完成之前会一直显示在最前面。
+- 保存密码时断电，不会再导致按任意键就能解锁。
+
+## 更安全
+- 密码使用更强的哈希。笔记、提词器文稿和 Discord 密钥会为你的 Windows 用户加密。
+- 连续输错三次密码后，锁屏会稍等片刻才能再试。
+
+# Every change in 2.1
 
 - New: Uninstall. Drag an app, a shortcut or a folder to the island and let it go on Uninstall. It shows what still runs from it and ends it: first it asks the program to close, so you can save. An app is removed by its own uninstaller. A folder goes to the Recycle Bin, and Put Back returns it. Folders of Windows and your own main folders are refused. Turn it off in Settings, Activities.
 - New: the clipboard page is tidy. Every card is built the same: what you copied, and below it the app and the time. Links, colours, pictures and code have their own look. Choose All, Colors, Links, Images or Code above the cards, and turn the wheel over them to see older ones: three cards stand in front, the others wait as thin strips at the side and open as they come. It keeps the last 24. The buttons of a card appear under the mouse.
