@@ -1,19 +1,14 @@
 **Apple-like animation + liquid glass, on Windows.**
 
-[GIF: the island opens for a song, with synced lyrics]
-
 PlayIsland is a Dynamic Island and a liquid-glass lock screen for Windows 11. Free and open source. Inspired by Dynamic Island; not affiliated with Apple.
 
 ## Highlights
 
 **A lock screen of liquid glass.** The clock bends your wallpaper, also a video. Six styles.
-[GIF: the lock screen clock and the unlock]
 
 **Drag to uninstall.** Drop an app on the island. It asks first, then runs the app's own uninstaller.
-[GIF: an app is dragged onto the island]
 
 **Tools in the island.** Translate, Text Capture, Notes, Teleprompter, KeyWipe, Breather, System Stats, Focus and Break.
-[GIF: the tools page]
 
 **English and 简体中文.** Choose on the first page of the new welcome tour.
 

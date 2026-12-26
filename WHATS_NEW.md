@@ -1,5 +1,7 @@
 # What is new in PlayIsland 2.1
 
+Inspired by Dynamic Island; not affiliated with Apple.
+
 ## The big things
 - **The lock screen is real liquid glass.** The clock lets your wallpaper through and bends it at its edge, also over a video. Six clock styles, a weight slider and coloured glass.
 - **Drag to uninstall.** Drop an app on the island. It closes what still runs, asks first, and starts the app's own uninstaller. A plain folder goes to the Recycle Bin, and Put Back returns it. Windows folders are refused.
@@ -29,6 +31,8 @@
 - After three wrong passwords the lock waits a little before the next try.
 
 # PlayIsland 2.1 新功能
+
+灵感来自 Dynamic Island，与 Apple 无关。
 
 ## 主要新功能
 - **锁屏采用真正的液态玻璃。** 时钟会透出壁纸，并在边缘产生折射，视频壁纸也一样。六种时钟样式，可调粗细，可选彩色玻璃。
@@ -60,11 +64,11 @@
 
 # Every change in 2.1
 
-- New: the island in the glass of iOS 27. Every page is black on top and melts into clear glass with a fine line of light at the bottom, like the new Siri cards.
-- New: Tools looks like the Control Center: round tools, and four capsules that say whether they are on.
-- Better: Notes has the yellow of Apple's Notes, Translate the turquoise of Apple's Translate.
+- New: the island in liquid glass. Every page is black on top and melts into clear glass with a fine line of light at the bottom.
+- New: Tools has a new page: round tools, and four capsules that say whether they are on.
+- Better: Notes has a yellow of its own, Translate a turquoise.
 - Better: Breather is calm. A flower that opens as your day fills up, the next break in large numbers, and three small rings.
-- New: buttons are soft glass, measured on iOS 26. A button swells and glows under the finger, stretches like rubber when you pull it, melts into the button beside it and springs back. Pull it far away and let go: nothing happens. When a button changes, for example Record to Stop, its words and its colour blur into the new ones.
+- New: buttons are soft liquid glass. A button swells and glows under the finger, stretches like rubber when you pull it, melts into the button beside it and springs back. Pull it far away and let go: nothing happens. When a button changes, for example Record to Stop, its words and its colour blur into the new ones.
 - New: one family of 132 solid signs with round corners for the island, the lock screen and Settings. Many do a little of what they stand for when the mouse comes: the bin opens, the bell swings, the gear turns.
 - New: Duolingo, off until you turn it on in Settings, Activities. From the evening on a small pill shows how long the day still is, until you press Done today. It becomes a small ball when something else runs, and it has a card on the lock screen. The figure is Pip, or pictures of your own from a folder. The time and a preview are there too.
 - New: Settings is sorted. Short rows, the explanations behind a small info button, and the long lists as groups with their own page.
@@ -91,13 +95,13 @@
 - New: the island writes "hello" once after you sign in to Windows. Turn it off in Settings.
 - New: the first page of the welcome tour asks for English or Simplified Chinese. The island writes hello or 你好 by hand as you switch. Continue starts the opening animation, and Back returns to the languages. You can change the language later in Settings, General.
 - New: Settings is redesigned. One black island stands at the top and shows what the page is about: point at an activity and the island plays it, change the height and it grows. Plain colours, no gradients. Long explanations open with the small i.
-- New: wallpaper folders for the lock screen. Add a folder in Settings, Lock Screen: every picture and video in it is shown, and one click puts it on the lock. Your files stay where they are. Videos can be .mov too. A 240 fps video of macOS gets one 60 fps copy, made without loss and replaced by the next pick.
+- New: wallpaper folders for the lock screen. Add a folder in Settings, Lock Screen: every picture and video in it is shown, and one click puts it on the lock. Your files stay where they are. Videos can be .mov too. A 240 fps video gets one 60 fps copy, made without loss and replaced by the next pick.
 - Better: the lock screen in Settings is a small display on its own blurred wallpaper. It gets smaller as you scroll, and a new wallpaper fades in. The top of every page ends softly, without a line, and the island glides from page to page.
 - Better: every row of choices in Settings is one glass bar, like in the Home editor. Drag the drop or click a word.
-- New: the clock of the lock screen is real liquid glass, measured on the one of macOS: it lets the wallpaper through, bends it at the edge and adds light instead of white. It follows a video wallpaper.
-- Better: the password box of the lock is made of the same glass, with a caret and your letters from the left, like on the Mac. The line below takes a light colour from the wallpaper.
+- New: the clock of the lock screen is real liquid glass: it lets the wallpaper through, bends it at the edge and adds light instead of white. It follows a video wallpaper.
+- Better: the password box of the lock is made of the same glass, with a caret and your letters from the left. The line below takes a light colour from the wallpaper.
 - Fixed: Space hides everything while it looks for your face, the cards and the status row too. Only the Face ID sign stays.
-- New: Clock in Settings, Lock Screen, like the Mac: six styles (Classic with softly rounded corners, Rounded, Stencil, Serif, Slab, Rail), a weight slider, coloured glass, and the large clock can be turned off. The date takes a light colour from the wallpaper.
+- New: Clock in Settings, Lock Screen: six styles (Classic with softly rounded corners, Rounded, Stencil, Serif, Slab, Rail), a weight slider, coloured glass, and the large clock can be turned off. The date takes a light colour from the wallpaper.
 - New: your own Home page. Up to four widgets: now playing, calendar, focus timer, notes, system stats, breather, files, tools. Open the grid in the island and press Edit Home.
 - New: notifications show the sender, the message and the picture for 5 seconds. Rest the pointer on one to answer, if the app allows it. Click it to open the app.
 - New: drag a file to the island and let it go on Shelf or on Quick Share. The island shows the progress, then the name and the picture of the file.
@@ -133,14 +137,7 @@
 # What is new in PlayIsland 2.0 (before: FakeLock)
 
 Compared with version 1.8, the PowerShell app. "New" was not there before. "Better" was there and is redrawn or extended.
-"Demo first" means it is built but was never tested with the real thing: try it before you film it.
-
-## Best shots for a promo
-1. The "..." button on the lock: the menu pours out of it like a drop of water, and flows back.
-2. Dragging the lyrics / queue slider at the bottom right: a glass drop that bends the icons under it.
-3. The island opening: black at the top, clear glass at the bottom, and the tab bar drips out of it.
-4. Lock cards that melt together, fold into a stack and open with the wheel.
-5. Win+L, Face ID and unlock in one take, with the frosted clock.
+"Not tested" means it is built, but was never tried with the real thing.
 
 ## Liquid glass
 - New: real glass on the lock cards, password box and buttons. It bends the wallpaper behind it.
@@ -148,7 +145,7 @@ Compared with version 1.8, the PowerShell app. "New" was not there before. "Bett
 - New: glass knobs on the song, volume and lyrics / queue sliders. They swell when held and settle back to white.
 - New: the "..." menu pours out of its button and back.
 - New: buttons swell and wobble when clicked.
-- New: frosted clock like macOS. It takes the colours of the wallpaper behind it.
+- New: frosted clock. It takes the colours of the wallpaper behind it.
 
 ## Lock screen
 - New: status row with battery, air quality, weather and sunset.
@@ -157,7 +154,7 @@ Compared with version 1.8, the PowerShell app. "New" was not there before. "Bett
 - New: song menu to open the music app and to choose the speaker.
 - New: four or more cards fold into a stack. The wheel opens them one by one.
 - New: Focus and Stay Awake cards.
-- New: earbuds card with battery (demo first).
+- New: earbuds card with battery (not tested).
 - New: the island shows the sound mode of Galaxy Buds (ANC, Ambient, Adaptive, off) when they connect and when you switch it, with a small animated icon for each.
 - New: the headphones tab shows the battery of the left bud, the right bud and the case.
 - New, not yet tested on real buds: sound mode and batteries of Redmi, Xiaomi and Soundcore earbuds.
@@ -172,10 +169,10 @@ Compared with version 1.8, the PowerShell app. "New" was not there before. "Bett
 - New: the island says when an app does not respond, and can close it.
 - New: "No internet" when Wi-Fi is still connected but the internet is gone, and "Back online".
 - New, off by default: a reminder to take a break after 50 minutes.
-- New: a clipboard tab with your last six copies, and the low battery pill in the look of the iPhone.
+- New: a clipboard tab with your last six copies, and a pill for a low battery.
 - New: the dot also shows screen recording by other apps (red) and location (blue). Google Calendar can be connected in Settings.
 - New: a headphones tab in the island with a glass slider that changes the mode of the buds. Not while Samsung's Galaxy Buds app on the PC holds the channel.
-- New: Claude's permission requests can be allowed or denied after Face ID. Needs `FakeLockR.exe --approve on` (demo first).
+- New: Claude's permission requests can be allowed or denied after Face ID. Needs `FakeLockR.exe --approve on` (not tested).
 - New: the Windows sign-in picture follows the wallpaper.
 - Better: lyrics beside the artwork, now word by word when the song has the timing.
 - Better: the digits of the clock roll.
@@ -184,16 +181,16 @@ Compared with version 1.8, the PowerShell app. "New" was not there before. "Bett
 - Works with every player that shows up in the Windows media controls: Spotify, YouTube Music, browsers, Apple Music and more.
 - New: "Open Spotify" and the like, also for browsers, web apps and Store apps.
 - New: two players at once no longer mix up their buttons. Frames around covers and "(Official Video)" in names are removed.
-- Playing Next: ytm-rs only. No other player tells Windows its list. (Spotify and Apple Music: demo first.)
+- Playing Next: ytm-rs only. No other player tells Windows its list. (Spotify and Apple Music: not tested.)
 
 ## Dynamic Island
 - New: opens into pages with a tab bar: home, tray, tools. A glass drop slides between the tabs and can be dragged. The wheel switches tabs too. All three are one size.
 - New: open pages turn into clear glass at the bottom and darken over a bright screen, so text stays readable.
 - New: file tray. Drop files on the island and keep them there, or send them with Quick Share.
 - New: tools page: timer, Focus 25, Awake, Record, Calendar, Lock.
-- New: calendar with day list, month and new event. Google Calendar needs your private link in `calendar.txt` (demo first).
+- New: calendar with day list, month and new event. Google Calendar needs your private link in `calendar.txt` (not tested).
 - New: agent page with the steps, the changed file with added and removed lines, and usage limits for Copilot and Antigravity.
-- New: call island for Discord and WhatsApp (demo first; Discord mute and leave need `discord.json`).
+- New: call island for Discord and WhatsApp (not tested; Discord mute and leave need `discord.json`).
 - New: segmented volume bar and a cover that flips when the song changes.
 - Better: one shape that morphs between everything, with bouncy springs.
 - Better: notifications show the app's icon and name.
@@ -231,8 +228,3 @@ Compared with version 1.8, the PowerShell app. "New" was not there before. "Bett
 - Face ID takes the first camera when none is chosen.
 - A new screen scale is used at once. The lock was drawn at six screen sizes from 1024x768 to 3840x2160 and 3440x1440.
 - Phones no longer show "Connected". Wi-Fi messages wait while Quick Share runs.
-
-## Do not claim in a promo
-- "Secure": it is a cosmetic lock. Face ID is a 2D check and a photo may pass it.
-- Search in the island, an artist page and moving covers: not in this build.
-- "Works on every PC": used on one Lenovo LOQ only (1920x1080, 125 %). Not tried: a second screen, a PC without WacOS, Windows 10.
