@@ -19,47 +19,155 @@ Most island apps for Windows are piles of features with a default look. PlayIsla
 
 ## Features
 
+**[The island](#the-island)** · **[Tools](#tools)** · **[Indicators](#indicators)** · **[The lock screen](#the-lock-screen)** · **[Settings](#settings)**
+
+Every picture is drawn by the app itself, with made-up names, songs and messages.
+
 ### The island
 
-- **Music:** cover, controls and synced lyrics that follow the song
-- **AI agent status:** see Claude Code or Copilot working, waiting or done, right in the pill. [Set it up](#connect-an-ai-agent)
-- **Timer and reminders:** right-click for a timer, `Ctrl + Alt + M` for a quick reminder
-- **Screen recording:** `Ctrl + Alt + R`, with a live sign in the island
-- **Clipboard history:** your last 24 copies; the ones you pin are encrypted
-- **Calls and meetings:** WhatsApp and Discord calls, and one click to join the next meeting
-- **Notifications:** sender, message and picture. Rest the pointer on one to answer, if the app allows it
-- **Galaxy Buds:** battery and sound mode at a glance
-- **Shelf and Quick Share:** drag files to the island to keep or share them
-- **Drag to uninstall:** drop an app on the island and its own uninstaller removes it, with safety checks
-- **Login codes:** copy a one-time code without the digits ever showing on the island
-- **System:** volume, brightness, battery and network, in island form
-- **Your own Home page:** up to four widgets, such as player, calendar, focus timer and notes
+A small black pill at the top of your screen. It shows the one thing that matters now, and opens when you click it. Turn the wheel over it to change pages.
+
+#### Pages
+
+| | |
+|:---:|:---:|
+| ![Player](docs/features/player.webp)<br>**Player**<br>Cover, controls and time for any player Windows can control | ![Synced lyrics](docs/features/lyrics.webp)<br>**Synced lyrics**<br>They follow the song, word by word when it has the timing |
+| ![AI agent](docs/features/agent.webp)<br>**AI agent**<br>Claude Code and Copilot: steps, the file it edits, time and tokens | ![Calendar](docs/features/calendar.webp)<br>**Calendar**<br>Your day, the month and new events. Google Calendar can be connected |
+| ![Clipboard](docs/features/clipboard.webp)<br>**Clipboard**<br>Your last 24 copies, sorted by kind. The ones you pin are saved, encrypted | ![Link to your phone](docs/features/qr.webp)<br>**Link to your phone**<br>Turn a copied link into a QR code |
+| ![Shelf](docs/features/shelf.webp)<br>**Shelf**<br>Keep files on the island, then drag them out, share or delete them | ![Drop places](docs/features/drop.webp)<br>**Drop places**<br>Drag a file to the island: Shelf, Quick Share or Uninstall |
+| ![Drag to uninstall](docs/features/uninstall.webp)<br>**Drag to uninstall**<br>Runs the app's own uninstaller. Folders go to the Recycle Bin | ![It checks first](docs/features/uninstall-busy.webp)<br>**It checks first**<br>Shows what still runs and ends it before anything goes |
+| ![Earbuds](docs/features/buds.webp)<br>**Earbuds**<br>Off, Ambient, Adaptive and ANC for Galaxy Buds | ![Batteries](docs/features/battery.webp)<br>**Batteries**<br>PC, both buds, their case and the mouse |
+| ![Focus and Break timer](docs/features/timer-set.webp)<br>**Focus and Break timer**<br>Drag the ruler. Right-click the island to open it | ![Reminders](docs/features/remind.webp)<br>**Reminders**<br>Write "Buy milk 8pm". `Ctrl + Alt + M` opens it anywhere |
+
+#### Your own Home page
+
+Up to four of eight widgets: player, calendar, timer, notes, stats, Breather, files and tools. Drag them into order and pull an edge to resize them.
+
+![The Home editor with its gallery of widgets](docs/features/home-editor.webp)
+
+| | |
+|:---:|:---:|
+| ![Player, timer and stats](docs/features/home-1.webp)<br>**Player, timer and stats** | ![Calendar and notes](docs/features/home-2.webp)<br>**Calendar and notes** |
+| ![Stats and Breather](docs/features/home-3.webp)<br>**Stats and Breather** | ![Files and tools](docs/features/home-4.webp)<br>**Files and tools** |
+
+#### When something happens
+
+| | |
+|:---:|:---:|
+| ![Notifications](docs/features/message.webp)<br>**Notifications**<br>Sender, message and picture for five seconds | ![Reply](docs/features/reply.webp)<br>**Reply**<br>Rest the pointer on a message to answer, if the app allows it |
+| ![Incoming call](docs/features/call-ring.webp)<br>**Incoming call**<br>WhatsApp and Discord | ![Running call](docs/features/call.webp)<br>**Running call**<br>Time, microphone and hang up. Discord needs a one-time setup |
+| ![Duolingo reminder](docs/features/duo.webp)<br>**Duolingo reminder**<br>Counts down in the evening until you press Done today. Off until you turn it on | ![Reminder due](docs/features/due.webp)<br>**Reminder due**<br>Snooze or Done |
+| ![Downloads and copies](docs/features/download.webp)<br>**Downloads and copies**<br>Progress of your browser and of Windows | ![Quick Share received](docs/features/received.webp)<br>**Quick Share received**<br>Click to show the file in its folder |
+| ![App does not respond](docs/features/frozen.webp)<br>**App does not respond**<br>Wait for it or close it | ![Time for a break](docs/features/break.webp)<br>**Time for a break**<br>From Breather: eyes, back and water |
+
+#### The small pill
+
+| | | |
+|:---:|:---:|:---:|
+| ![Music](docs/features/pill-music.webp)<br>**Music** | ![AI agent at work](docs/features/pill-agent.webp)<br>**AI agent at work** | ![AI agent needs you](docs/features/pill-approve.webp)<br>**AI agent needs you** |
+| ![Timer](docs/features/pill-timer.webp)<br>**Timer** | ![Call](docs/features/pill-call.webp)<br>**Call** | ![Screen recording](docs/features/pill-rec.webp)<br>**Screen recording** |
+| ![Download](docs/features/pill-download.webp)<br>**Download** | ![Duolingo](docs/features/pill-duo.webp)<br>**Duolingo** | ![Reminder](docs/features/pill-reminder.webp)<br>**Reminder** |
+| ![Login code](docs/features/code.webp)<br>**Login code**<br>One click copies it. The digits never show | ![Meeting](docs/features/meet.webp)<br>**Meeting**<br>One click joins Meet, Zoom or Teams | ![Several at once](docs/features/balls.webp)<br>**Several at once**<br>The others wait as small balls |
+
+When nothing runs, it shows one small fact, a new one every minute:
+
+| | | |
+|:---:|:---:|:---:|
+| ![Date](docs/features/glance-date.webp)<br>**Date** | ![Weather](docs/features/glance-weather.webp)<br>**Weather** | ![Rain soon](docs/features/glance-rain.webp)<br>**Rain soon** |
+| ![Sunset](docs/features/glance-sunset.webp)<br>**Sunset** | ![Next event](docs/features/glance-next.webp)<br>**Next event** | ![Low battery](docs/features/glance-laptop.webp)<br>**Low battery** |
 
 ### Tools
 
-Teleprompter · Translate (`Ctrl + Alt + T`) · Text Capture (`Ctrl + Alt + O`) · Notes · KeyWipe (locks the keyboard while you clean it, for 15, 30 or 60 seconds) · Breather · System Stats · Focus and Break timer
+| | |
+|:---:|:---:|
+| ![Tools](docs/features/tools.webp)<br>**Tools**<br>All of them on one page | ![Awake and Record](docs/features/awake.webp)<br>**Awake and Record**<br>Keep the PC awake, record the screen (`Ctrl + Alt + R`) |
+| ![Translate](docs/features/translate.webp)<br>**Translate**<br>Select text and press `Ctrl + Alt + T`. 24 languages | ![Text Capture](docs/features/ocr.webp)<br>**Text Capture**<br>`Ctrl + Alt + O` reads text from the screen, also as Markdown |
+| ![Notes](docs/features/notes.webp)<br>**Notes**<br>A notepad that stays on this PC, encrypted | ![Teleprompter](docs/features/teleprompter.webp)<br>**Teleprompter**<br>Your script below the camera, at your speed |
+| ![KeyWipe](docs/features/keywipe.webp)<br>**KeyWipe**<br>Locks keyboard, touchpad and screen while you clean them | ![Breather](docs/features/breather.webp)<br>**Breather**<br>Breaks for eyes, back and water, and your day as rings |
+| ![System Stats](docs/features/stats.webp)<br>**System Stats**<br>Two of CPU, memory, GPU, disk, network and battery | ![Keyboard light](docs/features/keys.webp)<br>**Keyboard light**<br>Profile and brightness, on a Lenovo LOQ |
+
+### Indicators
+
+Short messages that go away by themselves. Each group can be turned off in Settings.
+
+#### Keyboard and Fn keys
+
+| | | |
+|:---:|:---:|:---:|
+| ![Caps Lock](docs/features/i-caps.webp)<br>**Caps Lock** | ![Num Lock](docs/features/i-num.webp)<br>**Num Lock** | ![Fn Lock](docs/features/i-fnlock.webp)<br>**Fn Lock** |
+| ![Input language](docs/features/i-input.webp)<br>**Input language** | ![Touchpad](docs/features/i-touchpad.webp)<br>**Touchpad** | ![Camera key](docs/features/i-camkey.webp)<br>**Camera key** |
+| ![Microphone key](docs/features/i-mickey.webp)<br>**Microphone key** | ![Keyboard light](docs/features/i-light.webp)<br>**Keyboard light**<br>`Fn + Space` on a Lenovo LOQ | ![Power mode](docs/features/i-mode.webp)<br>**Power mode**<br>`Fn + Q` on a Lenovo LOQ |
+
+Caps Lock, Num Lock, the input language and the microphone work on every PC. The messages for Fn Lock (`Fn + Esc`), touchpad, camera key, keyboard light, power mode and refresh rate (`Fn + R`) were made for a Lenovo LOQ.
+
+#### This PC
+
+| | | |
+|:---:|:---:|:---:|
+| ![Volume](docs/features/i-volume.webp)<br>**Volume** | ![Silent](docs/features/i-mute.webp)<br>**Silent** | ![Brightness](docs/features/i-brightness.webp)<br>**Brightness** |
+| ![Refresh rate](docs/features/i-refresh.webp)<br>**Refresh rate** | ![Charging](docs/features/i-charging.webp)<br>**Charging** | ![Low battery](docs/features/i-low.webp)<br>**Low battery** |
+| ![Mouse battery](docs/features/i-mouselow.webp)<br>**Mouse battery** | ![Earbuds connected](docs/features/i-budson.webp)<br>**Earbuds connected** | ![Sound mode](docs/features/i-budsmode.webp)<br>**Sound mode** |
+| ![Wi-Fi](docs/features/i-wifi.webp)<br>**Wi-Fi** | ![VPN](docs/features/i-vpn.webp)<br>**VPN** | ![No internet](docs/features/i-offline.webp)<br>**No internet** |
+| ![Back online](docs/features/i-online.webp)<br>**Back online** | ![Copied](docs/features/i-copied.webp)<br>**Copied** | ![Screenshot copied](docs/features/i-screenshot.webp)<br>**Screenshot copied** |
+| ![Recording saved](docs/features/i-saved.webp)<br>**Recording saved** | ![AI agent finished](docs/features/i-done.webp)<br>**AI agent finished** | ![Hello, after sign-in](docs/features/hello.webp)<br>**Hello, after sign-in** |
+
+#### Privacy dots
+
+A coloured dot beside the pill, as long as something is in use:
+
+| | |
+|:---:|:---:|
+| ![Camera in use](docs/features/i-dot-camera.webp)<br>**Camera in use** | ![Microphone in use](docs/features/i-dot-microphone.webp)<br>**Microphone in use** |
+| ![Screen is recorded](docs/features/i-dot-screen.webp)<br>**Screen is recorded** | ![Location in use](docs/features/i-dot-location.webp)<br>**Location in use** |
 
 ### The lock screen
 
-- **Liquid-glass clock** in six styles, which bends your wallpaper
-- **Face unlock**, fast and fun (see [Honesty notes](#honesty-notes))
-- **Password unlock** on glass, with your own password for PlayIsland
-- **Video wallpapers** and wallpaper folders
-- **Glass cards** for music, notifications and more, which melt together and fold into a stack
+![The lock screen with the glass clock, battery, air quality, weather and sunset, and the player](docs/features/lock-main.webp)
 
-### Also
+The clock is liquid glass that bends your wallpaper, also a video. Below it: battery, air quality, weather and sunset.
+
+**Six clock styles, a weight slider and eight colours**
+
+![Classic, Rounded, Stencil, Serif, Slab and Rail, and two of the colours](docs/features/lock-clocks.webp)
+
+**Four password boxes: Glass, Frosted, Clear and Dark**
+
+![The four looks of the password box](docs/features/lock-boxes.webp)
+
+#### Your music
+
+| | |
+|:---:|:---:|
+| ![Full-screen player](docs/features/lock-player.webp)<br>**Full-screen player**<br>Cover art, glass controls, volume | ![Lyrics](docs/features/lock-lyrics.webp)<br>**Lyrics**<br>Beside the cover, word by word |
+| ![Playing Next](docs/features/lock-queue.webp)<br>**Playing Next**<br>From BitChord or ytm-rs | ![Song menu](docs/features/lock-menu.webp)<br>**Song menu**<br>Open the music app or choose the speaker |
+
+#### Cards and unlocking
+
+| | |
+|:---:|:---:|
+| ![Live cards](docs/features/lock-cards.webp)<br>**Live cards**<br>Music, AI agent, timer, downloads and recording | ![Stack](docs/features/lock-stack.webp)<br>**Stack**<br>Many cards fold together. The wheel opens them |
+| ![Approve your AI agent](docs/features/lock-ask.webp)<br>**Approve your AI agent**<br>Allow or deny after face unlock. Needs `FakeLockR.exe --approve on` once | ![Earbuds](docs/features/lock-buds.webp)<br>**Earbuds**<br>Their battery when they connect |
+| ![Duolingo](docs/features/lock-duo.webp)<br>**Duolingo**<br>Tick it off without unlocking | ![Face unlock](docs/features/lock-face.webp)<br>**Face unlock**<br>Press Space: everything else goes away while it looks |
+
+Face unlock is set up inside the island, by turning your head once in a circle. It is for looks, not for security: see [Honesty notes](#honesty-notes).
+
+![Setting up face unlock](docs/features/enroll.webp)
+
+### Settings
+
+| | |
+|:---:|:---:|
+| ![Dynamic Island](docs/features/settings-island.webp)<br>**Dynamic Island**<br>Shape, size, position, glass | ![Activities](docs/features/settings-activities.webp)<br>**Activities**<br>Turn every part on or off |
+| ![Clock](docs/features/settings-clock.webp)<br>**Clock**<br>Style, weight and colour | ![Wallpaper](docs/features/settings-wallpaper.webp)<br>**Wallpaper**<br>Pictures, videos and whole folders |
+
+**And also**
 
 - English and Simplified Chinese, with a welcome tour in both
-- Settings with a live preview
-- Scroll on the island to change what the pill shows
-
-## Screenshots
-
-| Music and lyrics | Lock screen |
-|---|---|
-| ![Music page of the island](docs/music.png) | ![Lock screen with the glass clock](docs/lockscreen.png) |
-| **Clipboard** | **Tools** |
-| ![Clipboard page of the island](docs/clipboard.png) | ![Tools page of the island](docs/tools.png) |
+- A notch or a floating pill, 100 to 170 % page size, any height
+- Liquid glass, or a soft blur that uses less power
+- The island can slide away while a window is under it
+- `Win + L` opens the PlayIsland lock screen, and it can also show at sign-in
+- Updates with a checksum test, inside Settings
 
 With [WacOS](https://github.com/renzyxreal/WacOS) it becomes a full Mac-style desktop:
 

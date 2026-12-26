@@ -5,11 +5,8 @@ Recorded from the running app on 26 December 2026 with made-up data (`assets/lau
 | File | Shows | Format |
 |---|---|---|
 | `hero.gif` | The island opens for a song, with synced lyrics, 3 to 5 seconds, as a loop | GIF, 800 px wide, less than 10 MB |
-| `music.png` | The music page with lyrics | PNG, 1920 x 1080 |
-| `lockscreen.png` | The lock screen with the glass clock | PNG, 1920 x 1080 |
-| `clipboard.png` | The clipboard page with made-up copies | PNG, 1920 x 1080 |
-| `tools.png` | The tools page | PNG, 1920 x 1080 |
 | `wacos-combo.png` | The whole desktop with PlayIsland and WacOS | PNG, 1920 x 1080 |
+| `features/*.webp` | One picture for every feature, drawn by the app itself with made-up data. `features/make.py` says how to make them again | WebP |
 
 Before you save a picture:
 
