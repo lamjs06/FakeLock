@@ -14,3 +14,5 @@
 *.wav  binary
 *.mp3  binary
 *.onnx binary
+# git runs it with sh, which needs LF
+.githooks/* text eol=lf

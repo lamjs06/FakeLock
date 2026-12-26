@@ -1,3 +1,52 @@
+# ---- The top folder is closed ----
+# When the app runs from this folder it writes its private files here: password, face, notes, logs, wallpapers.
+# So nothing in the top folder can be added to git unless its name is in this list.
+/*
+!/.env.example
+!/.gitattributes
+!/.githooks/
+!/.github/
+!/.gitignore
+!/36505577-smooth-completed-notify-274735.mp3
+!/APPLE_DESIGN_CHECK.md
+!/CLAUDE.md
+!/DECISIONS.md
+!/FEATURES.md
+!/LICENSE
+!/LIQUID_GLASS_FOR_AI.md
+!/LIQUID_GLASS_PLAN.md
+!/LOCK_SCREEN_PLAN.md
+!/MOTION_SPEC.md
+!/README.md
+!/SECURITY-REVIEW.md
+!/SECURITY-TOOLS.md
+!/WHATS_NEW.md
+!/agents/
+!/assets/
+!/autologon.ps1
+!/buds.png
+!/docs/
+!/facecam.cs
+!/fix.ps1
+!/installer/
+!/launcher.vbs
+!/lock.ps1
+!/models/
+!/promo/
+!/record-toggle.vbs
+!/reinstall-lock.ps1
+!/rust/
+!/tests/
+!/tick.wav
+!/winl.cs
+# the live state of the AI agents lands in this folder
+/agents/*
+!/agents/agent-usage.ps1
+!/agents/chime.wav
+!/agents/timer-alert.wav
+
+# The rules below work in every folder.
+
 # ---- Secrets / local config ----
 .env
 .env.*
@@ -12,9 +61,28 @@ face.dat
 kept.dat
 kept.bad
 kept.tmp
+# notes, teleprompter script, Discord and BitChord keys, and what is left of older ones
+*.dat
+*.bad
+*.old
+notes.txt
+discord.json
+discord-token.json
+claude-tokens.json
+claude-usage.json
+tools.json
+weather.json
+calendar.txt
+*.ics
+owner.txt
+# keys for signing
+*.pfx
+*.p12
+*.pem
+*.key
 name.txt
-avatar.jpg
-log.txt
+avatar.*
+log*.txt
 *.log
 rec.toggle
 # your Settings choices + its one-shot request file
@@ -25,6 +93,9 @@ style.json
 wallpaper.jpg
 wallpaper.mp4
 *wallpaper*.jpg
+*wallpaper*.jpeg
+*wallpaper*.png
+*wallpaper*.txt
 # live Claude Code / Gemini CLI state + usage snapshot
 agents/*.state
 agents/*.json
@@ -33,7 +104,7 @@ agents/*.doing
 lyrics/
 
 # ---- Private notes and tool caches ----
-HANDOFF.md
+HANDOFF*.md
 .impeccable/
 .claude/
 # Windows shortcuts embed absolute paths
@@ -67,6 +138,9 @@ __pycache__/
 !agents/timer-alert.wav
 # the timer ruler's tick
 !tick.wav
+# the films of the welcome tour: drawn by the app with made-up data, and built into PlayIsland.exe
+!installer/tour/island-dark.mp4
+!installer/tour/island-light.mp4
 
 # ---- Personal screenshots / likeness ----
 # notch-concentric.png shows a real chat contact's name; promo/app/public holds your avatar,

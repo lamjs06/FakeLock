@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stops a push that holds a file .gitignore keeps private, also one added with "git add -f" and deleted again later.
+# Turn it on once in every clone: git config core.hooksPath .githooks
+bad=$(while read -r _ sha _ _; do
+  case $sha in *[!0]*) git log --format= --name-only --diff-filter=d "$sha" --not --remotes ;; esac
+done | sort -u | git -c core.quotePath=false check-ignore --no-index --stdin)
+[ -z "$bad" ] && exit 0
+echo "Push stopped. These files are private (.gitignore):" >&2
+echo "$bad" >&2
+exit 1

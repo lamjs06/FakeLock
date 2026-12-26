@@ -55,7 +55,7 @@ The code online can be older than the code in this file.
 
 ## 3. Files
 
-The project folder is `C:\Users\sonjl\FakeLock`.
+The project folder is `FakeLock`.
 
 | File | What it does | Origin |
 |---|---|---|
